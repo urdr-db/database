@@ -347,10 +347,21 @@ pub(crate) fn decoded_xml(
     first: crate::doc_reads::Batch,
     uri: String,
 ) -> Result<Arc<StoredDocument>, EngineError> {
+    decoded(worker, first, uri).map(Arc::new)
+}
+
+/// [`decoded_xml`] before the document is shared, for a caller that
+/// gives it its place among the trees of a query
+/// ([`StoredDocument::at`]).
+pub(crate) fn decoded(
+    worker: &Worker,
+    first: crate::doc_reads::Batch,
+    uri: String,
+) -> Result<StoredDocument, EngineError> {
     let doc = crate::doc_reads::finish(worker, first)?
         .pop()
         .ok_or_else(|| storage_error("a document was fetched without its chunks"))?;
-    Ok(Arc::new(doc.with_document_uri(uri)))
+    Ok(doc.with_document_uri(uri))
 }
 
 pub(crate) fn storage_error(message: impl Into<String>) -> EngineError {

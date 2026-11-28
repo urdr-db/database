@@ -440,6 +440,247 @@ fn turns_run_on_other_threads_and_ask_the_host_in_their_order() {
     }
 }
 
+/// Gives one document, has it at hand once it has given it, and counts
+/// how often it was asked each way.
+#[derive(Debug)]
+struct AtHand {
+    doc: urdr_xdm::SentNode,
+    read: std::sync::atomic::AtomicBool,
+    asked: std::sync::atomic::AtomicUsize,
+    found: std::sync::atomic::AtomicUsize,
+}
+
+impl AvailableDocuments for AtHand {
+    fn doc(&self, _uri: &str) -> Result<NodeHandle, DynamicError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.asked.fetch_add(1, SeqCst);
+        let node = self.doc.to_local();
+        self.read.store(true, SeqCst);
+        Ok(node)
+    }
+
+    fn doc_at_hand(&self, _uri: &str) -> Option<NodeHandle> {
+        if !self.read.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        self.found.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(self.doc.to_local())
+    }
+
+    fn collection(&self, _uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
+        Ok(Vec::new())
+    }
+
+    fn uri_collection(&self, _uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
+        Ok(Vec::new())
+    }
+}
+
+/// Gives the documents it was made with, each the same node whenever
+/// it is asked for, and notes how many threads were inside `doc` at one
+/// time: each of the first calls stays a moment to see whether another
+/// joins it.
+#[derive(Debug)]
+struct Readers {
+    docs: Vec<urdr_xdm::SentNode>,
+    /// What the host says of every document ([`AvailableDocuments::doc_out_of_turn`]).
+    out_of_turn: bool,
+    calls: std::sync::atomic::AtomicUsize,
+    inside: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+
+impl AvailableDocuments for Readers {
+    fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let found = uri
+            .strip_prefix('d')
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| self.docs.get(n));
+        let now = self.inside.fetch_add(1, SeqCst) + 1;
+        self.most.fetch_max(now, SeqCst);
+        let stays = if self.calls.fetch_add(1, SeqCst) < 16 {
+            25
+        } else {
+            0
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(stays);
+        while self.most.load(SeqCst) < 2 && std::time::Instant::now() < until {
+            std::thread::yield_now();
+        }
+        self.inside.fetch_sub(1, SeqCst);
+        found.map(urdr_xdm::SentNode::to_local).ok_or_else(|| {
+            DynamicError::w3c(
+                "FODC0002",
+                format!("no document {uri}"),
+                urdr_xq_exec::Span::default(),
+            )
+        })
+    }
+
+    fn doc_out_of_turn(&self, _uri: &str) -> bool {
+        self.out_of_turn
+    }
+
+    fn collection(&self, _uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
+        Ok(Vec::new())
+    }
+
+    fn uri_collection(&self, _uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
+        Ok(Vec::new())
+    }
+}
+
+/// Where the host reads a document the same whenever it is asked
+/// (`doc_out_of_turn`), the turns of a loop that each open a document
+/// of their own ask for them at the same time, and the loop gives what
+/// one thread gives: the documents, a missing one where one thread
+/// finds it missing, and `fn:doc-available`. A host that does not say
+/// so is asked by one turn after the other, as before.
+#[test]
+fn turns_that_each_open_a_document_ask_for_them_at_the_same_time() {
+    let docs: Vec<urdr_xdm::SentNode> = evaluate_to_sequence(
+        &lower(
+            &analyze_query(
+                "(0 to 11) ! document { <d>{ . * 3 }</d> }",
+                &StaticContext::new(Language::XQuery, Version::V3_1),
+                &NoModules,
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+        &DynamicContext::default(),
+    )
+    .unwrap()
+    .as_slice()
+    .iter()
+    .map(|item| match item {
+        urdr_xdm::Item::Node(n) => n.to_sent(),
+        other => panic!("{other:?}"),
+    })
+    .collect();
+    assert_eq!(docs.len(), 12);
+    // Every turn opens the document of its number, tests that asking
+    // again gives the same node, and asks whether a document that may
+    // be missing is there. Turn 31 opens one that is missing.
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x in $s
+           let $d := doc(concat('d', if ($x gt 100) then 99 else $x mod 12))
+           return (
+             {WORK}[. lt 0],
+             $x * xs:integer($d/d)
+               + (if ($d is doc(concat('d', $x mod 12))) then 0 else 1000000)
+               + (if (doc-available(concat('d', $x mod 24))) then 0 else 100000)
+           )
+         }};
+         declare function local:tried($s) {{
+           try {{ sum(local:each($s)) }} catch * {{ $err:code }}
+         }};
+         (local:tried(1 to 60),
+          local:tried(for $x in 1 to 60 return if ($x eq 31) then 101 else $x),
+          string-join((for $x in reverse(0 to 11) return doc(concat('d', $x)))/d, ' '))"
+    );
+    let run = |way: Way, out_of_turn: bool| {
+        let host = Arc::new(Readers {
+            docs: docs.clone(),
+            out_of_turn,
+            calls: 0.into(),
+            inside: 0.into(),
+            most: 0.into(),
+        });
+        let dc = DynamicContext {
+            documents: Some(Arc::clone(&host) as Arc<dyn AvailableDocuments>),
+            ..DynamicContext::default()
+        };
+        let out = outcome_with(&q, way, dc);
+        (out, host.most.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    let (one, most) = run((Some(1), None), true);
+    let lines: Vec<String> = one.0.clone().unwrap().lines().map(str::to_owned).collect();
+    assert_eq!(lines.len(), 3, "{one:?}");
+    assert!(lines[1].contains("FODC0002"), "{one:?}");
+    assert_eq!(lines[2], "\"0 3 6 9 12 15 18 21 24 27 30 33\"", "{one:?}");
+    assert_eq!(most, 1);
+    for way in [(Some(2), Some(0)), (Some(4), Some(0))] {
+        let (several, most) = run(way, true);
+        assert_eq!(several, one, "{way:?}");
+        assert!(most > 1, "{way:?}: one turn after the other asked the host");
+        // A host that does not say it reads out of turn is asked in turn.
+        let (several, most) = run(way, false);
+        assert_eq!(several, one, "{way:?}");
+        assert_eq!(most, 1, "{way:?}");
+    }
+}
+
+/// A turn that asks for a document the host has at hand does not wait
+/// for the turns before it: it is given the node at once, on its own
+/// thread, and the loop gives what one thread gives. On one thread the
+/// host is asked the plain way every time.
+#[test]
+fn a_document_at_hand_is_given_to_a_turn_without_its_waiting() {
+    let doc = match evaluate_to_sequence(
+        &lower(
+            &analyze_query(
+                "document { <d>7</d> }",
+                &StaticContext::new(Language::XQuery, Version::V3_1),
+                &NoModules,
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+        &DynamicContext::default(),
+    )
+    .unwrap()
+    .as_slice()
+    {
+        [urdr_xdm::Item::Node(n)] => n.clone(),
+        other => panic!("{other:?}"),
+    };
+    // The address is computed in every turn, and the document is asked
+    // for before the turn's work and tested to be the one node.
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x in $s
+           let $d := doc(concat('d', substring('x', 2 + $x mod 1)))
+           return (
+             {WORK}[. lt 0],
+             $x * xs:integer($d/d) + (if (doc-available('d') and $d is doc('d')) then 0 else 1000000)
+           )
+         }};
+         sum(local:each(1 to 200))"
+    );
+    let run = |way: Way| {
+        let host = Arc::new(AtHand {
+            doc: doc.to_sent(),
+            read: false.into(),
+            asked: 0.into(),
+            found: 0.into(),
+        });
+        let dc = DynamicContext {
+            documents: Some(Arc::clone(&host) as Arc<dyn AvailableDocuments>),
+            ..DynamicContext::default()
+        };
+        let out = outcome_with(&q, way, dc);
+        let asked = host.asked.load(std::sync::atomic::Ordering::SeqCst);
+        let answers = host.found.load(std::sync::atomic::Ordering::SeqCst);
+        (out, asked, answers)
+    };
+    let (one, asked, answers) = run((Some(1), None));
+    assert_eq!(one.0.as_deref(), Ok("140700"));
+    // Two calls of `fn:doc` in a turn; `fn:doc-available` asks too.
+    assert_eq!((asked, answers), (600, 0));
+    for way in [(Some(2), Some(0)), (Some(4), Some(0))] {
+        let (several, asked, answers) = run(way);
+        assert_eq!(several, one, "{way:?}");
+        assert!(
+            answers > 0,
+            "{way:?}: no turn was given the document at hand"
+        );
+        assert_eq!(asked + answers, 600, "{way:?}");
+    }
+}
+
 /// A filter by key over a long sequence is answered from an index
 /// (`docs/query/evaluation.md`, filters by key). The threads of a run
 /// share the indexes they build, and a thread takes one only for the

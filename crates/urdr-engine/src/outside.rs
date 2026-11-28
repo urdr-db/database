@@ -26,6 +26,14 @@
 //! Each file or document is read when the query first asks for it, and an
 //! XML one is read once per query: the same URI gives the same document
 //! node. No external entity or DTD of one is read.
+//!
+//! The threads of a query may read different files at the same time
+//! (decision `late-reads`, "Several at once"), so an XML document stands
+//! among the trees of the query by its URI ([`urdr_xdm::Place::named`]),
+//! not by when it was read, and two threads that ask for the same one
+//! get one read. Documents fetched from a host are still asked for by
+//! one turn of a loop after the other
+//! ([`Outside::reads_out_of_turn`]).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -42,13 +50,18 @@ use urdr_security::schema_sites::{DEFAULT_MAX_FILE_BYTES, DEFAULT_TIMEOUT, Schem
 use crate::error::{EngineError, ErrorCode};
 use crate::fetch::{Gate, SchemaTls};
 use urdr_security::access::AccessError;
-use urdr_xdm::NodeHandle;
+use urdr_xdm::{NodeHandle, Place, TreeId};
 use urdr_xml_parse::{ParseOptions, parse_tree};
 use urdr_xq_exec::{DynamicError, FileData, FileEntry, Interrupt, Reservation};
 use urdr_xq_plan::Span;
 
 /// What reading an XML file gave.
 type Parsed = Result<urdr_xdm::SentNode, DynamicError>;
+
+/// One XML document of the table, with the memory it holds for the rest
+/// of the query: empty until the first thread that asks for it has read
+/// it, which the others that ask meanwhile wait for.
+type Slot = Arc<Mutex<Option<(Parsed, Option<Reservation>)>>>;
 
 /// The files one query may read, and the XML documents it has read.
 #[derive(Debug)]
@@ -63,9 +76,11 @@ pub(crate) struct Outside {
     /// The query's interrupt, which file bytes are counted against
     /// ([`Outside::count_memory_in`]).
     interrupt: OnceLock<Interrupt>,
-    /// The XML documents read so far, by URI, each with the memory it
-    /// holds for the rest of the query.
-    docs: Mutex<HashMap<String, (Parsed, Option<Reservation>)>>,
+    /// The XML documents read so far, by URI.
+    docs: Mutex<HashMap<String, Slot>>,
+    /// The place the documents stand under, each by its URI: taken when
+    /// the query begins.
+    under: Place,
 }
 
 /// Why a file could not be read.
@@ -152,6 +167,7 @@ impl Outside {
             tls,
             interrupt: OnceLock::new(),
             docs: Mutex::default(),
+            under: Place::for_division(),
         }
     }
 
@@ -181,24 +197,63 @@ impl Outside {
         })
     }
 
+    /// Whether [`Self::doc`] gives the same for `uri`, and leaves the
+    /// same behind, whichever thread of the query calls it first and
+    /// whatever the others read meanwhile: so for a file. A document
+    /// fetched from a host is asked for where one thread would ask, one
+    /// turn of a loop after the other: a host sees the requests of a
+    /// query in one order, and never several at once.
+    pub(crate) fn reads_out_of_turn(uri: &str) -> bool {
+        !is_web_uri(uri)
+    }
+
+    /// The node [`Self::doc`] gave for `uri`, if the query has read it:
+    /// nothing is read and nothing is checked again. A document another
+    /// thread is reading now is not at hand yet.
+    pub(crate) fn at_hand(&self, uri: &str) -> Option<NodeHandle> {
+        let slot = {
+            let docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(docs.get(uri)?)
+        };
+        let slot = slot.try_lock().ok()?;
+        let (got, _) = slot.as_ref()?;
+        got.as_ref().ok().map(urdr_xdm::SentNode::to_local)
+    }
+
     /// The document node of the XML file `uri`, for `fn:doc`: the same
-    /// node every time within the query.
+    /// node every time within the query. A thread that asks for a
+    /// document another is reading waits for that read.
     pub(crate) fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
-        let mut docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((got, _)) = docs.get(uri) {
+        let slot = {
+            let mut docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(docs.entry(uri.to_owned()).or_default())
+        };
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((got, _)) = &*slot {
             return got
                 .as_ref()
                 .map(urdr_xdm::SentNode::to_local)
                 .map_err(Clone::clone);
         }
-        let (got, held) = match self.parse(uri) {
+        // The document is the same tree whichever thread reads it: it
+        // stands by its URI, the scope the thread is in does not count
+        // it, and it is not counted as a tree this thread made. What a
+        // thread does next must not depend on whether it or another
+        // read the document.
+        let made = TreeId::made_here();
+        let parsed = {
+            let _at = Place::enter(&self.under.named(uri));
+            self.parse(uri)
+        };
+        TreeId::made_here_back(made);
+        let (got, held) = match parsed {
             Ok((node, held)) => (Ok(node), held),
             Err(e) => (Err(e), None),
         };
         // Kept in the form that crosses threads: the threads of a query
         // read the same table.
         let kept = got.as_ref().map(NodeHandle::to_sent).map_err(Clone::clone);
-        docs.insert(uri.to_owned(), (kept, held));
+        *slot = Some((kept, held));
         got
     }
 

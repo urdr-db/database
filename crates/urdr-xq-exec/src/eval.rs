@@ -1136,6 +1136,13 @@ impl Query<'_> {
         self.apart.come_to_front(self.ctx, span)
     }
 
+    /// Whether this thread runs a turn of a divided loop apart and
+    /// [`Self::come_to_front`] would wait for the turns before it.
+    #[inline]
+    pub(crate) fn is_behind(&self) -> bool {
+        self.apart.is_behind()
+    }
+
     /// Writes what `fn:trace` was given: to the host
     /// ([`DynamicContext::trace`]), or, in a turn of a divided loop that
     /// runs apart, onto the turn's tape, from which it reaches the host

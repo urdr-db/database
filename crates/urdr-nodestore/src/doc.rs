@@ -18,7 +18,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use urdr_xdm::{NodeKey, NodeKind, QName as XQName, Scan, TreeId, TreeSource};
+use urdr_xdm::{NodeKey, NodeKind, Place, QName as XQName, Scan, TreeId, TreeMark, TreeSource};
 use urdr_xml_parse::{Attribute, AttributeType, Event, NamespaceDecl, QName, StartElement};
 use urdr_xml_serialize::EventWriter;
 
@@ -320,6 +320,7 @@ impl Builder {
                 names,
                 used,
             }),
+            place: None,
             document_uri: None,
             partial: false,
         })
@@ -362,6 +363,9 @@ enum RecordRef<'a> {
 #[derive(Debug)]
 pub struct StoredDocument {
     tree_id: TreeId,
+    /// Where the tree stands among the trees of a query, for a document
+    /// given a place ([`Self::at`]).
+    place: Option<Place>,
     read: Arc<Read>,
     document_uri: Option<Arc<str>>,
     partial: bool,
@@ -443,6 +447,17 @@ impl StoredDocument {
         self
     }
 
+    /// This document as the tree `mark` names, in place of the number it
+    /// got when it was decoded: with the mark's place, if it has one, the
+    /// document stands there among the trees of a query whenever it was
+    /// read ([`TreeMark::at`]).
+    #[must_use]
+    pub fn at(mut self, mark: &TreeMark) -> Self {
+        self.tree_id = mark.id();
+        self.place = mark.place().cloned();
+        self
+    }
+
     /// The same document as a tree of its own: its nodes are other nodes
     /// than this document's (`is` is false between the two), and come
     /// after the nodes of every tree made before. Nothing is read or
@@ -455,6 +470,7 @@ impl StoredDocument {
     pub fn again(&self) -> Self {
         StoredDocument {
             tree_id: TreeId::fresh(),
+            place: None,
             read: Arc::clone(&self.read),
             document_uri: self.document_uri.clone(),
             partial: self.partial,
@@ -941,6 +957,10 @@ fn push_segments(segments: &[Segment], out: &mut Vec<Event>) {
 impl TreeSource for StoredDocument {
     fn tree_id(&self) -> TreeId {
         self.tree_id
+    }
+
+    fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
     }
 
     fn root(&self) -> NodeKey {

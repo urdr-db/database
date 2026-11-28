@@ -1147,6 +1147,58 @@ pub trait AvailableDocuments: fmt::Debug + Send + Sync {
     /// `FODC0005` if `uri` is not a valid document name.
     fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError>;
 
+    /// The node [`doc`](Self::doc) gives for `uri`, if the host has it
+    /// at hand: it reads nothing, makes nothing and notes nothing to
+    /// answer, and `doc` would give this same node now. `None` otherwise
+    /// (the default), also where `doc` would fail.
+    ///
+    /// A turn of a divided loop that runs beside others asks this first
+    /// (decision `query-cores`): given the node, it does not wait until
+    /// the turns before it have ended, as it must before it calls `doc`.
+    /// So this is called from any thread of a run, also while another
+    /// thread is inside `doc`. A document is at hand only if it was read
+    /// before the query began, or by a call of `doc` that has returned:
+    /// those calls are made where one thread would make them, so a
+    /// document at hand is one that a single thread would have by now,
+    /// or they are made out of turn by a host for which that makes no
+    /// difference ([`doc_out_of_turn`](Self::doc_out_of_turn)).
+    /// A wrapper that makes its own node of each document, or notes
+    /// which were asked for, passes this on only for the documents it
+    /// has made or noted already.
+    fn doc_at_hand(&self, uri: &str) -> Option<NodeHandle> {
+        let _ = uri;
+        None
+    }
+
+    /// Whether [`doc`](Self::doc) and [`doc_available`](Self::doc_available)
+    /// may be called for `uri` by a turn of a divided loop that has not
+    /// waited for the turns before it (decision `query-cores`): `false`
+    /// by default, and the evaluator then makes those calls where one
+    /// thread would make them, one turn after the other.
+    ///
+    /// A host that answers `true` promises that a call for `uri` gives
+    /// the same, and leaves the same behind, whenever it is made and on
+    /// whichever thread of the run, also while other threads are inside
+    /// calls for this or other URIs:
+    /// - the same URI gives the same node to every thread, read once;
+    /// - where the document stands among the other trees of the query,
+    ///   and the names `fn:generate-id` gives its nodes, do not depend
+    ///   on which document was asked for first: the tree has a place
+    ///   made from its name (`urdr_xdm::Place::named`), not a number
+    ///   taken when it was read;
+    /// - reading it is not counted as a tree the reading thread made
+    ///   (`urdr_xdm::TreeId::made_here`), nor by the scope of places
+    ///   that thread is in.
+    ///
+    /// Then the turns of a loop that each open a document of their own
+    /// read them at the same time. A turn that would not have run on one
+    /// thread, because an earlier one fails, may have read its document
+    /// by then: the host must not mind a read whose result is dropped.
+    fn doc_out_of_turn(&self, uri: &str) -> bool {
+        let _ = uri;
+        false
+    }
+
     /// Whether `fn:doc(uri)` would return a document.
     fn doc_available(&self, uri: &str) -> bool {
         self.doc(uri).is_ok()

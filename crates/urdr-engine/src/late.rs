@@ -20,6 +20,15 @@
 //!
 //! Each document is read once per query: the same URI gives the same
 //! document node.
+//!
+//! The threads of a query may read different documents at the same time
+//! (decision `late-reads`, "Several at once"): a turn of a divided loop
+//! does not wait for the turns before it to read one. So nothing here
+//! may depend on which thread reads first. Two threads that ask for the
+//! same document get one read; the first read of a database, which
+//! takes its snapshot, is made by one thread at a time; and a document
+//! stands among the trees of the query by its address
+//! ([`urdr_xdm::Place::named`]), not by when it was read.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -28,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use urdr_catalog::DocumentKind;
 use urdr_nodestore::StoredDocument;
-use urdr_xdm::{NodeHandle, TreeSource};
+use urdr_xdm::{NodeHandle, Place, TreeId, TreeMark, TreeSource};
 use urdr_xq_exec::{DynamicError, Interrupt, Reservation};
 use urdr_xq_plan::Span;
 
@@ -85,6 +94,10 @@ type Read = (
     Option<Reservation>,
 );
 
+/// One document of the table: empty until the first thread that asks for
+/// it has read it, which the others that ask meanwhile wait for.
+type Slot = Arc<Mutex<Option<Read>>>;
+
 /// The documents one query reads late, and the snapshots it pinned.
 pub(crate) struct LateReads {
     resources: Arc<Resources>,
@@ -96,7 +109,14 @@ pub(crate) struct LateReads {
     /// The query's interrupt, which the documents are counted against.
     interrupt: OnceLock<Interrupt>,
     /// The documents read, by database and path.
-    docs: Mutex<HashMap<(String, String), Read>>,
+    docs: Mutex<HashMap<(String, String), Slot>>,
+    /// Held by the thread that makes the first read of a database, which
+    /// takes the database's snapshot for the query.
+    first: Mutex<()>,
+    /// The place the documents stand under, each by its address: taken
+    /// when the query begins, so they stand together where the query's
+    /// own trees begin.
+    under: Place,
 }
 
 impl std::fmt::Debug for LateReads {
@@ -117,6 +137,8 @@ impl LateReads {
             pins: Mutex::default(),
             interrupt: OnceLock::new(),
             docs: Mutex::default(),
+            first: Mutex::default(),
+            under: Place::for_division(),
         }
     }
 
@@ -141,17 +163,28 @@ impl LateReads {
     }
 
     /// The document node of `path` in database `db`, read now if it was
-    /// not read before; `uri` names it in messages.
+    /// not read before; `uri` names it in messages. Any thread of the
+    /// query may call this at any time: a thread that asks for a
+    /// document another is reading waits for that read.
     pub(crate) fn doc(&self, db: &str, path: &str, uri: &str) -> Result<NodeHandle, DynamicError> {
-        let key = (db.to_owned(), path.to_owned());
-        let mut docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((got, _)) = docs.get(&key) {
+        let slot = {
+            let mut docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(docs.entry((db.to_owned(), path.to_owned())).or_default())
+        };
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((got, _)) = &*slot {
             return got
                 .as_ref()
                 .map(urdr_xdm::SentNode::to_local)
                 .map_err(Clone::clone);
         }
-        let (got, held) = match self.read(db, path) {
+        // The document is the same tree whichever thread reads it, so it
+        // is not counted as one this thread made: what a thread does
+        // next must not depend on whether it or another read it.
+        let made = TreeId::made_here();
+        let read = self.read(db, path);
+        TreeId::made_here_back(made);
+        let (got, held) = match read {
             Ok((doc, size)) => {
                 // Over the memory limit, the query fails, and the document
                 // is not kept.
@@ -171,8 +204,22 @@ impl LateReads {
             .as_ref()
             .map(urdr_xdm::SentNode::to_local)
             .map_err(Clone::clone);
-        docs.insert(key, (got, held));
+        *slot = Some((got, held));
         node
+    }
+
+    /// The document [`Self::doc`] gave for `path` of database `db`, if it
+    /// has read it: nothing is read and nothing is checked again, as the
+    /// user's permission was when it was read. A document another thread
+    /// is reading now is not at hand yet.
+    pub(crate) fn at_hand(&self, db: &str, path: &str) -> Option<NodeHandle> {
+        let slot = {
+            let docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(docs.get(&(db.to_owned(), path.to_owned()))?)
+        };
+        let slot = slot.try_lock().ok()?;
+        let (got, _) = slot.as_ref()?;
+        got.as_ref().ok().map(urdr_xdm::SentNode::to_local)
     }
 
     /// Reads document `path` of database `db` as the user may, in the
@@ -192,16 +239,27 @@ impl LateReads {
             Some((d, id)) if d == db => Scope::Open(*id),
             _ => Scope::Auto,
         };
-        let pin = self
-            .pins
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(db)
-            .copied();
+        // The first read of a database takes its snapshot for the query.
+        // One thread at a time makes it, and the others then find the
+        // snapshot it pinned: two threads would take two snapshots, and
+        // the query would see the database as of two moments.
+        let mut first = None;
+        let pin = loop {
+            let pin = self
+                .pins
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(db)
+                .copied();
+            if pin.is_some() || matches!(scope, Scope::Open(_)) || first.is_some() {
+                break pin;
+            }
+            first = Some(self.first.lock().unwrap_or_else(|e| e.into_inner()));
+        };
         let user = self.user.clone();
         let uri = crate::available::join(db, path);
         let path = path.to_owned();
-        let (first, size, pinned) = worker.call(move |ctx| {
+        let (chunks, size, pinned) = worker.call(move |ctx| {
             Box::pin(async move {
                 let (snapshot, pinned) = match (scope, pin.and_then(|id| ctx.pins.get(id))) {
                     (Scope::Open(_), _) => (crate::txns::snapshot(ctx, scope, &user)?, None),
@@ -222,9 +280,9 @@ impl LateReads {
                 match info {
                     Some(d) if d.kind == DocumentKind::Xml => {
                         let size = usize::try_from(d.size).unwrap_or(usize::MAX);
-                        let first =
+                        let chunks =
                             crate::resources::fetch_xml(ctx, snapshot, scope, d.id, path).await?;
-                        Ok((first, size, pinned))
+                        Ok((chunks, size, pinned))
                     }
                     _ => {
                         if let Some(id) = pinned {
@@ -238,8 +296,12 @@ impl LateReads {
         if let Some(id) = pinned {
             self.adopt(db, id);
         }
-        let doc = crate::resources::decoded_xml(&worker, first, uri)?;
-        Ok((doc, size))
+        drop(first);
+        // Where the document stands among the trees of the query: by
+        // its address, whenever and on whichever thread it is read.
+        let mark = TreeMark::at(self.under.named(&uri));
+        let doc = crate::resources::decoded(&worker, chunks, uri)?.at(&mark);
+        Ok((Arc::new(doc), size))
     }
 
     fn release(&self, db: &str, pin: u64) {
