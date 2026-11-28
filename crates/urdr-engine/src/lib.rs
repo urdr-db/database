@@ -62,6 +62,7 @@ mod format;
 mod fulltext;
 mod import;
 mod index_list;
+mod kept_limits;
 mod keys;
 mod late;
 mod names;
@@ -108,6 +109,7 @@ pub use import::{
     is_exist_contents,
 };
 pub use index_list::{CollectionIndexes, RangeIndexInfo};
+pub use kept_limits::{MAX_QUERY_CORES, QueryCoresState};
 pub use openings::{OpenFolder, SandboxList};
 pub use outline::SchemaDescription;
 pub use query::{
@@ -381,16 +383,29 @@ impl Engine {
 
     /// Sets the memory and result-size limits every query runs under,
     /// whatever its request asks. Without this call there are none.
+    ///
+    /// [`QueryLimits::cores`] given here is the configuration's number:
+    /// it holds, and an administrator cannot change it while the engine
+    /// runs. Left `None`, the number an administrator set holds
+    /// ([`Session::set_query_cores`], decision `kept-limits`).
     #[must_use]
     pub fn with_limits(mut self, limits: QueryLimits) -> Self {
         self.limits = limits;
         self
     }
 
-    /// The limits every query runs under.
+    /// The limits a query that starts now runs under:
+    /// [`Engine::with_limits`], with the threads an administrator set
+    /// where the configuration named none.
     #[must_use]
     pub fn limits(&self) -> QueryLimits {
-        self.limits
+        QueryLimits {
+            cores: self
+                .limits
+                .cores
+                .or_else(|| self.resources.kept_limits.query_cores()),
+            ..self.limits
+        }
     }
 
     /// Lets the loops of all queries and transformations together start
@@ -965,6 +980,64 @@ impl Session {
         Ok(openings::list(&resources.sandbox()))
     }
 
+    /// The most threads one query or transformation may use (decision
+    /// `query-cores`), and where the number comes from: the server's
+    /// configuration, an administrator, or the default. Only an
+    /// administrator may ask.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator.
+    pub fn query_cores(&self) -> Result<QueryCoresState, EngineError> {
+        self.admin_only("read the server's limits")?;
+        Ok(self.query_cores_state())
+    }
+
+    /// Sets the most threads one query or transformation may use to
+    /// `cores`, at most [`MAX_QUERY_CORES`], or forgets the number set
+    /// before with `None` (decision `kept-limits`). The server keeps the
+    /// number, and it holds for every request that starts from now on.
+    /// A number of the server's configuration holds over it, and while
+    /// there is one, none can be set here. Only an administrator may.
+    ///
+    /// The count of threads for all queries together
+    /// ([`Engine::with_query_helper_threads`]) is not changed, so what
+    /// all queries can hold together stays as the configuration has it.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator, or where
+    /// the configuration names a number; `urdr:RES0003` for more than
+    /// [`MAX_QUERY_CORES`]; `urdr:STOR0001` if the number cannot be
+    /// saved, and then nothing changes.
+    pub fn set_query_cores(
+        &self,
+        cores: Option<std::num::NonZeroUsize>,
+    ) -> Result<QueryCoresState, EngineError> {
+        self.admin_only("change the server's limits")?;
+        if cores.is_some() && self.engine.limits.cores.is_some() {
+            return Err(EngineError::new(
+                ErrorCode::PERM0001,
+                "the threads a query may use are set in the server's configuration \
+                 ([limits] query_cores or --max-query-cores) and can only be changed there",
+            ));
+        }
+        let resources = &self.engine.resources;
+        resources
+            .kept_limits
+            .set_query_cores(resources.root(), cores)?;
+        Ok(self.query_cores_state())
+    }
+
+    fn query_cores_state(&self) -> QueryCoresState {
+        let threads = |n: Option<std::num::NonZeroUsize>| n.map_or(1, std::num::NonZeroUsize::get);
+        QueryCoresState {
+            in_force: threads(self.engine.limits().threads()),
+            configured: self.engine.limits.cores,
+            kept: self.engine.resources.kept_limits.query_cores(),
+            default: threads(urdr_xq_exec::default_cores()),
+            most: MAX_QUERY_CORES,
+        }
+    }
+
     fn admin_only(&self, what: &str) -> Result<(), EngineError> {
         if self.engine.resources.access().is_admin(&self.user) {
             Ok(())
@@ -1138,7 +1211,7 @@ impl Session {
             &self.engine.web,
             &self.user,
             request,
-            self.engine.limits,
+            self.engine.limits(),
             self.engine.implicit_timezone,
             cancel,
             run::Place::Line(&self.engine.running),
@@ -1174,7 +1247,7 @@ impl Session {
             &self.engine.web,
             &self.user,
             request,
-            self.engine.limits,
+            self.engine.limits(),
             self.engine.implicit_timezone,
             cancel,
             run::Place::Line(&self.engine.running),
@@ -1229,7 +1302,7 @@ impl Session {
             &self.engine.resources,
             &self.user,
             request,
-            self.engine.limits,
+            self.engine.limits(),
             &self.engine.running,
             cancel,
             messages,

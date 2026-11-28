@@ -111,6 +111,13 @@ impl Backend for TestBackend {
     ) -> Result<urdr_engine::SandboxList, EngineError> {
         self.0.manage_sandbox(u, command)
     }
+    fn manage_limits(
+        &self,
+        u: &str,
+        command: urdr_server::backend::LimitsCommand,
+    ) -> Result<urdr_engine::QueryCoresState, EngineError> {
+        self.0.manage_limits(u, command)
+    }
     fn delete_document(
         &self,
         u: &str,
@@ -2651,7 +2658,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
         w.version,
         Some(v1::ProtocolVersion {
             major: 1,
-            minor: 16
+            minor: 17
         })
     );
     assert!(
@@ -3172,6 +3179,123 @@ async fn administrators_open_folders_and_hosts_to_queries() {
     .await;
     assert!(closed.added_folders.is_empty());
     assert_eq!(closed.added_hosts, ["*.tei-c.org"]);
+}
+
+/// The most threads one query may use is read and set by administrators
+/// (protocol 1.17, decision `kept-limits`).
+#[tokio::test]
+async fn administrators_set_the_threads_one_query_may_use() {
+    let server = start().await;
+    let mut admin = Client::ready(&server, 0).await;
+    let ada = "ada's long password";
+    let created = admin
+        .request(
+            1,
+            Message::CreateUser(v1::CreateUser {
+                name: "ada".into(),
+                credential: Some(wire_credential(ada)),
+            }),
+        )
+        .await;
+    assert!(matches!(created, Message::ResourceDone(_)), "{created:?}");
+    let manage = |action: v1::LimitsAction, query_cores: u32| {
+        Message::ManageLimits(v1::ManageLimits {
+            action: action as i32,
+            query_cores,
+        })
+    };
+    async fn state(c: &mut Client, rid: u32, m: Message) -> v1::LimitsState {
+        c.send(rid, m).await;
+        let frame = c.recv().await.unwrap();
+        let Message::LimitsState(state) = frame.message else {
+            panic!("expected LimitsState, got {:?}", frame.message);
+        };
+        assert!(matches!(
+            c.recv().await.unwrap().message,
+            Message::ResourceDone(_)
+        ));
+        state
+    }
+    let default = u32::try_from(urdr_engine::QueryLimits::default().threads().unwrap().get());
+    let default = default.unwrap();
+    let first = state(&mut admin, 2, manage(v1::LimitsAction::List, 0)).await;
+    assert_eq!(
+        first,
+        v1::LimitsState {
+            query_cores: default,
+            configured_query_cores: 0,
+            kept_query_cores: 0,
+            default_query_cores: default,
+            most_query_cores: 64,
+        }
+    );
+    let set = state(&mut admin, 3, manage(v1::LimitsAction::SetQueryCores, 2)).await;
+    assert_eq!(
+        set,
+        v1::LimitsState {
+            query_cores: 2,
+            kept_query_cores: 2,
+            ..first
+        }
+    );
+    // A query started afterwards runs under it, with the same answer.
+    admin
+        .send(
+            4,
+            Message::Execute(v1::Execute {
+                query: "sum(for $x in 1 to 2000 return count(<a>{$x}</a>/text()))".into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    let Message::ResultChunk(chunk) = admin.recv().await.unwrap().message else {
+        panic!("expected a result");
+    };
+    assert_eq!(chunk.items[0].data, b"2000");
+    assert!(matches!(
+        admin.recv().await.unwrap().message,
+        Message::ResultEnd(_)
+    ));
+
+    // No number, no action, and more than the most are refused.
+    for (rid, m) in [
+        (5, manage(v1::LimitsAction::SetQueryCores, 0)),
+        (6, manage(v1::LimitsAction::SetQueryCores, 65)),
+        (7, manage(v1::LimitsAction::Unspecified, 3)),
+        (
+            8,
+            Message::ManageLimits(v1::ManageLimits {
+                action: 99,
+                query_cores: 3,
+            }),
+        ),
+    ] {
+        let refused = admin.request(rid, m).await;
+        assert_eq!(error_code(&refused), "urdr:RES0003", "request {rid}");
+    }
+
+    // Anyone else neither reads nor sets it.
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    assert!(matches!(c.login("ada", ada, true).await, Message::Ready(_)));
+    for (rid, action) in [
+        (1, v1::LimitsAction::List),
+        (2, v1::LimitsAction::SetQueryCores),
+        (3, v1::LimitsAction::ForgetQueryCores),
+    ] {
+        let denied = c.request(rid, manage(action, 1)).await;
+        assert_eq!(error_code(&denied), "urdr:PERM0001", "{action:?}");
+    }
+    let still = state(&mut admin, 9, manage(v1::LimitsAction::List, 0)).await;
+    assert_eq!(still, set);
+
+    let forgotten = state(
+        &mut admin,
+        10,
+        manage(v1::LimitsAction::ForgetQueryCores, 0),
+    )
+    .await;
+    assert_eq!(forgotten, first);
 }
 
 /// Sends a RetrieveDocument and joins its pieces; returns them with the

@@ -100,6 +100,8 @@ pub fn message_from_json(type_name: &str, json: &Value) -> Message {
         v1::FrameType::BuildValueIndexes => Message::BuildValueIndexes(de(json)),
         v1::FrameType::ManageSandbox => Message::ManageSandbox(de(json)),
         v1::FrameType::SandboxState => Message::SandboxState(de(json)),
+        v1::FrameType::ManageLimits => Message::ManageLimits(de(json)),
+        v1::FrameType::LimitsState => Message::LimitsState(de(json)),
         v1::FrameType::Error => Message::Error(de(json)),
         v1::FrameType::Unspecified => panic!("vector uses FRAME_TYPE_UNSPECIFIED"),
     }

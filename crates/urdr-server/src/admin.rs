@@ -236,6 +236,19 @@ pub(crate) fn sandbox_state(list: urdr_engine::SandboxList) -> Message {
     })
 }
 
+/// The limit administrators set as one `LimitsState` (spec/protocol §4d).
+pub(crate) fn limits_state(state: urdr_engine::QueryCoresState) -> Message {
+    let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let set = |n: Option<std::num::NonZeroUsize>| n.map_or(0, |n| number(n.get()));
+    Message::LimitsState(v1::LimitsState {
+        query_cores: number(state.in_force),
+        configured_query_cores: set(state.configured),
+        kept_query_cores: set(state.kept),
+        default_query_cores: number(state.default),
+        most_query_cores: number(state.most),
+    })
+}
+
 pub(crate) fn schema_state(
     sites: urdr_engine::SchemaSiteList,
     copies: &[urdr_engine::CachedSchema],

@@ -134,7 +134,9 @@ enum Command {
         max_running_queries: Option<usize>,
         /// Most threads one query or transformation runs the turns of
         /// its loops on; 1 for one thread. The result is the same for
-        /// every number. Each thread may hold --max-query-memory
+        /// every number. Each thread may hold --max-query-memory. A
+        /// number given here holds; without one, or with 0, an
+        /// administrator may set it while the server runs
         /// [default: 0, the machine's cores, up to 4].
         #[arg(long, value_name = "N")]
         max_query_cores: Option<usize>,

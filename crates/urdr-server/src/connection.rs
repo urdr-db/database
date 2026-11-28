@@ -1133,6 +1133,28 @@ async fn dispatch<B: Backend>(
                 }
             }
         }
+        Message::ManageLimits(m) => {
+            use crate::backend::LimitsCommand;
+            use v1::LimitsAction;
+            let cores = usize::try_from(m.query_cores).unwrap_or(usize::MAX);
+            let command = match LimitsAction::try_from(m.action) {
+                Ok(LimitsAction::List) => Ok(LimitsCommand::List),
+                Ok(LimitsAction::SetQueryCores) => std::num::NonZeroUsize::new(cores)
+                    .map(LimitsCommand::SetQueryCores)
+                    .ok_or("a query uses at least one thread: query_cores cannot be 0"),
+                Ok(LimitsAction::ForgetQueryCores) => Ok(LimitsCommand::ForgetQueryCores),
+                Ok(LimitsAction::Unspecified) | Err(_) => Err("ManageLimits needs an action"),
+            };
+            match command {
+                Ok(command) => spawn_list(rid, started, ctx, move |b, u, _| {
+                    b.manage_limits(u, command)
+                        .map(|state| vec![admin::limits_state(state)])
+                }),
+                Err(why) => {
+                    finish(rid, ctx, Err(EngineError::new(ErrorCode::RES0003, why))).await;
+                }
+            }
+        }
         Message::ListCollection(m) => spawn_list(rid, started, ctx, move |b, u, budget| {
             b.list_collection(u, &m.database, &m.path)
                 .map(|(c, r)| admin::collection_lists(c, &r, budget))
@@ -1196,6 +1218,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::ReadMetrics
             | FrameType::ManageSchemas
             | FrameType::ManageSandbox
+            | FrameType::ManageLimits
             | FrameType::CreateToken
             | FrameType::RevokeToken
     )

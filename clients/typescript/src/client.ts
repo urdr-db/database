@@ -15,6 +15,7 @@ import {
   TRANSACTIONS_MINOR,
   METRICS_MINOR,
   SCHEMAS_MINOR,
+  LIMITS_MINOR,
   SANDBOX_MINOR,
   TOKENS_MINOR,
   INDEX_ADMIN_MINOR,
@@ -783,6 +784,28 @@ export interface SchemaState {
   addedSites: string[];
   /** The kept copies, by address. */
   copies: SchemaCopy[];
+}
+
+/**
+ * The most threads one query or transformation may use on the server, and
+ * where the number comes from (protocol 1.17). A number of the server's
+ * configuration holds; where it names none, the number an administrator
+ * set holds; where there is none either, the default does.
+ */
+export interface LimitsState {
+  /** The threads a request that starts now may use, at least 1. */
+  queryCores: number;
+  /**
+   * The number of the server's configuration, or `undefined`. While there
+   * is one, {@link Client.setQueryCores} fails with `urdr:PERM0001`.
+   */
+  configuredQueryCores?: number;
+  /** The number an administrator set, which the server keeps, or `undefined`. */
+  keptQueryCores?: number;
+  /** What holds where neither is set: the machine's cores, at most four. */
+  defaultQueryCores: number;
+  /** The largest number {@link Client.setQueryCores} takes. */
+  mostQueryCores: number;
 }
 
 /** A folder queries may read, and write when `writable` (protocol 1.15). */
@@ -2164,6 +2187,73 @@ export class Client {
           if (f.type === v1.FrameType.RESOURCE_DONE) {
             if (state) resolve(state);
             else reject(new Error("the server sent no sandbox state"));
+            return true;
+          }
+          return false;
+        },
+        onError: reject,
+      });
+    });
+  }
+
+  /**
+   * The most threads one query or transformation may use on this server,
+   * and where the number comes from (protocol 1.17). Administrators only.
+   */
+  limits(): Promise<LimitsState> {
+    return this.manageLimits({ action: v1.LimitsAction.LIST });
+  }
+
+  /**
+   * Sets the most threads one query or transformation may use, from 1 to
+   * {@link LimitsState.mostQueryCores}. It holds for every request that
+   * starts afterwards, and the server keeps it; a request can still ask for
+   * fewer with `cores`. Administrators only. While the server's
+   * configuration names a number, that one holds and this fails with
+   * `urdr:PERM0001`.
+   */
+  setQueryCores(cores: number): Promise<LimitsState> {
+    return this.manageLimits({ action: v1.LimitsAction.SET_QUERY_CORES, queryCores: cores });
+  }
+
+  /**
+   * Forgets the number set with {@link setQueryCores}, so that the server's
+   * default holds again. Administrators only.
+   */
+  forgetQueryCores(): Promise<LimitsState> {
+    return this.manageLimits({ action: v1.LimitsAction.FORGET_QUERY_CORES });
+  }
+
+  private manageLimits(request: {
+    action: v1.LimitsAction;
+    queryCores?: number;
+  }): Promise<LimitsState> {
+    const v = this.welcome?.version;
+    if (v && v.major === 1 && v.minor < LIMITS_MINOR) {
+      return Promise.reject(
+        new Error(
+          `the server speaks protocol ${v.major}.${v.minor}, which cannot show or set its limits while it runs; that needs 1.${LIMITS_MINOR}`,
+        ),
+      );
+    }
+    return new Promise((resolve, reject) => {
+      let state: LimitsState | undefined;
+      this.request(v1.FrameType.MANAGE_LIMITS, request, {
+        onFrame: (f) => {
+          if (f.type === v1.FrameType.LIMITS_STATE) {
+            const m = f.message;
+            state = {
+              queryCores: m.queryCores,
+              configuredQueryCores: m.configuredQueryCores || undefined,
+              keptQueryCores: m.keptQueryCores || undefined,
+              defaultQueryCores: m.defaultQueryCores,
+              mostQueryCores: m.mostQueryCores,
+            };
+            return false;
+          }
+          if (f.type === v1.FrameType.RESOURCE_DONE) {
+            if (state) resolve(state);
+            else reject(new Error("the server sent no limits"));
             return true;
           }
           return false;

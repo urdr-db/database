@@ -1607,6 +1607,37 @@
         ]
       },
       "frame": "0000005b7a000000001f0a0d2f7372762f65646974696f6e73120d0a0b2f7372762f7368617265641a190a152f7372762f65646974696f6e732f6c6574746572731001220d7777772e7465692d632e6f72672a0b2a2e7465692d632e6f7267"
+    },
+    {
+      "name": "manage-limits-set-query-cores",
+      "requestId": 33,
+      "type": "FRAME_TYPE_MANAGE_LIMITS",
+      "message": {
+        "action": "LIMITS_ACTION_SET_QUERY_CORES",
+        "queryCores": 2
+      },
+      "frame": "0000000a7b000000002108021002"
+    },
+    {
+      "name": "manage-limits-forget-query-cores",
+      "requestId": 34,
+      "type": "FRAME_TYPE_MANAGE_LIMITS",
+      "message": {
+        "action": "LIMITS_ACTION_FORGET_QUERY_CORES"
+      },
+      "frame": "000000087b00000000220803"
+    },
+    {
+      "name": "limits-state",
+      "requestId": 33,
+      "type": "FRAME_TYPE_LIMITS_STATE",
+      "message": {
+        "queryCores": 2,
+        "keptQueryCores": 2,
+        "defaultQueryCores": 4,
+        "mostQueryCores": 64
+      },
+      "frame": "0000000e7c00000000210802180220042840"
     }
   ]
 }

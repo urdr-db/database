@@ -334,6 +334,38 @@ limit is hit. Either way the connection stays open.
 For values to pick on your machine, see
 [Recommended limits](production.md#recommended-limits).
 
+### Changing the threads of a query while the server runs
+
+One of these limits can be changed without a restart: the threads one
+query may use. An administrator sets it from the shell, a client or
+Studio:
+
+```text
+admin@localhost> \max-query-cores
+a query may use 4 threads  the default: the machine's cores, up to 4 (at most 64 can be set)
+admin@localhost> \max-query-cores 2
+a query may use 2 threads  set by an administrator (default 4, at most 64)
+admin@localhost> \max-query-cores default
+a query may use 4 threads  the default: the machine's cores, up to 4 (at most 64 can be set)
+```
+
+- The number holds at once, for every query and transformation that
+  starts afterwards. One already running keeps the number it started with.
+- The server keeps the number, in `databases/#settings/limits.json` in the
+  data directory, and uses it again after a restart.
+- A number in `urdr.toml` (`[limits] query_cores`) or on the command line
+  (`--max-query-cores`), other than 0, holds over it. While there is one,
+  setting a number is refused (`urdr:PERM0001`), and the tools show both.
+- Only administrators may read or set it: the `admin` user and users with
+  the `admin` role.
+- A request can still ask for fewer threads (`\cores N`, `cores` in the
+  clients), never for more.
+
+It cannot raise how much memory the server uses. The threads all queries
+start together are capped by `query_helper_threads`, which only the
+configuration sets; a larger number here only lets one query take more
+of them (decision `kept-limits`).
+
 ## Connection limits
 
 | Limit | Default | Set with |

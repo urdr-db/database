@@ -1186,6 +1186,70 @@ fn log_metrics_and_schema_sites_in_the_shell() {
     );
 }
 
+/// `\\max-query-cores` shows and sets the most threads one query may use
+/// (decision `kept-limits`): the server keeps the number over a restart,
+/// and a number of the configuration holds over it.
+#[test]
+fn administrators_set_the_threads_of_a_query_in_the_shell() {
+    let (_dir, data) = init();
+    let default = urdr_engine::QueryLimits::default()
+        .threads()
+        .map_or(1, std::num::NonZeroUsize::get);
+    let kept = "a query may use 2 threads  set by an administrator";
+    {
+        let live = serve(&data);
+        let run = |args: &[&str]| shell(&data, live.port, args, None);
+        assert_eq!(
+            stdout(&run(&["-c", "\\max-query-cores"])),
+            format!(
+                "a query may use {default} threads  the default: the machine's cores, \
+                 up to 4 (at most 64 can be set)\n"
+            )
+        );
+        assert_eq!(
+            stdout(&run(&["-c", "\\max-query-cores 2"])),
+            format!("{kept} (default {default}, at most 64)\n")
+        );
+        for (wrong, why) in [("65", "RES0003"), ("0", "RES0003"), ("many", "usage")] {
+            let refused = run(&["-c", &format!("\\max-query-cores {wrong}")]);
+            assert!(!refused.status.success(), "{wrong}");
+            let err = String::from_utf8_lossy(&refused.stderr);
+            assert!(err.contains(why), "{wrong}: {err}");
+        }
+    }
+    {
+        // After a restart the number still holds.
+        let live = serve(&data);
+        let run = |args: &[&str]| shell(&data, live.port, args, None);
+        assert_eq!(
+            stdout(&run(&["-c", "\\max-query-cores"])),
+            format!("{kept} (default {default}, at most 64)\n")
+        );
+    }
+    {
+        // The configuration names a number: it holds and cannot be
+        // changed from here, and the kept one waits.
+        let live = serve_with(&data, &["--max-query-cores".as_ref(), "3".as_ref()]);
+        let run = |args: &[&str]| shell(&data, live.port, args, None);
+        let configured = "a query may use 3 threads  set in the server's configuration, and only changed there\n";
+        assert_eq!(
+            stdout(&run(&["-c", "\\max-query-cores"])),
+            format!(
+                "{configured}an administrator's 2 is kept, and holds once the configuration \
+                 names none\n"
+            )
+        );
+        let refused = run(&["-c", "\\max-query-cores 5"]);
+        assert!(!refused.status.success());
+        let err = String::from_utf8_lossy(&refused.stderr);
+        assert!(err.contains("PERM0001"), "{err}");
+        assert_eq!(
+            stdout(&run(&["-c", "\\max-query-cores default"])),
+            configured
+        );
+    }
+}
+
 #[test]
 fn administrators_open_folders_and_hosts_in_the_shell() {
     let (dir, data) = init();

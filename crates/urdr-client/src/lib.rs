@@ -47,8 +47,9 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
     BINARY_STORE_MINOR, CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, DESCRIBE_SCHEMA_MINOR,
-    FULLTEXT_LEMMAS_MINOR, Frame, HANDSHAKE_MAX_FRAME_SIZE, INDEX_ADMIN_MINOR, METRICS_MINOR,
-    Message, SANDBOX_MINOR, SCHEMAS_MINOR, TOKENS_MINOR, TRANSFORM_MINOR, VALIDATE_MINOR,
+    FULLTEXT_LEMMAS_MINOR, Frame, HANDSHAKE_MAX_FRAME_SIZE, INDEX_ADMIN_MINOR, LIMITS_MINOR,
+    METRICS_MINOR, Message, SANDBOX_MINOR, SCHEMAS_MINOR, TOKENS_MINOR, TRANSFORM_MINOR,
+    VALIDATE_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -1336,6 +1337,60 @@ impl Client {
         })
         .await?;
         state.ok_or_else(|| ClientError::Protocol("the server sent no sandbox state".into()))
+    }
+
+    /// The most threads one query or transformation may use on this
+    /// server, and where the number comes from: the server's
+    /// configuration, an administrator, or the default (protocol 1.17,
+    /// decision `kept-limits`). Administrators only.
+    pub async fn limits(&mut self) -> Result<v1::LimitsState, ClientError> {
+        self.manage_limits(v1::LimitsAction::List, 0).await
+    }
+
+    /// Sets the most threads one query or transformation may use to
+    /// `cores`, from 1 to [`v1::LimitsState::most_query_cores`]. It holds
+    /// for every request that starts afterwards, and the server keeps
+    /// it. A request can still ask for fewer ([`Query::cores`]).
+    /// Administrators only; while the server's configuration names a
+    /// number, that one holds and this fails with `urdr:PERM0001`.
+    pub async fn set_query_cores(&mut self, cores: u32) -> Result<v1::LimitsState, ClientError> {
+        self.manage_limits(v1::LimitsAction::SetQueryCores, cores)
+            .await
+    }
+
+    /// Forgets the number set with
+    /// [`set_query_cores`](Self::set_query_cores), so that the server's
+    /// default holds again. Administrators only.
+    pub async fn forget_query_cores(&mut self) -> Result<v1::LimitsState, ClientError> {
+        self.manage_limits(v1::LimitsAction::ForgetQueryCores, 0)
+            .await
+    }
+
+    async fn manage_limits(
+        &mut self,
+        action: v1::LimitsAction,
+        query_cores: u32,
+    ) -> Result<v1::LimitsState, ClientError> {
+        if self.minor() < LIMITS_MINOR {
+            return Err(ClientError::Config(format!(
+                "this server cannot show or set its limits while it runs \
+                 (it needs protocol 1.{LIMITS_MINOR})"
+            )));
+        }
+        let mut state = None;
+        let msg = Message::ManageLimits(v1::ManageLimits {
+            action: action as i32,
+            query_cores,
+        });
+        self.request(msg, |m| match m {
+            Message::LimitsState(s) => {
+                state = Some(s);
+                Ok(())
+            }
+            m => Err(unexpected("LimitsState", &m)),
+        })
+        .await?;
+        state.ok_or_else(|| ClientError::Protocol("the server sent no limits".into()))
     }
 
     /// Stores a document, in pieces if it is larger than a frame. Returns

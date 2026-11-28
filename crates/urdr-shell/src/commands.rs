@@ -218,6 +218,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "show what the server has counted: connections, requests, sizes",
     ),
     (
+        "max-query-cores",
+        "[N|default]",
+        "show or set the most threads one query may use on this server (administrators)",
+    ),
+    (
         "sandbox",
         "",
         "list the folders and hosts queries may reach, and the folder roots",
@@ -738,6 +743,16 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             crate::admin::print_log(&entries, out)?;
         }
         ("metrics", []) => crate::admin::print_metrics(&rt.block_on(client.read_metrics())?, out)?,
+        ("max-query-cores", []) => {
+            crate::admin::print_limits(&rt.block_on(client.limits())?, out)?;
+        }
+        ("max-query-cores", ["default"]) => {
+            crate::admin::print_limits(&rt.block_on(client.forget_query_cores())?, out)?;
+        }
+        ("max-query-cores", [n]) => {
+            let n = n.parse().map_err(|_| usage("max-query-cores"))?;
+            crate::admin::print_limits(&rt.block_on(client.set_query_cores(n))?, out)?;
+        }
         ("sandbox", []) => crate::admin::print_sandbox(&rt.block_on(client.list_sandbox())?, out)?,
         ("open-folder", [dir]) => {
             crate::admin::print_sandbox(&rt.block_on(client.open_folder(dir, false))?, out)?;

@@ -1,4 +1,4 @@
-# Ratatoskr wire protocol, version 1.16
+# Ratatoskr wire protocol, version 1.17
 
 Status: **draft for maintainer review** (work package P0-19). Nothing here is stable until the maintainer approves it.
 
@@ -368,6 +368,16 @@ From 1.15 a client can see and change what queries may reach outside the databas
 
 `SandboxState` gives the state after the action: `folder_roots`, `fixed_folders` and `added_folders` (each with its `path` and whether it is `writable`), `fixed_hosts` and `added_hosts`. An administrator sees everything; a user with the `files` grant sees the folders but not the roots, one with `network` the hosts, and anyone else gets empty lists. `ADD_FOLDER` takes `folder`, an existing folder under a folder root, and `writable`; adding one already added sets `writable`. A folder that does not exist or lies under no root fails with `urdr:RES0003`. `ADD_HOST` takes `host`, a pattern as the configuration's (`example.org`, `*.example.org`, optionally `:PORT`, or `http://name[:PORT]` for plain `http:`); adding one already listed changes nothing, a malformed one fails with `urdr:RES0003`. `REMOVE_FOLDER` and `REMOVE_HOST` remove one an administrator added; one of the configuration fails with `urdr:PERM0001`, one not listed with `urdr:RES0001`. A client MUST NOT send `ManageSandbox` unless the negotiated version is 1.15 or later.
 
+### The limit administrators set
+
+From 1.17 an administrator can read and set, while the server runs, the most threads one query or transformation may use (decision `kept-limits`). A number the server's configuration names holds, and only the configuration can change it. Where it names none, the number set with `ManageLimits` holds; the server keeps it and applies it to every request that starts afterwards. Where there is none either, the default holds: the machine's cores, at most four. A request can ask for fewer threads with `cores`, never for more. No other limit is set this way.
+
+| Request | Needs | Answer on success |
+| --- | --- | --- |
+| `ManageLimits` with `LIST`, `SET_QUERY_CORES` or `FORGET_QUERY_CORES` | the `admin` role | `LimitsState`, then `ResourceDone` |
+
+`LimitsState` gives the state after the action: `query_cores`, the threads a request that starts now may use; `configured_query_cores`, the configuration's number, 0 for none; `kept_query_cores`, the administrator's number, 0 for none; `default_query_cores`; and `most_query_cores`, the largest number that can be set. `SET_QUERY_CORES` takes `query_cores`, from 1 to `most_query_cores`; 0 or more fails with `urdr:RES0003`, and so does a request without an action. While the configuration names a number, `SET_QUERY_CORES` fails with `urdr:PERM0001`; `FORGET_QUERY_CORES` still forgets the administrator's. Anyone who is not an administrator gets `urdr:PERM0001` for every action. A client MUST NOT send `ManageLimits` unless the negotiated version is 1.17 or later.
+
 ### Schema outlines
 
 From 1.5 a client can ask what a document's schema allows, for an editor to suggest it (decision `describe-schema`). `DescribeSchema` carries a text as `Validate` does, with the document's `path` and optionally a `schema`, in `data` and `continued` with further pieces in `DocumentData`; nothing is stored. The schema is found as for `Validate`: the one `schema` names, or else the one the text's location hints name (`xsi:schemaLocation` and `xsi:noNamespaceSchemaLocation` first, then an `xml-model` processing instruction naming RELAX NG), stored in the server or a copy from a listed site. XML Schema and RELAX NG in XML syntax are read. From 1.8 `allow_http` and `http_schemas` work as for `Validate`.
@@ -482,3 +492,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.14 | Full-text indexes with lemmas (§4, work package FT-07): `CreateFullTextIndex.lemmas` and `FullTextIndexInfo.lemmas` |
 | 1.15 | The sandbox (§4d, P1-21): `ManageSandbox` and `SandboxState` (frame types 121 and 122) |
 | 1.16 | The threads of one request (§4, decision `query-cores`): `Execute.cores` and `Transform.cores` |
+| 1.17 | The limit administrators set (§4d, decision `kept-limits`): `ManageLimits` and `LimitsState` (frame types 123 and 124) |

@@ -124,6 +124,31 @@ test("a query may ask for fewer threads and gets the same", async () => {
   }
 });
 
+test("an administrator sets the threads one query may use", async () => {
+  // Protocol 1.17. The server keeps the number, so it is forgotten again
+  // before the test ends.
+  const first = await db.limits();
+  assert.equal(first.queryCores, first.defaultQueryCores);
+  assert.equal(first.configuredQueryCores, undefined);
+  assert.equal(first.keptQueryCores, undefined);
+  assert.equal(first.mostQueryCores, 64);
+  try {
+    const set = await db.setQueryCores(2);
+    assert.deepEqual(set, { ...first, queryCores: 2, keptQueryCores: 2 });
+    assert.deepEqual(await db.limits(), set);
+    assert.deepEqual(await db.queryJson("sum(for $x in 1 to 2000 return $x)"), [2001000]);
+    for (const wrong of [0, 65]) {
+      await assert.rejects(db.setQueryCores(wrong), (e: unknown) => {
+        assert.ok(e instanceof UrdrError);
+        assert.equal(e.code, "urdr:RES0003");
+        return true;
+      });
+    }
+  } finally {
+    assert.deepEqual(await db.forgetQueryCores(), first);
+  }
+});
+
 test("a time limit stops a long query", async () => {
   // Walks the document again and again until it is stopped, however fast
   // the server walks: it starts from the context item, so the path index

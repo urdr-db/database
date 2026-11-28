@@ -16,6 +16,8 @@ The server enforces these limits by default. Each is a setting in `[limits]` of 
 | Bytes one connection's unfinished uploads hold | 512 MiB | `upload_buffer` | `urdr:LIMT0004` |
 | Time an unfinished upload waits for its next piece | 60 s | `upload_timeout` | `urdr:TIME0002` |
 
+An administrator can set `query_cores` while the server runs, where the configuration names no number (decision `kept-limits`, 28 Nov 2026); every other limit is changed only in the configuration.
+
 A request can shorten the time limit with its own `timeout_ms`, never lengthen it. This updates decision 45, under which queries had no time limit unless the client set one. Queries in an open transaction do not wait for their turn, since queries in line may wait for locks the transaction holds. The turn covers evaluating and saving changes; sending results does not hold one, so a slow reader cannot block others.
 
 Other options considered: a 1-hour or no default time limit (big batch jobs rarely hit it, but one runaway query ties up a thread that long), and generous (4096 connections, 256 per address and in flight) or strict (128, 16, 16, 64 MiB) caps. The balanced caps sit far above what the shell, Studio and the clients use, yet keep one address from filling the server. The cap on running queries goes beyond the agreed M2 fix: without it the per-connection caps do not bound the memory all queries take together, since each may hold up to its memory limit.
