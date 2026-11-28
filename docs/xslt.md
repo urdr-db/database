@@ -50,7 +50,9 @@ stylesheet text
 2. **Static processing** (`compile.rs`, `static_eval.rs`), in document
    order as the specification orders it. Shadow attributes (`_select`
    and so on) are evaluated. Elements whose `use-when` is false are
-   dropped. Static parameters and variables are evaluated, on the shared
+   dropped; a top-level element in no namespace that its `xsl:use-when`
+   drops is no `XTSE0130`, because it is not there (section 3.13.1).
+   Static parameters and variables are evaluated, on the shared
    XPath engine, and converted to their `as` type as a function argument
    is. A static parameter with no value and a type the empty sequence
    does not match is `XTDE0700`; one whose default does not match its
@@ -159,7 +161,15 @@ stylesheet text
      no tunnel parameters of its own does not merge a new map;
    - `xsl:function`, global variables and parameters become prolog
      declarations; sequence constructors become sequences, `let`
-     clauses and constructors. A static variable is given the value it
+     clauses and constructors. Global variables are declared each after
+     those its declaration refers to. Only a reference the declaration
+     leaves free counts: a name bound inside it, by `for`, `let`, `some`,
+     `every`, the parameter of an inline function, or a local
+     `xsl:variable` or `xsl:param` before the reference, is that binding
+     and not the global variable, even when the global variable has the
+     same name (`<xsl:variable name="i" select="for $i in 1 to 3 return
+     $i * 2"/>`). A free reference to the variable in its own declaration
+     is `XPST0008` (section 9.5), a circle of free references `XTDE0640`. A static variable is given the value it
      had when the stylesheet was compiled, as a static parameter is, so
      a variable of higher import precedence that is not static and has
      the name of a static one its expression used does not change it.

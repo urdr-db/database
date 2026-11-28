@@ -1608,7 +1608,19 @@ impl<'a, 'o> Compiler<'a, 'o> {
                 Node::Element(el) => el,
             };
             if el.name.uri != XSLT_NS {
-                if el.name.uri.is_empty() {
+                // An element its `xsl:use-when` switches off is not there,
+                // so it is no error that it has no namespace (XSLT 3.0,
+                // section 3.13.1).
+                let conditional = el
+                    .attrs
+                    .iter()
+                    .any(|a| a.name.local == "use-when" && a.name.uri == XSLT_NS);
+                if el.name.uri.is_empty()
+                    && !(conditional && {
+                        let own = self.settings(&el, settings, false)?;
+                        !self.use_when(&el, &own, false)?
+                    })
+                {
                     return Err(self.at(
                         err(
                             "XTSE0130",

@@ -3780,42 +3780,122 @@ fn var_refs(e: &Expr, f: &mut dyn FnMut(&Name)) {
     });
 }
 
-/// Every expression held in the attributes of `e` and its descendants.
-fn all_exprs<'a>(e: &'a XslElement, out: &mut Vec<&'a Expr>) {
+/// Calls `f` on the name of every variable reference in `e` that `e`
+/// does not bind itself: `for`, `let`, `some`, `every` and the parameters
+/// of an inline function bind a name for the part of `e` they govern
+/// (XPath 3.1, section 2.1.1, in-scope variables). `bound` holds the names
+/// bound around `e`, as (namespace URI, local name).
+fn free_var_refs(e: &Expr, bound: &mut Vec<QName>, f: &mut dyn FnMut(&Name)) {
+    fn key(n: &Name) -> QName {
+        (n.uri.clone().unwrap_or_default(), n.local.clone())
+    }
+    fn go(e: &mut Expr, bound: &mut Vec<QName>, f: &mut dyn FnMut(&Name)) {
+        let mark = bound.len();
+        match &mut e.kind {
+            ExprKind::VarRef(n) => {
+                if !bound.contains(&key(n)) {
+                    f(n);
+                }
+            }
+            ExprKind::Flwor { clauses, ret } => {
+                // An XPath expression has `for` and `let` only. Each
+                // binding is in scope after its own expression.
+                for c in clauses {
+                    match c {
+                        Clause::For(bindings) => {
+                            for b in bindings {
+                                go(&mut b.expr, bound, f);
+                                bound.push(key(&b.var));
+                                bound.extend(b.position.as_ref().map(key));
+                            }
+                        }
+                        Clause::Let(bindings) => {
+                            for b in bindings {
+                                go(&mut b.expr, bound, f);
+                                bound.push(key(&b.var));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                go(ret, bound, f);
+            }
+            ExprKind::Quantified {
+                bindings,
+                satisfies,
+                ..
+            } => {
+                for (name, _, expr) in bindings {
+                    go(expr, bound, f);
+                    bound.push(key(name));
+                }
+                go(satisfies, bound, f);
+            }
+            ExprKind::InlineFunction { params, body, .. } => {
+                bound.extend(params.iter().map(|p| key(&p.name)));
+                if let Some(body) = body {
+                    go(body, bound, f);
+                }
+            }
+            _ => for_each_operand(e, &mut |x| go(x, bound, f)),
+        }
+        bound.truncate(mark);
+    }
+    go(&mut e.clone(), bound, f);
+}
+
+/// Calls `f` on the name of every variable reference in the attributes
+/// and content of `e` that is not bound inside `e`: by the expression it
+/// stands in ([`free_var_refs`]) or by an `xsl:variable` or `xsl:param`
+/// before it in the same sequence constructor or one around it (XSLT 3.0,
+/// section 9.9). The error variables of an `xsl:catch` are in a reserved
+/// namespace, where no global variable can be (`XTSE0080`), so they need
+/// no rule here.
+fn element_free_refs(e: &XslElement, bound: &mut Vec<QName>, f: &mut dyn FnMut(&Name)) {
     for a in &e.attrs {
         match &a.value {
-            Value::Expr(x) | Value::Pattern(x) => out.push(x),
-            Value::Avt(parts) => out.extend(parts.iter().filter_map(|p| match p {
-                AvtPart::Expr(x) => Some(x),
-                AvtPart::Text(_) => None,
-            })),
+            Value::Expr(x) | Value::Pattern(x) => free_var_refs(x, bound, f),
+            Value::Avt(parts) => parts_free_refs(parts, bound, f),
             _ => {}
         }
     }
-    instr_exprs(&e.children, out);
+    instrs_free_refs(&e.children, bound, f);
 }
 
-fn instr_exprs<'a>(instrs: &'a [Instr], out: &mut Vec<&'a Expr>) {
+fn parts_free_refs(parts: &[AvtPart], bound: &mut Vec<QName>, f: &mut dyn FnMut(&Name)) {
+    for p in parts {
+        if let AvtPart::Expr(x) = p {
+            free_var_refs(x, bound, f);
+        }
+    }
+}
+
+fn instrs_free_refs(instrs: &[Instr], bound: &mut Vec<QName>, f: &mut dyn FnMut(&Name)) {
+    let mark = bound.len();
     for i in instrs {
         match i {
-            Instr::Xsl(x) => all_exprs(x, out),
+            Instr::Xsl(x) => {
+                element_free_refs(x, bound, f);
+                // A local variable or parameter is in scope for what
+                // follows it, not in its own declaration.
+                if matches!(x.name, "variable" | "param")
+                    && let Some(n) = qname_of(x, "name")
+                {
+                    bound.push(n);
+                }
+            }
             Instr::Literal(l) => {
                 for (_, parts, _) in &l.attrs {
-                    out.extend(parts.iter().filter_map(|p| match p {
-                        AvtPart::Expr(x) => Some(x),
-                        AvtPart::Text(_) => None,
-                    }));
+                    parts_free_refs(parts, bound, f);
                 }
-                instr_exprs(&l.children, out);
+                instrs_free_refs(&l.children, bound, f);
             }
-            Instr::Unknown(u) => instr_exprs(&u.fallbacks, out),
-            Instr::TextTemplate(parts, _) => out.extend(parts.iter().filter_map(|p| match p {
-                AvtPart::Expr(x) => Some(x),
-                AvtPart::Text(_) => None,
-            })),
+            Instr::Unknown(u) => instrs_free_refs(&u.fallbacks, bound, f),
+            Instr::TextTemplate(parts, _) => parts_free_refs(parts, bound, f),
             Instr::Text(..) => {}
         }
     }
+    bound.truncate(mark);
 }
 
 fn is_fn(n: &Name, local: &str) -> bool {
@@ -4159,16 +4239,15 @@ impl<'s> Gen<'s> {
                 return Ok(());
             };
             visiting.push(n.clone());
-            let mut exprs = Vec::new();
-            all_exprs(e, &mut exprs);
+            // The references the declaration leaves free are those to
+            // global variables: a name bound inside it, by `for` or by a
+            // local variable, shadows a global of that name.
             let mut refs = Vec::new();
-            for x in exprs {
-                var_refs(x, &mut |r| {
-                    refs.push((r.uri.clone().unwrap_or_default(), r.local.clone()));
-                });
-            }
+            element_free_refs(e, &mut Vec::new(), &mut |r| {
+                refs.push((r.uri.clone().unwrap_or_default(), r.local.clone()));
+            });
             // A global variable is not in scope in its own declaration
-            // (XSLT 3.0, section 9.7).
+            // (XSLT 3.0, section 9.5).
             if refs.contains(n) {
                 return Err(err(
                     "XPST0008",
