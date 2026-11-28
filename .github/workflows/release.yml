@@ -1,6 +1,7 @@
 name: Release
 
-# The only workflow that runs on macOS and Windows. macOS minutes cost 10x and
+# With release-macos.yml and release-windows.yml, which it calls, the only
+# workflows that run on macOS and Windows. macOS minutes cost 10x and
 # Windows 2x Linux minutes on private repositories, so they run when a release
 # is tagged (or on demand), not on pull requests, main or nightly. ci.yml
 # still compiles and lints both platforms on Linux for every pull request.
@@ -259,15 +260,11 @@ jobs:
             test_os='["ubuntu-latest"]'
             targets="[$linux]"
           else
-            # Windows is tested and built by release-windows.yml, whose
-            # failure does not stop the release (decision
-            # `release-windows-later`).
-            test_os='["ubuntu-latest","macos-latest"]'
-            # x86_64-apple-darwin is built on an Apple silicon runner and
-            # cannot run there (cross).
-            targets=$(jq -c -n --argjson linux "$linux" '[$linux,
-              {target: "aarch64-apple-darwin", os: "macos-latest"},
-              {target: "x86_64-apple-darwin", os: "macos-latest", cross: true}]')
+            # macOS and Windows are tested and built by release-macos.yml
+            # and release-windows.yml, whose failures do not stop the
+            # release (decision `release-windows-later`).
+            test_os='["ubuntu-latest"]'
+            targets="[$linux]"
           fi
           {
             echo "test-os=$test_os"
@@ -339,6 +336,19 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/release-windows.yml
+    with:
+      ref: ${{ needs.version.outputs.sha }}
+      version: ${{ needs.version.outputs.version }}
+
+  # Tests and builds macOS, as for Windows: a failure leaves only the macOS
+  # binaries out, and release-macos.yml started by hand adds them later.
+  macos:
+    name: macOS
+    needs: version
+    if: needs.version.outputs.binaries == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-macos.yml
     with:
       ref: ${{ needs.version.outputs.sha }}
       version: ${{ needs.version.outputs.version }}
@@ -464,8 +474,9 @@ jobs:
   release:
     name: Release
     # Parts that were not asked for are skipped jobs, which would otherwise
-    # skip this one too. Every part must pass except Windows, whose
-    # failure only leaves its binary out (decision `release-windows-later`).
+    # skip this one too. Every part must pass except macOS and Windows,
+    # whose failures only leave their binaries out (decision
+    # `release-windows-later`).
     if: >-
       needs.version.outputs.publish == 'true' && !cancelled()
       && needs.version.result == 'success'
@@ -474,7 +485,7 @@ jobs:
       && contains(fromJSON('["success","skipped"]'), needs.docker.result)
       && contains(fromJSON('["success","skipped"]'), needs.npm.result)
       && contains(fromJSON('["success","skipped"]'), needs.studio.result)
-    needs: [version, test, binaries, windows, docker, npm, studio]
+    needs: [version, test, binaries, macos, windows, docker, npm, studio]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -484,6 +495,7 @@ jobs:
       actions: write
     env:
       WINDOWS: ${{ needs.windows.result }}
+      MACOS: ${{ needs.macos.result }}
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}
       DOCKER: ${{ needs.version.outputs.docker }}
@@ -542,6 +554,8 @@ jobs:
           # The Windows binary is built beside its tests; it goes on the
           # release only when they passed too (decision `release-windows-later`).
           [ "$WINDOWS" = success ] || rm -f urdr-*-x86_64-pc-windows-msvc.zip
+          # So do the macOS binaries, built by release-macos.yml.
+          [ "$MACOS" = success ] || rm -f urdr-*-apple-darwin.tar.gz
           sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Push the image to GHCR
         if: env.DOCKER == 'true'
@@ -571,6 +585,10 @@ jobs:
           if [ "$BINARIES" = true ] && [ "$WINDOWS" != success ]; then
             notes+=("**Windows binary pending:** the Windows tests or build did not pass in this run. It will be added to this release with the *Release (Windows)* workflow (docs/releasing.md).")
             echo "::warning::Windows did not pass; the release has no Windows binary yet. Add it later with the Release (Windows) workflow."
+          fi
+          if [ "$BINARIES" = true ] && [ "$MACOS" != success ]; then
+            notes+=("**macOS binaries pending:** the macOS tests or build did not pass in this run. They will be added to this release with the *Release (macOS)* workflow (docs/releasing.md).")
+            echo "::warning::macOS did not pass; the release has no macOS binaries yet. Add them later with the Release (macOS) workflow."
           fi
           # The plain-language notes for this version, written before the
           # release in docs/releases/VERSION.md, come first when there are any.

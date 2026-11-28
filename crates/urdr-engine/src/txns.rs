@@ -11,7 +11,9 @@
 //! because the transaction cannot undo half a step. A transaction nobody
 //! touched for its idle timeout is rolled back by the thread, so a client
 //! that went away cannot hold back garbage collection, compaction or
-//! backups for ever.
+//! backups for ever. The idle time counts from the end of the
+//! transaction's last step, and a step that has reached the thread runs
+//! before the thread looks for idle transactions again.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -55,6 +57,9 @@ pub(crate) struct OpenTxns {
     next: Cell<u64>,
     /// Whether the step running now wrote to its transaction.
     wrote: Cell<bool>,
+    /// The open transaction the running job used, touched again when the
+    /// job ends ([`OpenTxns::touch_used`]).
+    used: Cell<Option<u64>>,
 }
 
 fn gone(id: u64) -> EngineError {
@@ -96,7 +101,19 @@ impl OpenTxns {
             .filter(|t| t.user == user)
             .ok_or_else(|| gone(id))?;
         t.touched = Instant::now();
+        self.used.set(Some(id));
         Ok(Rc::clone(&t.txn))
+    }
+
+    /// Touches the open transaction the job that just ended used, if it is
+    /// still open: a transaction is idle from the end of its last step,
+    /// not from its start, so a slow step does not count against it.
+    pub(crate) fn touch_used(&self) {
+        if let Some(id) = self.used.take()
+            && let Some(t) = self.open.borrow_mut().get_mut(&id)
+        {
+            t.touched = Instant::now();
+        }
     }
 
     fn take(&self, id: u64, user: &str) -> Result<Rc<Txn<PoolFs>>, EngineError> {

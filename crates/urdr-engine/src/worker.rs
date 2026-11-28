@@ -167,6 +167,10 @@ impl Worker {
                 let mut waiting: Vec<mpsc::SyncSender<Result<CompactStats, EngineError>>> =
                     Vec::new();
                 loop {
+                    // Idle transactions are rolled back before waiting, not
+                    // after a job arrived: a step that reached the thread
+                    // in time runs, however long the job before it took.
+                    block_on(crate::txns::expire(&ctx));
                     // A failed checkpoint is safe to skip: the log still
                     // holds every change, and the next one tries again.
                     // Wakes up in time to roll back an open transaction
@@ -176,7 +180,6 @@ impl Worker {
                         .next_timeout()
                         .map_or(CHECKPOINT_IDLE, |t| t.min(CHECKPOINT_IDLE));
                     let received = jobs_rx.recv_timeout(wait);
-                    block_on(crate::txns::expire(&ctx));
                     ctx.doc_reads.expire();
                     let mut timed_out = false;
                     match received {
@@ -189,6 +192,8 @@ impl Worker {
                                 let _ = block_on(ctx.catalog.index_pending());
                             }
                             let _ = block_on(ctx.db.checkpoint_if_due(CHECKPOINT_LOG_BYTES));
+                            // The transaction the job worked in is idle from now.
+                            ctx.txns.touch_used();
                             last_job = Instant::now();
                         }
                         Ok(Msg::Compact(reply)) => match cannot_compact(&ctx) {

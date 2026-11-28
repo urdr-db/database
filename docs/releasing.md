@@ -47,7 +47,7 @@ Or set the version yourself first:
      | --- | --- |
      | **docker** (ticked by default) | The Docker image, with Urðr Studio inside, pushed to GHCR. Enough for `docker compose up` (`docs/studio/running.md`) |
      | **studio** | `urdr-studio-VERSION.zip`, for running Studio from `urdr serve --studio DIR` without Docker, and `urdr-studio-app-VERSION.zip`, the offline app |
-     | **binaries** | The four `urdr` archives. Also runs the tests on macOS and Windows, which cost more runner minutes. A Windows failure does not stop the release (see "When Windows fails") |
+     | **binaries** | The four `urdr` archives. Also runs the tests on macOS and Windows, which cost more runner minutes. A macOS or Windows failure does not stop the release (see "When macOS or Windows fails") |
      | **npm** | `urdr-client-VERSION.tgz`, to publish to npm by hand |
 
      The workflow tests and builds the latest `main`, and only when everything has passed does it create the tag `v0.1.0` on that commit and publish: the image to GHCR, and the other parts as a draft GitHub release. A failed run leaves no tag, so it can simply be run again. Each version is released once, so tick every part that version needs.
@@ -72,17 +72,19 @@ To publish only the Docker image, after setting the version run **Release** from
 
 The first GHCR push creates a private package. To let anyone pull the image, set its visibility to public once under the package's settings on GitHub.
 
-## When Windows fails
+## When macOS or Windows fails
 
-Windows is tested and built by `.github/workflows/release-windows.yml`, which **Release** calls when the binaries are ticked. If the Windows tests or build fail, the release still goes ahead with everything else (decision `release-windows-later`): the Linux and macOS archives, the image, the npm package and the Studio zips. The draft release then says **Windows binary pending**, and the run shows as failed so it is not missed.
+macOS and Windows are tested and built by `.github/workflows/release-macos.yml` and `.github/workflows/release-windows.yml`, which **Release** calls when the binaries are ticked. If the tests or the build fail on one of them, the release still goes ahead with everything else (decision `release-windows-later`): the Linux archive, the other platform, the image, the npm package and the Studio zips. That platform's binaries are left out, since their tests did not pass. The draft release then says **macOS binaries pending** or **Windows binary pending**, and the run shows as failed so it is not missed.
 
-To add the Windows binary later, once the cause is fixed:
+To add them later, once the cause is fixed:
 
-1. Open **Release (Windows)** in the Actions tab, choose **Run workflow**, and give the release's tag, such as `v0.4.0`.
-2. If the tag itself cannot pass on Windows (the fix is in the code), also give **ref**: a branch or commit with the fix. It must carry the same version as the tag, so normally a commit on `main` before the next version bump. The binary then includes that commit's other changes too; say so in the release notes.
-3. The run tests that commit on Windows, builds `urdr-VERSION-x86_64-pc-windows-msvc.zip`, adds it to the release and updates `SHA256SUMS`. Then remove the "Windows binary pending" line from the release notes.
+1. Open **Release (macOS)** or **Release (Windows)** in the Actions tab, choose **Run workflow**, and give the release's tag, such as `v0.4.0`.
+2. If the tag itself cannot pass on that platform (the fix is in the code), also give **ref**: a branch or commit with the fix. It must carry the same version as the tag, so normally a commit on `main` before the next version bump. The binaries then include that commit's other changes too; say so in the release notes.
+3. The run tests that commit, builds `urdr-VERSION-aarch64-apple-darwin.tar.gz` and `urdr-VERSION-x86_64-apple-darwin.tar.gz` (macOS) or `urdr-VERSION-x86_64-pc-windows-msvc.zip` (Windows), adds them to the release only if the tests passed, and updates `SHA256SUMS`. Then remove the "pending" line from the release notes.
 
-The release can be published before or after this; the binary is added either way.
+The release can be published before or after this; the binaries are added either way.
+
+To only run the macOS tests, for example on a branch before a release, start **Release (macOS)** with no tag, on that branch or with **ref**. Nothing is built or released then.
 
 ## Windows build speed
 

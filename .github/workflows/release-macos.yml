@@ -1,0 +1,214 @@
+name: Release (macOS)
+
+# Tests and builds the two macOS binaries of a release (Apple silicon and
+# Intel), as release-windows.yml does for Windows (decision
+# `release-windows-later`, extended to macOS).
+#
+# release.yml calls it for every release with the binaries. A failure here
+# does not stop that release: Linux, Windows, Docker, npm and Studio are
+# published, and the draft release says the macOS binaries are pending.
+# The binaries are published only when the macOS tests pass.
+#
+# Started by hand from the Actions tab with a release's tag, it tests and
+# builds the macOS binaries of that tag and adds them to the release,
+# updating SHA256SUMS. If the tag itself fails on macOS, give `ref` too:
+# a later commit with the fix (it must carry the same version, so the
+# binary's `urdr --version` matches the release). Started with no tag, it
+# only runs the macOS tests on the branch or `ref` chosen.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test and build
+        type: string
+        required: true
+      version:
+        description: Version the archive is named after
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release to add the macOS binaries to, such as v0.4.0. Leave empty to only run the tests."
+        type: string
+        required: false
+      ref:
+        description: "Test and build this commit or branch instead of the tag (a macOS fix after the release). Leave empty for the tag, or with no tag the branch chosen above."
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  what:
+    name: What to build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      ref: ${{ steps.what.outputs.ref }}
+      version: ${{ steps.what.outputs.version }}
+    steps:
+      - name: What to build
+        id: what
+        env:
+          CALL_REF: ${{ inputs.ref }}
+          CALL_VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          # Called from release.yml there is no tag input. (github.event_name
+          # is the caller's event there, so it cannot tell the two apart.)
+          if [ -n "$TAG" ]; then
+            if [[ "$TAG" != v* ]]; then
+              echo "::error::give a release tag such as v0.4.0, not '$TAG'"
+              exit 1
+            fi
+            ref=${CALL_REF:-$TAG}
+            version=${TAG#v}
+          else
+            ref=${CALL_REF:-$GITHUB_SHA}
+            version=$CALL_VERSION
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: inputs.tag != ''
+        with:
+          ref: ${{ steps.what.outputs.ref }}
+      - name: Check the version
+        if: inputs.tag != ''
+        env:
+          VERSION: ${{ steps.what.outputs.version }}
+        run: |
+          have=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "urdr-server") | .version')
+          if [ "$have" != "$VERSION" ]; then
+            echo "::error::release $VERSION, but $(git rev-parse --short HEAD)'s Cargo.toml says $have"
+            exit 1
+          fi
+
+  test:
+    name: macOS (tests)
+    needs: what
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.what.outputs.ref }}
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache QT3 suite
+        uses: actions/cache@v6
+        with:
+          path: testdata/qt3
+          key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
+      - name: Cache XSLT 3.0 suite
+        uses: actions/cache@v6
+        with:
+          path: testdata/xslt30
+          key: xslt30-${{ hashFiles('crates/urdr-qt3-runner/xslt30-commit.txt') }}
+      - name: Fetch QT3 suite
+        shell: bash
+        run: bash scripts/fetch-testdata.sh
+      - run: cargo test --workspace
+        env:
+          URDR_REQUIRE_TESTDATA: "1"
+      - name: Storage crash simulation, 10,000 seeds
+        run: |
+          cargo test --release -p urdr-wal --test crash
+          cargo test --release -p urdr-storage-page --test crash
+          cargo test --release -p urdr-bufmgr --test btree crash
+        env:
+          URDR_SIM_RUNS: "10000"
+
+  # Built beside the tests, so a release waits no longer for macOS; they
+  # are published only when the tests pass too. Not when only testing.
+  build:
+    name: macOS (build ${{ matrix.target }})
+    needs: what
+    if: needs.what.outputs.version != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+          # Built on an Apple silicon runner, so it cannot run there.
+          - target: x86_64-apple-darwin
+            cross: true
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: -D warnings
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.what.outputs.ref }}
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --release --locked -p urdr-server --target ${{ matrix.target }}
+      - name: Package
+        env:
+          VERSION: ${{ needs.what.outputs.version }}
+        run: |
+          name=urdr-$VERSION-${{ matrix.target }}
+          exe=target/${{ matrix.target }}/release/urdr
+          if [ "${{ matrix.cross }}" != true ]; then "$exe" --version; fi
+          mkdir -p "dist/$name"
+          cp "$exe" LICENSE README.md "dist/$name/"
+          cd dist
+          tar -czf "$name.tar.gz" "$name"
+          rm -r "$name"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.target }}
+          retention-days: 1
+          path: dist/*
+          if-no-files-found: error
+
+  # Only when started by hand with a tag: put the binaries on the release.
+  attach:
+    name: Add to the release
+    needs: [test, build]
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binary-*-apple-darwin
+          path: dist
+          merge-multiple: true
+      - name: Upload the binaries and the new checksums
+        working-directory: dist
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+          cp SHA256SUMS SHA256SUMS.new
+          for tgz in urdr-*-apple-darwin.tar.gz; do
+            # Drop an older line for the same file, then add this one.
+            grep -v " $tgz\$" SHA256SUMS.new > SHA256SUMS.tmp || true
+            sha256sum "$tgz" >> SHA256SUMS.tmp
+            mv SHA256SUMS.tmp SHA256SUMS.new
+          done
+          sort -k2 SHA256SUMS.new > SHA256SUMS && rm SHA256SUMS.new
+          cat SHA256SUMS
+          gh release upload "$TAG" urdr-*-apple-darwin.tar.gz SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          echo "::notice::Added the macOS binaries to $TAG. Remove the 'macOS binaries pending' line from the release notes if it has one."
