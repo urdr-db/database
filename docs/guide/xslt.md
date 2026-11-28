@@ -144,6 +144,15 @@ and its `href` stays taken: writing it again, in the `xsl:catch` too, is
 `err:XTDE1490`. The document that was being written when the error came
 is dropped, and its `href` is free (decision `result-documents-in-try`).
 
+An `xsl:try` with `rollback-output="no"` says that its output need not
+be kept for undoing. Once an instruction inside it has written
+something to the result, a later error it would have caught stops the
+transformation with `err:XTDE3530` instead; the message names the
+original error. An `xsl:try` around it can catch that. Inside a
+variable or a function, and before anything is written, the error is
+caught as usual (decision `try-without-rollback`). Leave the attribute
+out, or say `yes`, to catch errors after output.
+
 ## Limits and errors
 
 A transformation runs under the same limits as a query: the server's

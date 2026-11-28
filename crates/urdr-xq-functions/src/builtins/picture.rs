@@ -198,6 +198,10 @@ pub(super) enum Numbering {
     Symbols(&'static Symbols),
     /// Letters of an alphabet, as `a`: a, b, ..., z, aa, ab...
     Letters(&'static [char]),
+    /// Greek small letters, as `α`: α, β, ..., ρ, ς, σ, ..., ω, αα... by
+    /// code point, or the 24 letters of the alphabet (no `ς`) when the
+    /// language is Greek.
+    GreekLower,
     /// Japanese kanji numerals, as `一`: 一, 二, ..., 十, 十一...
     Kanji,
 }
@@ -209,6 +213,10 @@ pub(super) enum WordLang {
     German,
     French,
     Italian,
+    /// Greek: numbers are spelled as in English, and the letters that
+    /// number are the 24 of the alphabet (decision
+    /// `greek-numbering-final-sigma`).
+    Greek,
 }
 
 impl WordLang {
@@ -220,6 +228,7 @@ impl WordLang {
             "de" => Some(WordLang::German),
             "fr" => Some(WordLang::French),
             "it" => Some(WordLang::Italian),
+            "el" | "ell" | "gre" | "grc" => Some(WordLang::Greek),
             _ => None,
         }
     }
@@ -373,6 +382,13 @@ const GREEK_LOWER: [char; 24] = [
     'α', 'β', 'γ', 'δ', 'ε', 'ζ', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'π', 'ρ', 'σ', 'τ',
     'υ', 'φ', 'χ', 'ψ', 'ω',
 ];
+/// The code points from α to ω, as other processors and the XSLT 3.0 test
+/// suite number with `α`: the final sigma `ς`, a form of σ, is the 18th
+/// of 25.
+const GREEK_LOWER_RUN: [char; 25] = [
+    'α', 'β', 'γ', 'δ', 'ε', 'ζ', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'π', 'ρ', 'ς', 'σ',
+    'τ', 'υ', 'φ', 'χ', 'ψ', 'ω',
+];
 
 fn letters_for(mut n: u128, letters: &[char]) -> String {
     let base = letters.len() as u128;
@@ -435,7 +451,7 @@ impl Numbering {
             "W" => Numbering::Words(Case::Upper),
             "Ww" => Numbering::Words(Case::Title),
             "Α" => Numbering::Letters(&GREEK_UPPER),
-            "α" => Numbering::Letters(&GREEK_LOWER),
+            "α" => Numbering::GreekLower,
             "\u{4e00}" => Numbering::Kanji,
             _ => Numbering::Digits(DigitPattern::parse(token)?),
         })
@@ -476,7 +492,10 @@ impl Numbering {
         match self {
             Numbering::Digits(p) => {
                 let s = p.format(&n.to_string(), min);
-                if ordinal.is_some() && p.zero == 0x30 && lang == WordLang::English {
+                if ordinal.is_some()
+                    && p.zero == 0x30
+                    && matches!(lang, WordLang::English | WordLang::Greek)
+                {
                     format!("{s}{}", ordinal_suffix(n))
                 } else {
                     s
@@ -512,6 +531,19 @@ impl Numbering {
                     return "0".into();
                 }
                 letters_for(n, letters)
+            }
+            // The sequence of `α` is implementation-defined (XSLT 3.0,
+            // section 12.4): the run of code points unless the language
+            // is Greek, which has the alphabet.
+            Numbering::GreekLower => {
+                if n == 0 {
+                    return "0".into();
+                }
+                if lang == WordLang::Greek {
+                    letters_for(n, &GREEK_LOWER)
+                } else {
+                    letters_for(n, &GREEK_LOWER_RUN)
+                }
             }
         }
     }
@@ -881,7 +913,17 @@ mod tests {
         assert_eq!(fi(0, "⑴"), "0");
         assert_eq!(fi(10, "\u{1D360}"), "10");
         assert_eq!(fi(9, "\u{1D360}"), "\u{1D368}");
-        assert_eq!(fi(25, "α"), "αα");
+        // Decision `greek-numbering-final-sigma`: the final sigma counts,
+        // unless the language is Greek.
+        assert_eq!(fi(18, "α"), "ς");
+        assert_eq!(fi(25, "α"), "ω");
+        assert_eq!(fi(26, "α"), "αα");
+        let el = |n: i64| {
+            format_integer(&num_bigint::BigInt::from(n), "α", WordLang::Greek).unwrap_or_default()
+        };
+        assert_eq!(el(18), "σ");
+        assert_eq!(el(25), "αα");
+        assert_eq!(fi(25, "Α"), "ΑΑ");
     }
 
     #[test]

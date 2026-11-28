@@ -16,7 +16,7 @@ Measured on 28 Nov 2026, with every test case run (`--select all`) and a query f
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,840 | 11,794 | 46 | 2,761 |
+| XSLT 3.0 | 11,840 | 11,799 | 41 | 2,761 |
 | XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -43,8 +43,16 @@ These are choices, so their tests stay failing or do not apply.
 - **`xsl:use-package` picks the highest matching version.** The runner answers `package_version_resolution` accordingly, so the tests written for the lowest version do not apply.
 - **`validate` also uses the schemas the host has loaded** (maintainer, 25 Nov 2026). The specification validates against the in-scope schema definitions only. Urdr looks in the host's schemas too when none of those declares the node, so `validate-as-107` passes without `import schema`. Names in the query still need the import. See decision [`validate-host-schemas`](../decisions/validate-host-schemas.md). Validation in a stylesheet searches the same schemas, which XSLT 3.0 allows (section 25.4), so that is no departure.
 - **`xsl:number` keeps the digits of large integers** (maintainer, 26 Nov 2026; decision [`xsl-number-exact-integers`](../decisions/xsl-number-exact-integers.md)). Section 12.1 converts each value with `xs:integer(round(number($V)))`, and `fn:number` gives a double, which changes the digits of an integer past 2^53. Urdr takes an `xs:integer` as it is and rounds an `xs:decimal` as a decimal, as `number-0111` expects.
-- **Greek letters number with the 24 letters of the alphabet.** The numbering sequences beyond the required ones are implementation-defined (XSLT 3.0, section 12.4). For the format token `α` Urdr counts α to ω without the final sigma `ς`, which is a form of σ and not a letter of its own. `number-0901` and `-0902` expect the run of code points U+03B1 to U+03C9, with `ς` as an 18th letter, and fail. `number-0901` also asks for `letter-value="traditional"` and expects the alphabetic sequence; Urdr has no traditional Greek numerals (αʹ, βʹ, ... ιʹ, ιαʹ) yet and writes the alphabetic sequence too.
 - **`fn:put` stores documents and elements only.** The XQUTS groups for comments, text, attributes and processing instructions do not apply. See [XQUTS](xquts.md).
+
+## Where the standard leaves the answer open
+
+A test is matched only where the specification allows its answer (maintainer, 28 Nov 2026; decision [`tests-against-the-standard`](../decisions/tests-against-the-standard.md)). These are the choices made that way. Their tests pass; a test that expects what the specification rules out is in the next section and stays failing.
+
+- **Greek letters count the final sigma, unless the language is Greek** (maintainer, 28 Nov 2026; decision [`greek-numbering-final-sigma`](../decisions/greek-numbering-final-sigma.md)). The numbering sequences beyond the required ones are implementation-defined (XSLT 3.0, section 12.4). For the format token `α` Urdr counts the 25 code points α to ω, with `ς` as the 18th, as other processors do and `number-0901` and `-0902` expect. With `lang="el"` it is the alphabet of 24 letters, since `ς` is a form of σ and not a letter of its own. `number-0901` also asks for `letter-value="traditional"` and expects the alphabetic sequence; Urdr has no traditional Greek numerals (αʹ, βʹ, ... ιʹ, ιαʹ) yet and writes the alphabetic sequence too.
+- **`xsl:try` with `rollback-output="no"` cannot take back what it wrote** (decision [`try-without-rollback`](../decisions/try-without-rollback.md)). Section 8.3.1 leaves it to the implementation whether such an `xsl:try` can catch an error after output, and gives `XTDE3530` when it cannot. In final output state Urdr raises `XTDE3530` once an instruction of the body has delivered output; before that, and in temporary output state, the error is caught (`try-033`).
+- **An a.m./p.m. marker is not padded to the least width.** Functions and Operators 3.1 (section 9.8.4) says a processor should pad a value shorter than the least width of its picture. Urdr pads other names and leaves the marker as it is, so `[PNn,3-3]` gives `Am`, as `date-064` expects.
+- **A timezone with a greatest width under four and no other format shows that many digits of the hours.** `[z,2-2]` gives `GMT-05`, and `GMT+05:30` when the minutes are not zero, as `format-date-017` expects; with a greatest width of four or more, or a least width alone, it is hours and minutes, as without a width (`format-date-016`). A comment in the test's own stylesheet says the normative text (section 9.8.4.6) does not settle what the width means there.
 
 ## Tests we believe are wrong
 
@@ -60,8 +68,6 @@ Urdr does what the specification says here. Each test is reported, not special-c
 - **`strip-space-009`** (XSLT). The source is validated, and the stylesheet strips whitespace from `p` elements that sit below an element whose type has an assertion (`xs:assert`) about their length. The test expects that whitespace to stay. Section 4.4.2 keeps whitespace only in an element whose own type annotation is a simple type or a complex type with simple content; `p` is not validated at all (`processContents="skip"`), so its whitespace is stripped.
 - **`sf-reverse-001`** (XSLT). It expects `reverse(...)/@id` in reverse order. A path expression returns its nodes in document order, so Urdr writes them in document order.
 - **`type-functions-0101` and `-0401`** (XSLT). They expect typed values from the source document, but the catalog does not ask for the source to be validated (the other tests of the set have `validation="strict"`), so it is untyped.
-- **`date-064`** (XSLT). It expects an a.m./p.m. marker shorter than the minimum width of `[PNn,3-3]` and `[PNn,4-8]` without padding. Urdr pads a name to the minimum width, as we read Functions and Operators 3.1, section 9.8.4.
-- **`format-date-017`** (XSLT). It expects `GMT-05` for `[z,2-2]`; Urdr writes `GMT-05:00`. A comment in the test's own stylesheet says the expected output cannot be derived from the normative text.
 - **`doe-0177a`** (XSLT). It expects the serialized result without the HTML5 `<!DOCTYPE html>` that the stylesheet's output declaration asks for; `doe-0176`, on the same stylesheet, accepts it.
 - **`si-copy-117` and `si-copy-of-117`** (XSLT). An attribute copied with `type="xs:date"` has a value that is no date. The tests expect `XTTE1510`, the code for `validation="strict"`; validation by `type` fails with `XTTE1540` (section 25.4.2), which Urdr raises and other tests of the same sets expect for elements.
 - **`streamable-147`** (XSLT). `xsl:source-document` with `validation="strict"` in a stylesheet that has `input-type-annotations="strip"`. The test expects the document's type annotations stripped. Section 18.1.1 says the presence of a `validation` attribute on `xsl:source-document` makes `input-type-annotations` have no effect on the document it reads (a note added to the Recommendation after the test was written), so Urdr keeps them.
@@ -73,7 +79,7 @@ Urdr does what the specification says here. Each test is reported, not special-c
 - **`match-208`, `match-209`, `as-3301` and `as-3401`** (XSLT). The source document is validated strictly and has `xs:ENTITY` and `xs:ENTITIES` attributes whose values name internal parsed entities. XML Schema asks for the names of unparsed entities (Part 2, section 3.4.12), so the document is not valid.
 - **`validation-0201`** (XSLT). The expected serialization has another processor's indentation, which the specification leaves to the processor, and no `<!DOCTYPE html>`, which the XHTML method writes for HTML5.
 - **`accumulator-038`** (XSLT). The initial template `main` is in an `xsl:package` and has no `visibility`, so it is private and cannot start a transformation (`XTDE0040`). `accumulator-039`, of the same shape, declares it public.
-- **`iterate-024`** (XSLT). The stylesheet has two errors: an unknown attribute (`XTSE0090`) and `xsl:on-completion` in the wrong place (`XTSE0010`). The test accepts only the second, and Urdr reports the first.
+- **`iterate-024`** (XSLT). The stylesheet has two errors: an unknown attribute (`XTSE0090`) and `xsl:on-completion` in the wrong place (`XTSE0010`). The test accepts only the second, and Urdr reports the first. A processor may report either. Reporting the second would take another pass over every stylesheet before the first error is raised, so this one is not matched.
 
 ## Optional features not offered
 
@@ -89,12 +95,11 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
-- **XSLT:** 43 visible and 3 holdout tests. Of the visible ones, 36 are listed above as departures or as tests believed wrong. The others:
-  - **The test's environment, not Urdr** (7): `merge-097`, `-097s`, `-097sf` (collection URIs of another processor), `unparsed-text-2002`, `-2003` (need the network), `base-uri-052` (XInclude), `docbook-001` (needs EXSLT's `exsl:document`).
-  - **Holdout tests** (3), by what they ask for and not by name; their sources are not read:
-    - one expects `XQST0059` or `FOQM0006` from `fn:load-xquery-module` for a namespace no module has, where Functions and Operators 3.1 gives `FOQM0002`, which Urdr raises;
-    - one expects `XTDE3530` from an `xsl:try` with `rollback-output="no"`, where XSLT 3.0 (section 8.3.1) leaves it to the implementation whether the error can be caught, and Urdr catches it;
-    - one, about `xsl:evaluate`, looks up `document()` with `fn:function-lookup` and reads a document from a web server, which the runner does not do (it needs the network, like the two `unparsed-text` tests above). The lookup itself works (decision `evaluate-function-lookup`); the test also accepts `XTDE3160`, which a lookup may not raise.
+- **XSLT:** 39 visible and 2 holdout tests. Of the visible ones, 32 are listed above as departures or as tests believed wrong. The others:
+  - **The test's environment, not Urdr** (7): `merge-097`, `-097s`, `-097sf` (collection URIs in another processor's own form, a directory with `?select=` and a file name pattern; the catalog says itself that they are not interoperable), `unparsed-text-2002`, `-2003` (need the network), `base-uri-052` (XInclude), `docbook-001` (needs EXSLT's `exsl:document`).
+  - **Holdout tests** (2), by what they ask for and not by name:
+    - one calls `fn:load-xquery-module` for a namespace no module has, without location hints, and expects `XQST0059` or `FOQM0006`. Functions and Operators 3.1 gives `FOQM0002` for a module that cannot be found, which Urdr raises. The maintainer let its source be read (28 Nov 2026), and it is a test believed wrong;
+    - one, about `xsl:evaluate`, looks up `document()` with `fn:function-lookup` and reads a document from a web server, which the runner does not do (it needs the network, like the two `unparsed-text` tests above). The lookup itself works (decision `evaluate-function-lookup`); the test also accepts `XTDE3160`, which a lookup may not raise. Its source is not read.
 
-    The first two ask for more than the specifications say, and the third needs the network. A fourth, about `xsl:result-document`, passes since `item-separator="#absent"` is read as no separator; the maintainer let its source be read to find that.
+    Two more pass since their sources were read with the maintainer's leave: one about `xsl:result-document`, since `item-separator="#absent"` is read as no separator, and one about `xsl:try` with `rollback-output="no"` (above). The other holdout tests stay unread.
 - **XQFTTS:** 7 tests. Two use the suite's default stop-word list, which Urdr does not have. One expects `AIDS` not to stem to `AID`. Two search Chinese text, which Urdr does not cut into words. Two, `xquery-xpath-composability-queries-results-q9` and `q9b`, find a different set of books for a `window` with stemming. See [XQFTTS](xqftts.md).

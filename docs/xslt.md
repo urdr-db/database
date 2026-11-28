@@ -419,6 +419,20 @@ stylesheet text
      circular variable (`XTDE0640`), sort keys that cannot be compared
      (`XTDE1030`). Outside `xsl:try` the transformation maps them when it
      ends, as before;
+   - `xsl:try` with `rollback-output="no"` cannot take back what it
+     wrote (decision `try-without-rollback`). In final output state,
+     what an instruction of its body delivers counts as written when
+     the instruction ends, and an error in a later instruction that one
+     of its `xsl:catch` clauses would catch is raised as `XTDE3530`,
+     which an `xsl:try` further out can catch. The error is still caught
+     when nothing was written yet, in temporary output state (a
+     variable, a function, a template called from one), with `select`,
+     and with `xsl:on-empty` or `xsl:on-non-empty` in the body. The
+     generator gives each instruction of such a body a variable that
+     says whether one before it delivered anything
+     (`committed_constructor`), and reads the output state from a flag
+     in the tunnel parameters. The result is still held until the
+     `xsl:try` ends;
    - `xsl:catch` tells where the error was raised: `$err:module` is the
      URI of the stylesheet module, `$err:line-number` and
      `$err:column-number` the line and column in it, both from 1. For an

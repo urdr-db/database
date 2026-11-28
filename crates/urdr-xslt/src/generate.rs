@@ -562,6 +562,51 @@ fn try_(e: Expr, fallback: Expr) -> Expr {
     })
 }
 
+/// The local name, in the namespace of generated names, of the error
+/// that says an `xsl:try` with `rollback-output="no"` cannot take back
+/// what it has written: its `xsl:try` raises `XTDE3530` for it.
+const NO_ROLLBACK: &str = "no-rollback";
+
+/// Gives `e`, code made from a template text, the span of generated
+/// code that belongs to no instruction ([`NO_PLACE`]).
+fn no_place(e: &mut Expr) {
+    let _ = walk_exprs(e, &mut |x| {
+        x.span = NO_PLACE;
+        Ok(())
+    });
+}
+
+/// `e` as an instruction of an `xsl:try` with `rollback-output="no"`:
+/// when the instructions before it have written something (`$written`),
+/// an error in `e` that an `xsl:catch` would catch (`caught`) is raised
+/// as [`NO_ROLLBACK`] instead, which none of them catches. Without
+/// `written`, `e` is the first instruction and stays as it is.
+fn uncaught_after(written: Option<&Name>, e: Expr, caught: &[NameTest]) -> Result<Expr> {
+    let Some(written) = written else {
+        return Ok(e);
+    };
+    let mut raise = parse_template(
+        &format!(
+            "if ($Q{{{GEN_NS}}}_w) \
+             then error(QName('{GEN_NS}', 'gen:{NO_ROLLBACK}'), \
+               concat('xsl:try with rollback-output=\"no\" cannot take back what it wrote before the error ', \
+                 local-name-from-QName($err:code), ': ', $err:description), \
+               $err:value) \
+             else error($err:code, $err:description, $err:value)"
+        ),
+        vec![("_w", var(written.clone()))],
+    )?;
+    // The error raised again is one of the place it came from.
+    no_place(&mut raise);
+    Ok(ex(ExprKind::TryCatch {
+        body: Some(Box::new(xslt_error_codes(e))),
+        catches: vec![urdr_xq_syntax::ast::CatchClause {
+            tests: caught.to_vec(),
+            body: raise,
+        }],
+    }))
+}
+
 /// `e`, or `false()` where evaluating it raises an error, as an error in
 /// a pattern means no match (section 5.5.4); but a circularity
 /// (`XTDE0640`, `XTDE3400`, raised through [`guarded`]) is passed on.
@@ -6026,6 +6071,68 @@ impl Gen<'_> {
         Ok(seq(out))
     }
 
+    /// The sequence constructor of an `xsl:try` with
+    /// `rollback-output="no"` (section 8.3.1; decision
+    /// `try-without-rollback`): what an instruction delivers is written
+    /// when the instruction ends, and an error that comes after
+    /// something was written cannot be caught by this `xsl:try`
+    /// ([`uncaught_after`]). `written` is the variable that says whether
+    /// the instructions before `instrs` wrote anything, absent before the
+    /// first; `fin` says whether the `xsl:try` runs in final output
+    /// state; `caught` are the name tests of its `xsl:catch` children.
+    fn committed_constructor(
+        &mut self,
+        instrs: &[&Instr],
+        written: Option<&Name>,
+        fin: &Name,
+        caught: &[NameTest],
+    ) -> Result<Expr> {
+        let Some((first, rest)) = instrs.split_first() else {
+            return Ok(empty());
+        };
+        if let Instr::Xsl(x) = first
+            && x.name == "variable"
+        {
+            // As in [`Gen::constructor`]: a variable nothing refers to is
+            // not evaluated.
+            let n = qname_of(x, "name").unwrap_or_default();
+            let value = self.variable_value(x)?;
+            let value = self.placed_at(coerce(value, type_attr(x).as_ref(), "XTTE0570"), x.pos);
+            let value = uncaught_after(written, value, caught)?;
+            let mut rest = self.committed_constructor(rest, written, fin, caught)?;
+            let v = name(&n.0, &n.1);
+            let mut used = false;
+            let _ = walk_exprs(&mut rest, &mut |x| {
+                if let ExprKind::VarRef(r) = &x.kind {
+                    used |= r.uri == v.uri && r.local == v.local;
+                }
+                Ok(())
+            });
+            return Ok(if used {
+                let_(v, value, rest)
+            } else {
+                seq(vec![if_(false_(), value, empty()), rest])
+            });
+        }
+        let e = uncaught_after(written, self.instruction(first)?, caught)?;
+        if rest.is_empty() {
+            return Ok(e);
+        }
+        let part = self.fresh("part");
+        let now = self.fresh("written");
+        let wrote = fn_("exists", vec![var(part.clone())]);
+        let wrote = match written {
+            Some(before) => binary(BinaryOp::Or, var(before.clone()), wrote),
+            None => binary(BinaryOp::And, var(fin.clone()), wrote),
+        };
+        let rest = self.committed_constructor(rest, Some(&now), fin, caught)?;
+        Ok(let_(
+            part.clone(),
+            e,
+            let_(now, wrote, seq(vec![var(part), rest])),
+        ))
+    }
+
     /// A sequence constructor with `xsl:on-empty` or `xsl:on-non-empty`
     /// (XSLT 3.0, section 8.4). The ordinary instructions are bound to
     /// variables in order, with the local variables between them; then
@@ -8791,30 +8898,75 @@ impl Gen<'_> {
                     .into_iter()
                     .filter(|c| !matches!(c, Instr::Xsl(c) if c.name == "catch"))
                     .collect();
+                let clauses: Vec<(&XslElement, Vec<NameTest>)> = children(x, "catch")
+                    .map(|c| {
+                        let tests = match c.text("errors") {
+                            None => vec![NameTest::Any],
+                            Some(list) => list
+                                .split_whitespace()
+                                .map(|t| {
+                                    if t == "*" {
+                                        NameTest::Any
+                                    } else if let Some(local) = t.strip_prefix("*:") {
+                                        NameTest::Local(local.to_owned())
+                                    } else {
+                                        match resolve_qname(t, &c.settings.names, None) {
+                                            Ok(n) => NameTest::Name(name(&n.uri, &n.local)),
+                                            Err(_) => NameTest::Any,
+                                        }
+                                    }
+                                })
+                                .collect(),
+                        };
+                        (c, tests)
+                    })
+                    .collect();
+                // With `rollback-output="no"` what an instruction of the
+                // `xsl:try` has written is not taken back (decision
+                // `try-without-rollback`). Only in final output state,
+                // which a template knows from its tunnel map, and only
+                // for a sequence constructor that is delivered piece by
+                // piece: one with `xsl:on-empty` or `xsl:on-non-empty`
+                // is known whole.
+                let committed = no(x, "rollback-output")
+                    && x.text("select").is_none()
+                    && self.in_template
+                    && !self.temporary
+                    && !b.iter().any(|i| conditional(i).is_some());
                 let main = match self.x(x, "select")? {
                     Some(s) => s,
+                    None if committed => {
+                        let caught: Vec<NameTest> =
+                            clauses.iter().flat_map(|(_, t)| t.clone()).collect();
+                        let fin = self.fresh("final");
+                        let main = self.committed_constructor(&b, None, &fin, &caught)?;
+                        let temporary = call(
+                            MAP_NS,
+                            "contains",
+                            vec![gvar("tunnel"), string(TEMPORARY_KEY)],
+                        );
+                        let_(fin, fn_("not", vec![temporary]), main)
+                    }
                     None => self.constructor(&b)?,
                 };
                 let mut catches = Vec::new();
-                for c in children(x, "catch") {
-                    let tests = match c.text("errors") {
-                        None => vec![NameTest::Any],
-                        Some(list) => list
-                            .split_whitespace()
-                            .map(|t| {
-                                if t == "*" {
-                                    NameTest::Any
-                                } else if let Some(local) = t.strip_prefix("*:") {
-                                    NameTest::Local(local.to_owned())
-                                } else {
-                                    match resolve_qname(t, &c.settings.names, None) {
-                                        Ok(n) => NameTest::Name(name(&n.uri, &n.local)),
-                                        Err(_) => NameTest::Any,
-                                    }
-                                }
-                            })
-                            .collect(),
-                    };
+                if committed {
+                    // The error [`uncaught_after`] raised: no `xsl:catch`
+                    // of this `xsl:try` sees it.
+                    let mut raise = parse_template(
+                        &format!(
+                            "error(QName('{}', 'err:XTDE3530'), $err:description, $err:value)",
+                            crate::names::ERR_NS
+                        ),
+                        Vec::new(),
+                    )?;
+                    no_place(&mut raise);
+                    catches.push(urdr_xq_syntax::ast::CatchClause {
+                        tests: vec![NameTest::Name(gname(NO_ROLLBACK))],
+                        body: raise,
+                    });
+                }
+                for (c, tests) in clauses {
                     let value = match self.x(c, "select")? {
                         Some(s) => s,
                         None => self.constructor(&body(c))?,
