@@ -913,7 +913,17 @@ mod tests {
         assert_eq!(fi(0, "⑴"), "0");
         assert_eq!(fi(10, "\u{1D360}"), "10");
         assert_eq!(fi(9, "\u{1D360}"), "\u{1D368}");
-        assert_eq!(fi(25, "α"), "αα");
+        // Decision `greek-numbering-final-sigma`: the final sigma counts,
+        // unless the language is Greek.
+        assert_eq!(fi(18, "α"), "ς");
+        assert_eq!(fi(25, "α"), "ω");
+        assert_eq!(fi(26, "α"), "αα");
+        let el = |n: i64| {
+            format_integer(&num_bigint::BigInt::from(n), "α", WordLang::Greek).unwrap_or_default()
+        };
+        assert_eq!(el(18), "σ");
+        assert_eq!(el(25), "αα");
+        assert_eq!(fi(25, "Α"), "ΑΑ");
     }
 
     #[test]
