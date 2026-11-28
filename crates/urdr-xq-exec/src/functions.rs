@@ -755,6 +755,7 @@ pub(crate) fn call_declared(i: usize, args: Vec<Sequence>, cx: &Cx<'_>, span: Sp
     // nothing (the table of a key, say), the result is the same
     // whichever turn computed it, even two at once.
     let ahead = always && cx.q.apart().is_behind();
+    let before = cx.q.ctx.interrupt.checks();
     let out = if ahead {
         let out = {
             let _ahead = cx.q.apart().ahead();
@@ -809,14 +810,28 @@ pub(crate) fn call_declared(i: usize, args: Vec<Sequence>, cx: &Cx<'_>, span: Sp
         urdr_xdm::Place::count_back(mark.count);
     }
     if always || unseen {
+        // A result that cannot be told from another computation of it
+        // and took little work is kept by this thread for itself: the
+        // run's table would cost every thread more than computing it
+        // again costs one.
+        let work = cx.q.ctx.interrupt.checks().wrapping_sub(before);
+        let own = unseen && work < OWN_BELOW;
         // Another thread may have kept a result for this call first:
         // that one is the call's result for the whole run.
-        if let Some(first) = cx.q.keep_memo(key, kept(&out)) {
+        if let Some(first) = cx.q.keep_memo(key, kept(&out), own) {
             return Ok(returned(&first));
         }
     }
     Ok(out)
 }
+
+/// The work of a call of a `memo` function, in checks of the stop signal
+/// ([`crate::Interrupt::checks`]), below which a thread keeps the result
+/// to itself when it cannot be told from another computation of it
+/// ([`crate::eval::Shared::keep_memo`]). Putting a result in the run's
+/// table and reading it from there costs about as much as a few hundred
+/// checks on each thread that does so.
+const OWN_BELOW: u32 = 1024;
 
 /// Where a thread was before a call of a `memo` function: what tells
 /// afterwards whether the call can be observed to have done anything

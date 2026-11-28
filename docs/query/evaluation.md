@@ -2100,13 +2100,28 @@ prepared steps, is run by `Run::turns` (`division.rs`):
   helper is a thread of the run: it is started when a loop needs one
   and none is free, and when the loop ends it waits for the run's next
   loop (`division::Helpers`).
-- From then on the threads take the turns in *runs*: one turn where
-  the turns are long, and where they are short as many as make about
-  half the checks from which threads are worth starting, so that a loop
-  of very many short turns does not pay for a hand-over per turn. A run
-  is never so long that the threads would not each get several of what
-  is left. What is said of a turn below holds for a run: it is taken,
-  recorded and handed on as one.
+- From then on the threads take the turns in *runs*. The first run is
+  one turn, and each thread times the runs it ends: the next runs get
+  as many turns as would have taken about two milliseconds
+  (`division::RUN`), at most twice and at least half as many as the run
+  before. So a run is one turn where the turns are long and hundreds
+  where they are short. Handing a run on costs more than its lock: a
+  thread that waits for another's run sleeps, and wakes with little of
+  what it worked on still at hand, so with runs of a tenth of a
+  millisecond a loop of short turns was slower on four threads than
+  with runs of two. A run is never so long that the threads would not
+  each get several of what is left. What is said of a turn below holds
+  for a run: it is taken, recorded and handed on as one.
+
+  This is the one place where a divided loop reads a clock, and it is
+  read only once the loop is divided, never by a run on one thread.
+  The length of the runs changes which thread runs a turn and nothing
+  else: whether the loop is divided is still decided by the checks
+  alone, the tapes are handed on in the order of the turns, and what
+  a turn's trees are called does not depend on its thread
+  ([above](#where-a-tree-was-made)). The checks are no measure for the
+  length, as a turn of ten microseconds makes over a thousand of them
+  in one stylesheet and sixteen in another.
 - A helper takes the next turn no one has taken and runs
   it *apart*: it keeps what the turn gives on a *tape*, in order: the
   items, what `fn:trace` wrote, and at the end the updates the turn
@@ -2184,6 +2199,18 @@ whether a turn ran before an earlier one had ended:
     again there, now where one thread has it fail. (It may also not
     fail: one thread may have found a result of an earlier turn here,
     where the computation ahead was nested too deeply.)
+
+  A result of the first kind that was little work (fewer than 1,024
+  checks, `functions::OWN_BELOW`) is kept by the thread that computed
+  it and not in the run's table: another thread that needs it computes
+  it again, which costs less than the lock and the sent form of the
+  table would. `xsl:number level="multiple"` keeps one small table per
+  parent, tens of thousands in a large document, and every one went
+  through the run's table before. A thread also looks into the run's
+  table only when the table can have the call's result
+  (`eval::MemoMarks`, a mark per kept call that is read without the
+  lock), so the calls whose results the threads keep to themselves do
+  not meet on its lock.
 
   A result that is kept only when nothing can tell it from another
   (`memo-unobserved`, every `xsl:function`) is computed where it is

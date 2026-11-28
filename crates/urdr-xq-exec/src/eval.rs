@@ -114,6 +114,51 @@ pub(crate) enum MemoItem<N = NodeHandle> {
 /// nodes in the form that crosses threads.
 type SentMemoKey = (usize, usize, Vec<MemoItem<SentNode>>);
 
+/// Which calls of `memo` functions may have a result in the run's table
+/// ([`Wide::memos`]): a mark for each, by a hash of the call that is the
+/// same on every thread. A thread that has no result of its own for a
+/// call looks here before it takes the table's lock, so the calls whose
+/// results the threads keep to themselves ([`Shared::keep_memo`]) cost
+/// no lock and no key in the form that crosses threads. Two calls may
+/// share a mark: a mark says that the table is worth a look, not that
+/// the result is there.
+pub(crate) struct MemoMarks(Box<[std::sync::atomic::AtomicU64]>);
+
+impl Default for MemoMarks {
+    fn default() -> Self {
+        MemoMarks((0..Self::WORDS).map(|_| Default::default()).collect())
+    }
+}
+
+impl MemoMarks {
+    const WORDS: usize = 1024;
+
+    fn place(key: &MemoKey) -> (usize, u64) {
+        use std::hash::{Hash, Hasher};
+        // The same for equal calls on every thread: a node's hash is
+        // its tree's number and its key there.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        let hash = hasher.finish();
+        let word = usize::try_from(hash >> 6).unwrap_or(usize::MAX) % Self::WORDS;
+        (word, 1 << (hash & 63))
+    }
+
+    fn set(&self, key: &MemoKey) {
+        let (word, bit) = Self::place(key);
+        if let Some(word) = self.0.get(word) {
+            word.fetch_or(bit, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    fn has(&self, key: &MemoKey) -> bool {
+        let (word, bit) = Self::place(key);
+        self.0
+            .get(word)
+            .is_some_and(|word| word.load(std::sync::atomic::Ordering::Acquire) & bit != 0)
+    }
+}
+
 fn sent_memo_key(key: &MemoKey) -> SentMemoKey {
     let items = key.2.iter().map(|item| match item {
         MemoItem::End => MemoItem::End,
@@ -234,8 +279,13 @@ pub(crate) struct Wide {
     /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
     /// arguments: the first result kept for a call is its result for
     /// every thread, so a node it holds has one identity. Filled once
-    /// the run is open.
+    /// the run is open. A result that could not be told from another
+    /// computation of it and was quick to compute is not here: the
+    /// thread that computed it keeps it to itself
+    /// ([`Shared::keep_memo`]).
     memos: Held<HashMap<SentMemoKey, SentSequence>>,
+    /// The calls that may have a result in `memos`.
+    memo_marks: MemoMarks,
     /// The result documents finished so far in this run
     /// (`urdr:result-document`), shared by every program of the run.
     pub(crate) result_documents: Held<ResultDocuments>,
@@ -341,10 +391,11 @@ pub(crate) struct Shared {
     /// circularity such as an accumulator rule that reads its own
     /// accumulator.
     pub(crate) guards: Rc<RefCell<HashSet<String>>>,
-    /// Results of `memo` functions this thread has kept or read so far,
-    /// as they are in the run's table ([`Wide::memos`]). A call finds
-    /// its result here without a lock.
-    memo: Rc<RefCell<HashMap<MemoKey, Sequence>>>,
+    /// Results of `memo` functions this thread has kept or read so far.
+    /// A call finds its result here without a lock. With each, whether
+    /// the thread keeps it to itself: if not, it is as it is in the
+    /// run's table ([`Wide::memos`]), or will be once the run is open.
+    memo: Rc<RefCell<HashMap<MemoKey, (Sequence, bool)>>>,
     /// The expressions `xpath:evaluate` compiled that this thread has
     /// kept or read so far ([`Wide::compiled`]).
     compiled: Rc<RefCell<HashMap<String, Item>>>,
@@ -481,6 +532,7 @@ impl Shared {
             compiled: Held::default(),
             ft: Held::default(),
             memos: Held::default(),
+            memo_marks: MemoMarks::default(),
             result_documents: Held::default(),
             kept: Held::default(),
             permits: Arc::new(crate::division::Permits::new(
@@ -553,7 +605,11 @@ impl Shared {
         }
         {
             let mut memos = self.memos.lock();
-            for (key, result) in memo.iter() {
+            for (key, (result, own)) in memo.iter() {
+                if *own {
+                    continue;
+                }
+                self.memo_marks.set(key);
                 memos
                     .entry(sent_memo_key(key))
                     .or_insert_with(|| result.to_sent_in(&mut sending));
@@ -655,17 +711,20 @@ impl Shared {
 
     /// The result kept for the call `key` of a `memo` function, if there
     /// is one. A result this thread has kept or read before is found
-    /// without a lock.
+    /// without a lock, and so is that the run's table has none
+    /// ([`MemoMarks`]).
     pub(crate) fn memo(&self, key: &MemoKey) -> Option<Sequence> {
-        if let Some(found) = self.memo.borrow().get(key) {
+        if let Some((found, _)) = self.memo.borrow().get(key) {
             return Some(found.clone());
         }
-        if !self.is_open() {
+        if !self.is_open() || !self.memo_marks.has(key) {
             return None;
         }
         let sent = self.memos.lock().get(&sent_memo_key(key)).cloned()?;
         let found = sent.to_local_in(&mut self.reading());
-        self.memo.borrow_mut().insert(key.clone(), found.clone());
+        self.memo
+            .borrow_mut()
+            .insert(key.clone(), (found.clone(), false));
         Some(found)
     }
 
@@ -673,18 +732,31 @@ impl Shared {
     /// function. `None` when it is the call's result from now on; when
     /// another thread kept one first, that one, which every thread
     /// returns, so a node the result holds has one identity for the run.
-    pub(crate) fn keep_memo(&self, key: MemoKey, result: Sequence) -> Option<Sequence> {
-        if !self.is_open() {
-            // No other thread has made the call: the first result this
-            // thread kept is its result.
+    ///
+    /// With `own` the thread keeps the result to itself: the caller says
+    /// so of a result that cannot be told from another computation of
+    /// it (it holds no node the call made, and the call wrote nothing)
+    /// and that was quick to compute. Another thread that makes the
+    /// call computes it again, which costs it less than the run's table
+    /// costs both: a lock, the key and the result in the form that
+    /// crosses threads, and reading them back. A stylesheet that numbers
+    /// its paragraphs keeps a small table for every parent, tens of
+    /// thousands of them.
+    pub(crate) fn keep_memo(&self, key: MemoKey, result: Sequence, own: bool) -> Option<Sequence> {
+        if own || !self.is_open() {
+            // No other thread is given the result, or none has made
+            // the call: the first result this thread kept is its result.
             return match self.memo.borrow_mut().entry(key) {
-                std::collections::hash_map::Entry::Occupied(kept) => Some(kept.get().clone()),
+                std::collections::hash_map::Entry::Occupied(kept) => Some(kept.get().0.clone()),
                 std::collections::hash_map::Entry::Vacant(free) => {
-                    free.insert(result);
+                    free.insert((result, own));
                     None
                 }
             };
         }
+        // Marked before the result is in the table, so that no thread
+        // passes the table by once it is.
+        self.memo_marks.set(&key);
         // Made before the table is locked: it reads all of the result.
         let sent = result.to_sent_in(&mut self.sending());
         let first = match self.memos.lock().entry(sent_memo_key(&key)) {
@@ -696,7 +768,7 @@ impl Shared {
         };
         let other = first.map(|first| first.to_local_in(&mut self.reading()));
         let kept = other.clone().unwrap_or(result);
-        self.memo.borrow_mut().insert(key, kept);
+        self.memo.borrow_mut().insert(key, (kept, false));
         other
     }
 
@@ -5667,9 +5739,11 @@ mod tests {
         let key = |function: usize| -> MemoKey { (0, function, vec![MemoItem::End]) };
         let own = &cx.q.shared;
         assert!(own.memo(&key(7)).is_none());
-        assert!(own.keep_memo(key(7), string("first")).is_none());
+        assert!(own.keep_memo(key(7), string("first"), false).is_none());
+        // A result the thread keeps to itself, before the run is open.
+        assert!(own.keep_memo(key(5), string("fifth"), true).is_none());
         assert_eq!(text(&own.memo(&key(7)).unwrap()), text(&string("first")));
-        let given_up = own.keep_memo(key(7), string("again")).unwrap();
+        let given_up = own.keep_memo(key(7), string("again"), false).unwrap();
         assert_eq!(text(&given_up), text(&string("first")));
         // The thread has the result to itself until the run is opened to
         // other threads, and then the run's table has it.
@@ -5679,7 +5753,7 @@ mod tests {
         // The same run as a thread sees it that has made no call yet.
         let other = Shared::of(Arc::clone(&own.wide), Rc::default());
         assert!(other.memo.borrow().is_empty());
-        let given_up = other.keep_memo(key(7), string("second")).unwrap();
+        let given_up = other.keep_memo(key(7), string("second"), false).unwrap();
         assert_eq!(text(&given_up), text(&string("first")));
         // It has the first result from then on, without the run's table.
         assert_eq!(other.memo.borrow().len(), 1);
@@ -5690,8 +5764,21 @@ mod tests {
         assert_eq!(third.memo.borrow().len(), 1);
         // Another function's call is another call.
         assert!(third.memo(&key(8)).is_none());
-        assert!(third.keep_memo(key(8), string("eighth")).is_none());
+        assert!(third.keep_memo(key(8), string("eighth"), false).is_none());
         assert_eq!(text(&own.memo(&key(8)).unwrap()), text(&string("eighth")));
+        // What a thread keeps to itself is its result and no other
+        // thread's, before the run is open and after: the run's table
+        // never has it.
+        assert_eq!(text(&own.memo(&key(5)).unwrap()), text(&string("fifth")));
+        assert!(third.memo(&key(5)).is_none());
+        assert!(third.keep_memo(key(9), string("ninth"), true).is_none());
+        assert!(own.memo(&key(9)).is_none());
+        assert!(
+            own.keep_memo(key(9), string("another ninth"), true)
+                .is_none()
+        );
+        assert_eq!(text(&third.memo(&key(9)).unwrap()), text(&string("ninth")));
+        assert_eq!(own.memos.lock().len(), 2);
     }
 
     /// What a thread keeps for a program of its run is the same each
