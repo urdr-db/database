@@ -1446,6 +1446,25 @@ impl Known {
     }
 }
 
+/// The rules for the arguments ([`library_given`]) of a call of `f` with
+/// `arity` arguments that [`library_call`] answers under `cx`; `None`
+/// for a call it does not answer.
+pub(crate) fn library_rules(
+    f: &BuiltinFunction,
+    arity: usize,
+    cx: &Cx<'_>,
+) -> Option<Option<&'static [ArgumentRule]>> {
+    let known = Known::of(f)?;
+    if arity >= Known::KEPT
+        || !known.plain
+        || cx.xpath1()
+        || cx.q.ctx.version < urdr_xq_syntax::Version::V3_1
+    {
+        return None;
+    }
+    Some(known.rules[arity].as_deref())
+}
+
 /// A call of a built-in function that the function library answers,
 /// from its argument expressions: what [`builtin`] gives for the
 /// arguments evaluated, without a list for each argument, for all of
@@ -1461,15 +1480,7 @@ pub(crate) fn library_call(
     span: Span,
 ) -> Option<R<crate::eval::Few>> {
     use crate::eval::argument;
-    let known = Known::of(f)?;
-    if args.len() >= Known::KEPT
-        || !known.plain
-        || cx.xpath1()
-        || cx.q.ctx.version < urdr_xq_syntax::Version::V3_1
-    {
-        return None;
-    }
-    let rules = known.rules[args.len()].as_deref();
+    let rules = library_rules(f, args.len(), cx)?;
     // The arguments are held here, in a place of the size the call
     // needs (a list for more than four), and evaluated from left to
     // right.
