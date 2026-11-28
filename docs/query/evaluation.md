@@ -2966,10 +2966,18 @@ before its attributes and children.
 in the order the tree lists the namespaces, for `urdr:in-scope-namespaces`
 (a sequence that is not in document order). A call of that function
 written in the content of an element constructor makes no nodes: the
-evaluator takes the prefixes and URIs (`NodeHandle::declared_namespaces`)
-and adds each binding where its node would be added, in the same order
-and with the same errors. `xsl:copy` is written that way, so copying an
-element makes no tree of namespace nodes beside the copy. The default namespace's node has no
+evaluator is given the prefixes and URIs one at a time
+(`NodeHandle::each_declared_namespace`, the pairs of
+`declared_namespaces` without the list, where the tree can walk its
+bindings: `TreeSource::each_in_scope_namespace`) and adds each binding
+where its node would be added, in the same order and with the same
+errors. `xsl:copy` is written that way, so copying an
+element makes no tree of namespace nodes beside the copy. An element
+under construction holds its bindings as pairs of counted strings: a
+binding it is given that its parent has, as nearly every binding of a
+copied element is, shares the parent's strings, and a child shares the
+strings of what it inherits, so such a binding is made once however
+many elements have it. The default namespace's node has no
 name: `namespace::*` matches it, `namespace::Q{}*` does not. The
 `ancestor`, `following` and `preceding` axes from a namespace node go
 through its element.
