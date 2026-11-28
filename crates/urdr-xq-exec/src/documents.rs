@@ -152,11 +152,16 @@ fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>>
         // `fn:doc(())` is the empty sequence.
         "doc" => match uri {
             None => Ok(Vec::new()),
-            Some(u) => documents
-                .ok_or_else(|| unavailable(&format!("document {u:?}"), span))?
-                .doc(&u)
-                .map(|n| vec![Item::Node(n)])
-                .map_err(with_span),
+            // The host may read the document on threads of the run
+            // (`lend_threads`).
+            Some(u) => {
+                let documents =
+                    documents.ok_or_else(|| unavailable(&format!("document {u:?}"), span))?;
+                cx.q.permits()
+                    .calling(|| documents.doc(&u))
+                    .map(|n| vec![Item::Node(n)])
+                    .map_err(with_span)
+            }
         },
         "collection" => {
             let d = documents.ok_or_else(|| unavailable(&what(uri.as_deref()), span))?;
