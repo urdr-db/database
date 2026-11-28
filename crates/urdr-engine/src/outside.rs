@@ -181,6 +181,14 @@ impl Outside {
         })
     }
 
+    /// The node [`Self::doc`] gave for `uri`, if the query has read it:
+    /// nothing is read and nothing is checked again.
+    pub(crate) fn at_hand(&self, uri: &str) -> Option<NodeHandle> {
+        let docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
+        let (got, _) = docs.get(uri)?;
+        got.as_ref().ok().map(urdr_xdm::SentNode::to_local)
+    }
+
     /// The document node of the XML file `uri`, for `fn:doc`: the same
     /// node every time within the query.
     pub(crate) fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {

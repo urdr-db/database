@@ -2225,6 +2225,25 @@ whether a turn ran before an earlier one had ended:
   such a value is computed by the turn one thread computes it in, with
   its traces at that place, and a later turn that needs it waits for
   that turn.
+- **Documents at hand.** A call of `fn:doc` or `fn:doc-available` for
+  a document the host already has reads and writes nothing: the host
+  gives the same node whichever thread asks. So a turn that runs apart
+  asks the host for it first (`AvailableDocuments::doc_at_hand`) and,
+  given the node, does not come to the front. A document is at hand
+  when it was read before the query began or by a call of `fn:doc`
+  that has returned. Such a call is only ever made at the front, so a
+  document at hand is one a single thread would have read by then, and
+  a turn gets the same node whether it found it at hand or waited. The
+  engine has at hand the documents read before the run and those the
+  query has read since, by a computed address or from outside the
+  database; the user's permission was checked when each was read. A
+  host that makes its own node of each document, or notes which were
+  asked for, answers only for those it has made or noted. A loop of
+  6,000 turns that each look a value up in one stored document, named
+  by an address the turn computes, took 5.4 s on four threads and
+  takes 1.8 s; on one thread it takes what it took. The first read of
+  each document still waits its turn, so a loop that names a different
+  document in every turn runs one turn at a time, as before.
 - **Results of `memo` functions.** A turn that waits for every turn
   before it runs after them, not beside them, so a loop whose every
   turn came to the front would be run by one thread at a time. The

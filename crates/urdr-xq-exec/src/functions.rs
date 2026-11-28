@@ -1618,6 +1618,14 @@ pub(crate) fn builtin(
     // the whole run shares, or something outside the run, is called
     // where one thread would call it.
     if takes_its_turn(f) {
+        // A document the host has at hand is the same node whichever
+        // thread asks, and asking changes nothing: no need to wait.
+        if f.namespace == Namespace::Fn
+            && cx.q.is_behind()
+            && let Some(found) = crate::documents::at_hand(f.local, &args, cx, span)
+        {
+            return Ok(found);
+        }
         cx.q.come_to_front(span)?;
     }
     // Every function treated in a way of its own below is listed in

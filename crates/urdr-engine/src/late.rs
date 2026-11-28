@@ -175,6 +175,15 @@ impl LateReads {
         node
     }
 
+    /// The document [`Self::doc`] gave for `path` of database `db`, if it
+    /// has read it: nothing is read and nothing is checked again, as the
+    /// user's permission was when it was read.
+    pub(crate) fn at_hand(&self, db: &str, path: &str) -> Option<NodeHandle> {
+        let docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
+        let (got, _) = docs.get(&(db.to_owned(), path.to_owned()))?;
+        got.as_ref().ok().map(urdr_xdm::SentNode::to_local)
+    }
+
     /// Reads document `path` of database `db` as the user may, in the
     /// query's snapshot of it, and gives its stored size.
     fn read(&self, db: &str, path: &str) -> Result<(Arc<StoredDocument>, usize), EngineError> {

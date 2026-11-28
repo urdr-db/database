@@ -1147,6 +1147,27 @@ pub trait AvailableDocuments: fmt::Debug + Send + Sync {
     /// `FODC0005` if `uri` is not a valid document name.
     fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError>;
 
+    /// The node [`doc`](Self::doc) gives for `uri`, if the host has it
+    /// at hand: it reads nothing, makes nothing and notes nothing to
+    /// answer, and `doc` would give this same node now. `None` otherwise
+    /// (the default), also where `doc` would fail.
+    ///
+    /// A turn of a divided loop that runs beside others asks this first
+    /// (decision `query-cores`): given the node, it does not wait until
+    /// the turns before it have ended, as it must before it calls `doc`.
+    /// So this is called from any thread of a run, also while another
+    /// thread is inside `doc`. A document is at hand only if it was read
+    /// before the query began, or by a call of `doc` that has returned:
+    /// those calls are made where one thread would make them, so a
+    /// document at hand is one that a single thread would have by now.
+    /// A wrapper that makes its own node of each document, or notes
+    /// which were asked for, passes this on only for the documents it
+    /// has made or noted already.
+    fn doc_at_hand(&self, uri: &str) -> Option<NodeHandle> {
+        let _ = uri;
+        None
+    }
+
     /// Whether `fn:doc(uri)` would return a document.
     fn doc_available(&self, uri: &str) -> bool {
         self.doc(uri).is_ok()

@@ -302,6 +302,46 @@ fn a_query_gives_the_same_on_every_number_of_threads() {
     assert_eq!(on_threads(cores(4), Some(1), query), one);
 }
 
+/// Every turn names the stored document by an address it computes. The
+/// first to ask reads it (decision `late-reads`); the turns after it
+/// find it read and are given the same node without waiting for one
+/// another (`AvailableDocuments::doc_at_hand`), so the loop gives what
+/// one thread gives.
+#[test]
+fn a_loop_that_names_a_document_it_has_read_gives_the_same_on_every_number_of_threads() {
+    let query = "declare function local:each($s) { \
+                   for $x in $s \
+                   let $d := doc(concat('dict/haller/', substring('1.xml', 1 + $x mod 1))) \
+                   return (sum(for $i in 1 to 300 return $i mod 7)[. lt 0], \
+                           count($d/*) + $x, \
+                           $d is doc(concat('dict/haller/', '1.xml'))) }; \
+                 let $r := local:each(1 to 600) \
+                 return (count($r), sum($r[. instance of xs:integer]), \
+                         distinct-values($r[. instance of xs:boolean]), \
+                         count(distinct-values( \
+                           (1 to 600) ! generate-id(doc(concat('dict/haller/', '1.xml'))))))";
+    let run = |cores: usize| -> Vec<Vec<u8>> {
+        let (_dir, session) = limited(QueryLimits {
+            cores: std::num::NonZeroUsize::new(cores),
+            ..QueryLimits::default()
+        });
+        let request = QueryRequest {
+            query: query.into(),
+            output_method: Some(OutputMethod::Xml),
+            ..QueryRequest::default()
+        };
+        session
+            .execute(&request, &CancelToken::new())
+            .unwrap()
+            .map(|item| item.unwrap().data)
+            .collect()
+    };
+    let one = run(1);
+    assert_eq!(one, [&b"1200"[..], b"180900", b"true", b"1"]);
+    assert_eq!(run(2), one);
+    assert_eq!(run(4), one);
+}
+
 #[test]
 fn the_engine_takes_the_evaluators_number_of_threads_when_none_is_set() {
     assert_eq!(

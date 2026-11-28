@@ -2117,6 +2117,30 @@ impl AvailableDocuments for Available {
         self.handle(&db, &path).ok_or_else(|| not_read(uri))
     }
 
+    /// The documents read before the query ran, and those it has read
+    /// since (late, or outside the database): each was read as the user
+    /// may, and is the node `doc` gives again.
+    fn doc_at_hand(&self, uri: &str) -> Option<NodeHandle> {
+        if let Some(outside) = crate::outside::Outside::for_uri(self.outside.as_ref(), uri).ok()? {
+            return outside.at_hand(uri);
+        }
+        let (db, path) = parse_uri(uri).filter(|(_, p)| p.contains('/'))?;
+        if self.failed.contains_key(&db) {
+            return None;
+        }
+        match self
+            .databases
+            .get(&db)
+            .and_then(|g| g.doc_results.get(&path))
+        {
+            Some(Err(_)) => None,
+            Some(Ok(())) => self.handle(&db, &path),
+            None => self
+                .handle(&db, &path)
+                .or_else(|| self.late.as_ref()?.at_hand(&db, &path)),
+        }
+    }
+
     fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
         let (db, paths) = self.collection_paths(uri)?;
         paths

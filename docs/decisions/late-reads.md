@@ -36,6 +36,13 @@ snapshot keeps the old versions it sees from being reclaimed until the
 query ends, and a database cannot be compacted while one is pinned. A pin
 left behind by a query that failed is dropped after 10 minutes.
 
+Where the turns of a loop run on several threads (decision
+`query-cores`), the first read of a document is made by the turn one
+thread would make it in, which waits for the turns before it. A later
+call for the same address, in any turn, is answered from the documents
+the query has read, without that wait: the same node, and nothing is
+read or checked again.
+
 **Alternatives.** Reading ahead more cleverly alone (keeps the rule, but
 any truly computed address still fails); fetching on a miss alone (also
 waits for documents named plainly); and running again from the start on

@@ -24,6 +24,30 @@ pub(crate) fn call(
     Some(run(local, args, cx, span))
 }
 
+/// The result of `fn:doc(args)` or `fn:doc-available(args)` where the
+/// host has the document at hand
+/// ([`AvailableDocuments::doc_at_hand`](crate::AvailableDocuments::doc_at_hand)):
+/// the call then reads and writes nothing the threads of a run share,
+/// and a turn of a divided loop need not wait for the turns before it.
+/// `None` for every other call, and for one that fails.
+pub(crate) fn at_hand(
+    local: &str,
+    args: &[Vec<Item>],
+    cx: &Cx<'_>,
+    span: Span,
+) -> Option<Vec<Item>> {
+    if !matches!(local, "doc" | "doc-available") {
+        return None;
+    }
+    let uri = resolved_uri(local, args, cx, span).ok()?.ok()??;
+    let node = available(cx)?.doc_at_hand(&uri)?;
+    Some(vec![if local == "doc" {
+        Item::Node(node)
+    } else {
+        Item::Atomic(AtomicValue::boolean(true))
+    }])
+}
+
 /// How many items `fn:collection(args)` gives, for a call that is only
 /// counted: asks the host for the number
 /// ([`AvailableDocuments::collection_count`](crate::AvailableDocuments::collection_count)),
