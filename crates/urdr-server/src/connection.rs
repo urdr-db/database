@@ -1797,6 +1797,7 @@ fn query_request(exec: v1::Execute) -> Result<QueryRequest, EngineError> {
         }),
         // The protocol has no field for it yet: the server's setting holds.
         implicit_timezone: None,
+        cores: exec.cores,
     })
 }
 
@@ -1851,6 +1852,7 @@ fn transform_request(m: v1::Transform) -> TransformRequest {
         initial_mode: name(m.initial_mode),
         timeout_ms: m.timeout_ms,
         assertions: m.assertions,
+        cores: m.cores,
     }
 }
 

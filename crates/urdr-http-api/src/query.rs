@@ -40,6 +40,9 @@ pub(crate) struct Body {
     timeout_ms: u32,
     #[serde(default)]
     timezone: Option<String>,
+    /// Most threads the query may use; 0 for the server's number.
+    #[serde(default)]
+    cores: u32,
 }
 
 /// The query string: how JSON results write nodes (decision `xml-to-json`).
@@ -140,6 +143,7 @@ pub(crate) async fn run(
         output_method: (!raw).then_some(OutputMethod::Json),
         output_parameters: output_parameters(format, &options)?,
         timeout_ms: body.timeout_ms,
+        cores: body.cores,
         implicit_timezone,
         context: body.context.map(|c| DocumentRef {
             database: c.database,

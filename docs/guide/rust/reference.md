@@ -37,7 +37,7 @@ Types named `v1::...` are the protocol's own messages, re-exported as
 | `stream.cancel()` | Stops the query on the server; `true` if it was stopped. [Cancelling](queries.md#cancelling) |
 | `stream.elapsed_micros()`, `stream.documents_changed()` | The figures, once the stream has ended (not async). |
 | `db.explain(&query)` | The plan the server would use, as text. [Explain](queries.md#seeing-how-a-query-runs-explain) |
-| `Query::new(text)` | A query with the defaults; then `.context`, `.variable`, `.language`, `.language_version`, `.output`, `.parameter` and `.timeout_ms` (not async). [Every query option](queries.md#every-query-option) |
+| `Query::new(text)` | A query with the defaults; then `.context`, `.variable`, `.language`, `.language_version`, `.output`, `.parameter`, `.timeout_ms` and `.cores` (not async). [Every query option](queries.md#every-query-option) |
 | `item.text()` | An item's bytes as a `String`; also `item.data`, `item.kind` and `item.type_name` (not async). [What comes back](queries.md#what-comes-back) |
 
 ## XSLT

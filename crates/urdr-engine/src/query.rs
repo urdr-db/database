@@ -93,6 +93,12 @@ pub struct QueryRequest {
     /// uses the engine's ([`crate::Engine::with_implicit_timezone`]),
     /// which is UTC unless set (decision `implicit-timezone`).
     pub implicit_timezone: Option<i16>,
+    /// Most threads the query runs the turns of its loops on; 0 for the
+    /// engine's number (decision `query-cores`). The engine's
+    /// [`QueryLimits::cores`] still applies: a request can ask for
+    /// fewer threads, never for more. The result is the same for every
+    /// number.
+    pub cores: u32,
 }
 
 /// Reads a timezone offset written as `Z`, `+hh:mm` or `-hh:mm`, such as
@@ -236,6 +242,17 @@ impl QueryLimits {
     #[must_use]
     pub fn threads(&self) -> Option<NonZeroUsize> {
         self.cores.or_else(urdr_xq_exec::default_cores)
+    }
+
+    /// The threads a request that asked for `asked` (0 for the engine's
+    /// number) may use: the fewer of what it asked for and
+    /// [`QueryLimits::threads`]. A request can lower the number, never
+    /// raise it.
+    #[must_use]
+    pub fn threads_for(&self, asked: u32) -> Option<NonZeroUsize> {
+        let most = self.threads()?;
+        let asked = NonZeroUsize::new(usize::try_from(asked).unwrap_or(usize::MAX));
+        Some(asked.map_or(most, |asked| asked.min(most)))
     }
 
     /// When a request started at `started` with `timeout_ms` (0 for none)

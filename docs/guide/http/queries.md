@@ -208,6 +208,7 @@ The JSON body takes:
 | `variables` | none | External variables by name, as above. |
 | `language` | `"xquery"` | `"xpath"` runs the text as XPath 3.1: no prolog (`declare ...`), no element constructors and no update syntax. Handy when users type their own paths. |
 | `timeout_ms` | none (the server's own limit, 5 minutes by default) | Stops the query after this many milliseconds with `504` and `urdr:TIME0001`. It can shorten the server's limit, never lengthen it. |
+| `cores` | 0 (the server's number: its cores, at most four, unless the administrator chose otherwise) | The most threads the query runs long loops on. It can lower the server's number, never raise it; `1` keeps the query on one thread. The result is the same for every number. |
 | `timezone` | the server's (UTC unless configured) | The timezone of dates and times written without one, such as `"+01:00"`; `current-dateTime()` reports it. |
 
 And the address takes `?arrays=`, `?json=w3c` and `?output=raw`, as
@@ -276,7 +277,7 @@ r.text                     # '<!DOCTYPE html>\n<html>\n  <head>...'
 
 `parameters` are written like query variables. Either `stylesheet` or
 `source` may add `"text"` to send a draft instead of the stored one,
-and `timeout_ms` limits the time. A stylesheet that writes several files
+`timeout_ms` limits the time and `cores` the threads, as for a query. A stylesheet that writes several files
 with `xsl:result-document` returns only the main one, and says how many
 more in the header `Urdr-Result-Documents`; add `?results=all` to get
 all of them as JSON, with the text of each `xsl:message`. With the

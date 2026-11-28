@@ -100,6 +100,7 @@ is stored: the results come back to you only.
 | `.initial_template(name)` | Start by calling this named template, such as `"main"` (or `"Q{uri}main"`). Without it and without a source, a template named `xsl:initial-template` is called. |
 | `.initial_mode(name)` | Apply templates to the source in this mode. Not together with `initial_template`. |
 | `.timeout_ms(ms)` | Time limit on the server; past it, `urdr:TIME0001`. |
+| `.cores(n)` | The most threads the transformation runs long loops on; 0, the default, is the server's number, which this can lower but not raise. The result is the same for every number. |
 | `.assertions(true)` | Check `xsl:assert` instructions, which XSLT leaves off by default. A failing one stops the run with `err:XTMM9001`. |
 
 ## A page per book: several results

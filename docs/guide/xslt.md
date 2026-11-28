@@ -149,7 +149,11 @@ is dropped, and its `href` is free (decision `result-documents-in-try`).
 A transformation runs under the same limits as a query: the server's
 memory and result-size limits, and a time limit you can set
 (`\timeout` in the shell, `timeout_ms` over HTTP, `timeoutMs` in
-TypeScript). Errors carry XSLT's own codes, with the place in the
+TypeScript). It runs the turns of a long `xsl:for-each` or
+`xsl:apply-templates` on several cores, as many as the server gives a
+query; `cores` asks for fewer (`\cores` in the shell, `cores` over HTTP
+and in the Rust and TypeScript clients), and the result is the same for
+every number. A streamed transformation runs on one. Errors carry XSLT's own codes, with the place in the
 stylesheet: `err:XTSE0010` for an element XSLT does not know,
 `err:XTDE0050` for a required parameter that was not given. Over HTTP
 they answer `400`; a missing stylesheet or source answers `404`

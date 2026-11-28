@@ -715,6 +715,49 @@ fn transform_options_in_the_shell() {
     }
 }
 
+/// `\cores N` asks for at most N threads for the queries and stylesheets
+/// that follow; the result is the same.
+#[test]
+fn cores_in_the_shell() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let rows = "declare function local:r($s) { for $x in $s return \
+                <r n='{$x}'>{ sum(for $i in 1 to 40 return $i * $x) }</r> }; \
+                let $r := local:r(1 to 3000) return (count($r), string($r[3000]), \
+                every $i in 2 to 3000 satisfies $r[$i - 1] << $r[$i])";
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "-c",
+            r"\cores",
+            "-c",
+            rows,
+            "-c",
+            r"\cores 1",
+            "-c",
+            r"\cores",
+            "-c",
+            rows,
+            "-c",
+            r"\cores 0",
+            "-c",
+            r"\cores",
+        ],
+        None,
+    );
+    assert_eq!(
+        stdout(&o),
+        "the server's number\n\
+         3000\n2460000\ntrue\n\
+         1\n\
+         3000\n2460000\ntrue\n\
+         the server's number\n"
+    );
+    let o = shell(&data, live.port, &["-c", r"\cores many"], None);
+    assert_eq!(o.status.code(), Some(1));
+}
+
 /// Ctrl+C (SIGINT) while a query runs cancels it on the server, and the
 /// shell goes on with the next statement.
 #[cfg(unix)]

@@ -140,6 +140,14 @@ export interface QueryOptions {
    * runs out fails with `urdr:TIME0001`.
    */
   timeoutMs?: number;
+  /**
+   * Most threads the query runs the turns of its loops on (protocol 1.16;
+   * an older server ignores it). Without it, or with 0, the server's
+   * number: its cores, at most four, unless its administrator chose
+   * otherwise. The server's number is the most a query gets, so this can
+   * lower it, never raise it. The result is the same for every number.
+   */
+  cores?: number;
   /** The stored document the query starts from (`//x` searches it). */
   context?: DocumentRef;
   /** Cancels the query on the server when aborted. */
@@ -168,6 +176,9 @@ export interface TransformOptions {
   initialMode?: string;
   /** Time limit on the server in milliseconds; `urdr:TIME0001` past it. */
   timeoutMs?: number;
+  /** Most threads the transformation runs the turns of its loops on, as
+   * {@link QueryOptions.cores} (protocol 1.16). */
+  cores?: number;
   /** Check `xsl:assert` instructions, which are off by default (protocol 1.12). */
   assertions?: boolean;
   /**
@@ -2403,6 +2414,7 @@ export class Client {
           initialMode: options.initialMode ?? "",
           timeoutMs: options.timeoutMs ?? 0,
           assertions: options.assertions ?? false,
+          cores: options.cores ?? 0,
         },
         {
           onFrame: (f) => {
@@ -2508,6 +2520,7 @@ function executeInit(query: string, o: QueryOptions): MessageInitShape<typeof v1
       parameters: Object.entries(o.parameters ?? {}).map(([name, value]) => ({ name, value })),
     },
     timeoutMs: o.timeoutMs ?? 0,
+    cores: o.cores ?? 0,
     contextDatabase: o.context?.database ?? "",
     contextPath: o.context?.path ?? "",
   };

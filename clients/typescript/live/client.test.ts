@@ -109,6 +109,21 @@ test("passes external variables", async () => {
   });
 });
 
+test("a query may ask for fewer threads and gets the same", async () => {
+  // A loop in a function, long enough for the server to hand its turns to
+  // other threads (protocol 1.16).
+  const rows =
+    "declare function local:r($s) { for $x in $s return " +
+    "<r n='{$x}'>{ sum(for $i in 1 to 40 return $i * $x) }</r> }; " +
+    "let $r := local:r(1 to 3000) return (count($r), string($r[3000]), " +
+    "every $i in 2 to 3000 satisfies $r[$i - 1] << $r[$i])";
+  const whole = await db.queryJson(rows);
+  assert.deepEqual(whole, [3000, "2460000", true]);
+  for (const cores of [0, 1, 2, 1000]) {
+    assert.deepEqual(await db.queryJson(rows, { cores }), whole, `${cores} threads`);
+  }
+});
+
 test("a time limit stops a long query", async () => {
   // Walks the document again and again until it is stopped, however fast
   // the server walks: it starts from the context item, so the path index

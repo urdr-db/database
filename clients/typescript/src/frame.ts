@@ -39,9 +39,10 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * `http-scope`); minor 14 added full-text lemmas
  * (`CreateFullTextIndex.lemmas`); minor 15 added `ManageSandbox` and
  * `SandboxState`, the folders and hosts queries may reach (work package
- * P1-21).
+ * P1-21); minor 16 added `Execute.cores` and `Transform.cores`, the
+ * threads one request may use (decision `query-cores`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 15 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 16 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -134,6 +135,13 @@ export const FULLTEXT_LEMMAS_MINOR = 14;
  * older server ends the connection over a frame type it does not know.
  */
 export const SANDBOX_MINOR = 15;
+
+/**
+ * The first minor version of major 1 whose servers honour `Execute.cores`
+ * and `Transform.cores` (decision `query-cores`). An older server ignores
+ * them and runs the request on one thread, with the same result.
+ */
+export const QUERY_CORES_MINOR = 16;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {

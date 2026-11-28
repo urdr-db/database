@@ -72,10 +72,11 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// indexes with lemmas: `CreateFullTextIndex.lemmas` and
 /// `FullTextIndexInfo.lemmas` (work package FT-07). Minor 15 added
 /// `ManageSandbox` and `SandboxState`, the folders and hosts open to
-/// queries (P1-21).
+/// queries (P1-21). Minor 16 added `Execute.cores` and `Transform.cores`,
+/// the threads one request may use (decision `query-cores`).
 pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion {
     major: 1,
-    minor: 15,
+    minor: 16,
 };
 
 /// The first minor version of major 1 whose servers honour
@@ -164,6 +165,12 @@ pub const HTTP_LOG_MINOR: u32 = 13;
 /// and `SandboxState` (P1-21). A client must not send it to an older
 /// server.
 pub const SANDBOX_MINOR: u32 = 15;
+
+/// The first minor version of major 1 whose servers honour
+/// `Execute.cores` and `Transform.cores` (decision `query-cores`). An
+/// older server ignores them and runs the request on one thread, with
+/// the same result.
+pub const QUERY_CORES_MINOR: u32 = 16;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]

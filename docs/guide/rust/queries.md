@@ -224,6 +224,7 @@ A database or collection name can be a variable too:
 | `.output(method)` | the query's own choice, else XML | How each result item is written, as above. |
 | `.parameter(name, value)` | none | A further serialization parameter, such as `indent` = `no`. Call it once per parameter. |
 | `.timeout_ms(ms)` | none (the server's own limit, 5 minutes by default) | Stops the query after this many milliseconds with `urdr:TIME0001`. It can shorten the server's limit, never lengthen it. |
+| `.cores(n)` | 0 (the server's number: its cores, at most four, unless the administrator chose otherwise) | The most threads the query runs long loops on. It can lower the server's number, never raise it; `1` keeps the query on one thread. The result is the same for every number. |
 
 `Query` also has a public field `execute`, the protocol message itself,
 for the rare option without a builder method.

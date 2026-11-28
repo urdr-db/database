@@ -54,6 +54,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\timing on\|off` | show how long each query took |
 | `\assertions on\|off` | check `xsl:assert` instructions when `\transform` runs a stylesheet; off by default, as the XSLT specification asks |
 | `\timeout MS` | stop queries after MS milliseconds (0: no limit) |
+| `\cores [N]` | run the queries and stylesheets that follow on at most N threads (0: the server's number, which N cannot go above); without N, show the setting. The result is the same for every number |
 | `\bind NAME VALUE`, `\bind NAME as TYPE VALUE` | give the external variable NAME a value, sent with every query and `\explain` until `\unbind` (see [Passing input to a query](#passing-input-to-a-query)); without arguments, list the bound variables |
 | `\unbind [NAME]` | forget NAME's value, or every value |
 | `\ls [DB [PATH]]` | list the databases you may read; with DB, its top-level collections; with PATH, that collection's sub-collections (ending in `/`) and its documents with their sizes and versions. Only what you may read is shown (decision `listing-requests`) |

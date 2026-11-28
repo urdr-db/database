@@ -86,6 +86,10 @@ pub struct TransformRequest {
     /// specification asks: a failed assertion then stops the run with
     /// its error code (`err:XTMM9001` unless it names another).
     pub assertions: bool,
+    /// Most threads the transformation runs the turns of its loops on;
+    /// 0 for the engine's number, as [`crate::QueryRequest::cores`]. A
+    /// streamed transformation runs on one thread whatever this says.
+    pub cores: u32,
 }
 
 /// What a transformation produced (decision `transform-request`): its
@@ -320,7 +324,7 @@ pub(crate) fn transform(
         modules: Some(stored_modules(resources, user, &base)),
         // As a query's loops (decision `query-cores`). A streamed
         // transformation, above, stays on one thread.
-        cores: limits.threads(),
+        cores: limits.threads_for(request.cores),
         shared_cores: Some(resources.helpers()),
         ..TransformOptions::default()
     };
