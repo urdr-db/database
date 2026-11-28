@@ -786,3 +786,64 @@ fn text_is_escaped_between_runs_of_plain_characters() {
         "<é a=\"1\"><b/></é>"
     );
 }
+
+#[test]
+fn a_character_to_escape_is_found_at_every_place_of_a_text() {
+    // The writer looks for the first character it cannot write as it is
+    // four bytes at a time, then within the four.
+    for len in 1..13 {
+        for at in 0..len {
+            for (source, written, ascii) in [
+                ("&amp;", "&amp;", "&amp;"),
+                ("&lt;", "&lt;", "&lt;"),
+                ("&#x85;", "&#x85;", "&#x85;"),
+                ("\u{e9}", "\u{e9}", "&#xE9;"),
+            ] {
+                let (before, after) = ("a".repeat(at), "b".repeat(len - at - 1));
+                let d = Sequence::one(doc(&format!(
+                    "<e x='{before}{source}{after}'>{before}{source}{after}</e>"
+                )));
+                assert_eq!(
+                    xml(&d),
+                    format!("<e x=\"{before}{written}{after}\">{before}{written}{after}</e>")
+                );
+                assert_eq!(
+                    with(
+                        &d,
+                        &[("omit-xml-declaration", "yes"), ("encoding", "US-ASCII")]
+                    )
+                    .unwrap(),
+                    format!("<e x=\"{before}{ascii}{after}\">{before}{ascii}{after}</e>")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn html_knows_its_elements_and_attributes_in_any_case() {
+    let page = Sequence::one(doc(concat!(
+        "<HTML><Body><P>a<BR/>b</P><INPUT CHECKED='checked'/><A HREF='b/\u{e9}'>x</A>",
+        "<SCRIPT>a &lt; b</SCRIPT><Style>p &gt; b</Style><PRE> <B>x</B> </PRE></Body></HTML>"
+    )));
+    assert_eq!(
+        with(&page, &[("method", "html"), ("indent", "yes")]).unwrap(),
+        // `INPUT` and `A` are inline, so nothing is indented beside them.
+        concat!(
+            "<!DOCTYPE html>\n<HTML>\n  <Body><P>a<BR>b</P><INPUT CHECKED><A HREF=\"b/%C3%A9\">x</A>",
+            "<SCRIPT>a < b</SCRIPT><Style>p > b</Style><PRE> <B>x</B> </PRE></Body>\n</HTML>"
+        )
+    );
+    // Without them the block elements are indented, but not what is in
+    // `PRE`.
+    let page = Sequence::one(doc(
+        "<HTML><Body><DIV><P>a</P></DIV><PRE><DIV><P>b</P></DIV></PRE></Body></HTML>",
+    ));
+    assert_eq!(
+        with(&page, &[("method", "html"), ("indent", "yes")]).unwrap(),
+        concat!(
+            "<!DOCTYPE html>\n<HTML>\n  <Body>\n    <DIV>\n      <P>a</P>\n    </DIV>\n",
+            "    <PRE><DIV><P>b</P></DIV></PRE>\n  </Body>\n</HTML>"
+        )
+    );
+}
