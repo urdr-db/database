@@ -766,7 +766,15 @@ stylesheet text
    the host's own trees. The engine does so for the `Transform` request
    and for `fn:transform` (`TransformHost::documents_keep_whitespace`).
    The offline transformer has its documents as text and parses them
-   with `parse_source`. Decimal
+   with `parse_source`. On several threads (decision `query-cores`) a
+   turn of a divided loop is given a document the host has at hand
+   without waiting for the turns before it
+   (`AvailableDocuments::doc_at_hand`), and the sets `transform` puts
+   around the host's documents pass that on once they have done their
+   own part for the document: `ReadDocuments` has noted its URI, the
+   copy without type annotations exists (`input-type-annotations="strip"`),
+   the copy built with the whitespace rules exists. The first read of a
+   document through any of them is made in turn, as on one thread. Decimal
    formats and namespace aliases are local to their package too: the
    unnamed decimal format of a used package is a hidden named one
    (`package::unnamed_format`) that its two-argument `format-number`

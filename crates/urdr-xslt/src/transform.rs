@@ -1174,6 +1174,17 @@ impl Stripper {
         });
         urdr_xdm::NodeHandle::of(tree, n.key())
     }
+
+    /// The node [`node`](Self::node) gives for `n`, if the copy of its
+    /// tree was made before; nothing is made here.
+    fn made(&self, n: &urdr_xdm::NodeHandle) -> Option<urdr_xdm::NodeHandle> {
+        let trees = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tree = trees.get(&n.tree().tree_id())?;
+        Some(urdr_xdm::NodeHandle::of(tree, n.key()))
+    }
 }
 
 /// The file functions of a wrapper around `self.inner`, passed on as they
@@ -1274,6 +1285,23 @@ impl AvailableDocuments for ReadDocuments {
         Ok(doc)
     }
 
+    /// A document that was read before is noted already, so giving it
+    /// again leaves nothing behind. One that was not is asked for in
+    /// turn: whether it is noted must not depend on which turns of a
+    /// loop came to run.
+    fn doc_at_hand(&self, uri: &str) -> Option<urdr_xdm::NodeHandle> {
+        let noted = self
+            .read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(uri);
+        if noted {
+            self.inner.doc_at_hand(uri)
+        } else {
+            None
+        }
+    }
+
     fn doc_available(&self, uri: &str) -> bool {
         self.inner.doc_available(uri)
     }
@@ -1339,6 +1367,12 @@ impl AvailableDocuments for StrippedDocuments {
         uri: &str,
     ) -> std::result::Result<urdr_xdm::NodeHandle, urdr_xq_exec::DynamicError> {
         self.inner.doc(uri).map(|n| self.stripper.node(&n))
+    }
+
+    /// The untyped copy of a document the host has at hand, if the copy
+    /// was made before: making one is left to a call in turn.
+    fn doc_at_hand(&self, uri: &str) -> Option<urdr_xdm::NodeHandle> {
+        self.stripper.made(&self.inner.doc_at_hand(uri)?)
     }
 
     fn doc_available(&self, uri: &str) -> bool {

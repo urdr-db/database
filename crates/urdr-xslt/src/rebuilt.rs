@@ -180,6 +180,20 @@ impl AvailableDocuments for Rebuilt {
         self.node(self.inner.doc(uri)?)
     }
 
+    /// The copy of a document the host has at hand, if the copy was
+    /// built before: building one reserves memory and is left to a call
+    /// in turn.
+    fn doc_at_hand(&self, uri: &str) -> Option<NodeHandle> {
+        let n = self.inner.doc_at_hand(uri)?;
+        if n.kind() != NodeKind::Document {
+            return Some(n);
+        }
+        let built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
+        built
+            .get(&n.tree().tree_id())
+            .map(|(copy, _)| copy.to_local())
+    }
+
     fn doc_available(&self, uri: &str) -> bool {
         self.inner.doc_available(uri)
     }
