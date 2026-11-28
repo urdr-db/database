@@ -688,6 +688,18 @@ variables, FLWOR expressions (window clauses included), `if`, `some` and
 function items, maps, arrays and node constructors. The rest arrives as
 P1-03 and P1-05 widen.
 
+A union gives its nodes in document order without duplicates: both
+operands are evaluated, their nodes put together, sorted and compared.
+A union of steps from the context node on the attribute and child axes
+without predicates (`@* | * | text()`, `@* | node()`, `a | b | c`) is
+answered in one walk instead (`eval::stepped_union`): the attributes
+that pass one of the attribute tests, then the children that pass one
+of the child tests. That is already document order and no node comes
+twice, so each axis is walked once however many steps the union has and
+nothing is sorted. Stylesheets select the nodes to copy or to process
+that way. A step with a predicate, a step on another axis or a longer
+path in the union leaves it to the general way.
+
 Collations (P1-34 b) apply to `=`, `eq` and the other comparisons,
 `order by`, `group by`, `declare default collation` and the built-ins
 that take a collation argument, including the substring functions and
