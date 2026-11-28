@@ -435,7 +435,7 @@ a copy of itself, so it opens with no network at all.
 - **Without a login** you edit, format and check your project files,
   including against their schemas ([Project files and their
   schemas](#project-files-and-their-schemas)), with the suggestions that
-  need no server, and run a project's stylesheets ([Running stylesheets
+  need no server, have queries and stylesheets checked as you type, and run a project's stylesheets ([Running stylesheets
   without a server](#running-stylesheets-without-a-server)). Running
   queries, **Explain**, transactions, database suggestions and **Copy to
   database** wait until
@@ -493,6 +493,19 @@ still checked by the server.
 - **The first check** loads the validator, about 2 MB, and a large schema
   such as `tei_all.rng` takes a moment to read the first time; after that
   checks are quick.
+- **Suggestions, quick fixes and hover cards** come from the same schema,
+  worked out in the browser: the elements, attributes and values it
+  allows, the fixes Ctrl+. offers for a problem, and the schema's
+  documentation. RELAX NG in compact syntax (`.rnc`) works too.
+
+Queries and stylesheets in a project are checked in the browser as you
+type too. Without a login, a query's syntax and static errors (such as
+an undeclared variable or a function called with the wrong number of
+arguments) are marked a moment after you stop typing, with the library
+modules it imports read from the project; once you log in, the server
+checks queries, since it knows its databases and its own functions. A
+stylesheet's errors, in it or in the modules it includes and imports,
+show under **Problems** as **XSLT** before you run it, logged in or not.
 
 ## Opening the guide's examples
 

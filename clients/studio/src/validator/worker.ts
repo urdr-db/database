@@ -3,13 +3,22 @@
 // tei_all.rng compiling for a second does not freeze the editor. The
 // same module runs stylesheets (decision `offline-transform`). Each
 // message is one request as JSON, for the module's `validate` or, with
-// `op: "transform"`, its `transform`; each answer the result as JSON.
+// `op`, the export it names: `transform`, `outline` (a schema's outline
+// for suggestions), or `checkXquery`, `checkXpath` and `checkXslt` (static
+// checks as you type); each answer the result as JSON.
 
 interface Glue {
   default(): Promise<unknown>;
   validate(request: string): string;
   transform?(request: string): string;
+  outline?(request: string): string;
+  checkXquery?(request: string): string;
+  checkXpath?(request: string): string;
+  checkXslt?(request: string): string;
 }
+
+/** The exports a message may name besides `validate`. */
+export type Op = "transform" | "outline" | "checkXquery" | "checkXpath" | "checkXslt";
 
 // Absent when Studio was built without the module (`npm run validator`).
 const modules = import.meta.glob<Glue>("./pkg/urdr_validate_wasm.js");
@@ -27,12 +36,13 @@ function load(): Promise<Glue> {
   return ready;
 }
 
-self.onmessage = async (e: MessageEvent<{ id: number; op?: "validate" | "transform"; request: string }>) => {
+self.onmessage = async (e: MessageEvent<{ id: number; op?: "validate" | Op; request: string }>) => {
   const { id, op, request } = e.data;
   try {
     const glue = await load();
-    if (op === "transform" && !glue.transform) throw new Error("this Studio's module cannot run stylesheets; build it again with `npm run validator`");
-    self.postMessage({ id, report: op === "transform" ? glue.transform!(request) : glue.validate(request) });
+    const run = op && op !== "validate" ? glue[op] : glue.validate;
+    if (!run) throw new Error(`this Studio's module has no ${op}; build it again with \`npm run validator\``);
+    self.postMessage({ id, report: run(request) });
   } catch (err) {
     self.postMessage({ id, error: err instanceof Error ? err.message : String(err) });
   }

@@ -258,3 +258,56 @@ test("the offline app's start screen folds the login away while no saved server 
   await expect(page.getByText("Not logged in", { exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Query" })).toBeVisible();
 });
+
+test("the offline app suggests from a project file's schema and checks XQuery and XSLT as you type", async ({ page, context }) => {
+  await page.goto("./");
+  await start(page).getByRole("button", { name: "Start without a server" }).click();
+  await page.getByRole("button", { name: "New project" }).first().click();
+  await dialog(page).getByLabel("Name").fill("Checks");
+  await dialog(page).getByRole("radio", { name: "This browser" }).click();
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  await context.setOffline(true);
+
+  await newFile(page, "letters.rng");
+  await replaceDocument(page, GRAMMAR);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.locator(".statusline")).toContainText("Kept in the project");
+
+  // The schema's outline, worked out in the browser, brings quick fixes:
+  // the letter lacks its required n.
+  await newFile(page, "one.xml");
+  const hint = `<?xml-model href="letters.rng" schematypens="http://relaxng.org/ns/structure/1.0"?>`;
+  await replaceDocument(page, `${hint}\n<letters><letter>Dear Ada</letter></letters>`);
+  const checks = page.getByRole("region", { name: "Checks" });
+  await page.getByRole("button", { name: "Problems", exact: true }).click();
+  const add = checks.getByRole("button", { name: "Add the required attribute n" }).first();
+  await expect(add).toBeVisible({ timeout: 15_000 });
+  await add.click();
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText('<letter n="">');
+
+  // A stylesheet's compile error shows while it is typed, before any run.
+  await newFile(page, "bad.xsl");
+  await replaceDocument(page, `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">\n<xsl:template match="/"><xsl:value-of select="1 +"/></xsl:template>\n</xsl:stylesheet>`);
+  // A stylesheet tab shows its problems under Results.
+  const results = page.getByRole("region", { name: "Results" });
+  await expect(page.getByRole("button", { name: /^Problems/ })).toContainText("1 problem", { timeout: 15_000 });
+  await page.getByRole("button", { name: /^Problems/ }).click();
+  await expect(results.locator(".message.problem")).toHaveCount(1);
+  await expect(results).toContainText("XSLT");
+
+  // A query's error too, with no server to explain it.
+  await newFile(page, "sum");
+  const query = page.getByRole("textbox", { name: "Query" });
+  await query.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Delete");
+  await query.pressSequentially("1 +");
+  await expect(query.locator(".cm-lintRange-error")).toHaveCount(1, { timeout: 15_000 });
+  await query.pressSequentially(" 2");
+  await expect(query.locator(".cm-lintRange-error")).toHaveCount(0);
+  await context.setOffline(false);
+});
