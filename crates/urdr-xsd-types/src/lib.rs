@@ -14,6 +14,8 @@
 //!   and Operators 3.1, section 19.
 //! - [`compare`] implements the value comparisons `eq`, `ne`, `lt`, `le`,
 //!   `gt` and `ge` between atomic values.
+//! - [`ordering`] gives in one answer what `lt` and `gt` say of a pair,
+//!   for sorting.
 //! - [`restriction`] checks the constraining facets of user-defined simple
 //!   types, with XML Schema's own equality and order of values.
 //!
@@ -30,7 +32,7 @@ pub mod restriction;
 
 pub use canonical::to_string;
 pub use cast::{cast, castable};
-pub use compare::{Comparison, compare};
+pub use compare::{Comparison, compare, ordering};
 pub use lexical::{
     NoPrefixes, PrefixResolver, add_days, collapse, days_in_month, parse, parse_decimal,
     parse_double, parse_float, parse_integer, parse_qname, whitespace,

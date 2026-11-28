@@ -595,6 +595,28 @@ pub fn compare_with(
     })
 }
 
+/// How two atomic values stand to each other under `lt` and `gt`, with
+/// strings (and untyped and URI values) ordered by `collation`: one answer
+/// where [`compare_with`] would be asked twice, for sorting. `None` when
+/// neither is less than the other and they are not equal, as with `NaN`.
+///
+/// # Errors
+/// `XPTY0004` for values that cannot be compared with `lt`.
+pub fn ordering_with(
+    a: &AtomicValue,
+    b: &AtomicValue,
+    implicit_timezone: i16,
+    collation: &Collation,
+) -> XdmResult<Option<std::cmp::Ordering>> {
+    if collation.is_codepoint() || !(is_stringish(a) && is_stringish(b)) {
+        return urdr_xsd_types::ordering(a, b, implicit_timezone);
+    }
+    Ok(Some(collation.compare(
+        a.as_str().unwrap_or_default(),
+        b.as_str().unwrap_or_default(),
+    )))
+}
+
 /// The string value of an item (`fn:string`).
 pub(crate) fn string_value(item: &Item) -> XdmResult<String> {
     match item {
@@ -692,6 +714,56 @@ mod tests {
         );
         assert_eq!(half.as_ref().map(to_double).ok(), Some(2.5));
         assert!(to_double(&AtomicValue::string("1")).is_nan());
+    }
+
+    /// One answer of [`ordering_with`] says what `lt` and `gt` say between
+    /// them, under the codepoint collation and under one that folds case.
+    #[test]
+    #[allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    fn an_ordering_is_what_lt_and_gt_say_under_a_collation() {
+        use std::cmp::Ordering;
+        use urdr_xsd_types::Comparison;
+        let folding = Collation::from_uri(
+            "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive",
+        )
+        .unwrap();
+        let values = [
+            AtomicValue::string("a"),
+            AtomicValue::string("B"),
+            AtomicValue::string("b"),
+            AtomicValue::string(""),
+            AtomicValue::untyped("A"),
+            AtomicValue::integer(1),
+            AtomicValue::integer(2),
+            AtomicValue::double(f64::NAN),
+        ];
+        for collation in [&Collation::codepoint(), &folding] {
+            for a in &values {
+                for b in &values {
+                    let lt = compare_with(a, b, Comparison::Lt, 0, collation);
+                    let gt = compare_with(a, b, Comparison::Gt, 0, collation);
+                    match ordering_with(a, b, 0, collation) {
+                        Ok(order) => {
+                            assert_eq!(lt.unwrap(), order == Some(Ordering::Less));
+                            assert_eq!(gt.unwrap(), order == Some(Ordering::Greater));
+                        }
+                        Err(e) => {
+                            assert_eq!(lt.unwrap_err().code(), e.code());
+                            assert_eq!(gt.unwrap_err().code(), e.code());
+                        }
+                    }
+                }
+            }
+        }
+        let (small, large) = (AtomicValue::string("b"), AtomicValue::string("B"));
+        assert_eq!(
+            ordering_with(&small, &large, 0, &folding).unwrap(),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            ordering_with(&small, &large, 0, &Collation::codepoint()).unwrap(),
+            Some(Ordering::Greater)
+        );
     }
 
     /// The parts of the `fn` namespace that answer `local` for `args`.

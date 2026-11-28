@@ -739,7 +739,13 @@ proportion to its values.
 `for`, `let`, `where` and `count` pass rows on one at a time, so a FLWOR
 whose result is only partly read does only part of the work. `order by`
 and `group by` need every row first and collect them. `order by` is always
-stable. `group by` compares keys like `fn:deep-equal` (NaN equals NaN,
+stable. Beside each row it keeps a short hint of the row's first key: the
+first eight bytes of a string compared under the codepoint collation, or
+a double or an integer of 64 bits as it is. Two rows whose hints differ
+are ordered by the hints, and the keys themselves are read only where the
+hints are equal or say nothing (another collation, another type of key,
+keys of two kinds), so the order and the errors are those of the keys.
+`group by` compares keys like `fn:deep-equal` (NaN equals NaN,
 values of types that cannot be compared are different keys); after
 grouping, every other variable of the FLWOR holds the values of all rows
 of its group. Groups are found through a hash of their keys (strings
