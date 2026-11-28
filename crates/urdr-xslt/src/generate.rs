@@ -3822,6 +3822,71 @@ fn is_fn(n: &Name, local: &str) -> bool {
     n.local == local && n.uri.as_deref().is_none_or(|u| u == FN_NS)
 }
 
+/// Whether `e`, an expression as the stylesheet has it, gives exactly one
+/// atomic value whatever it is evaluated on: a literal, `||`, `and`, `or`,
+/// a general comparison, or a call of a standard function whose result is
+/// declared so (`fn:string`, `fn:lower-case`, `fn:count` and the like).
+/// `false` where that is not plain from the expression alone.
+fn one_atomic(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Literal(_) => true,
+        ExprKind::Sequence(items) => matches!(items.as_slice(), [one] if one_atomic(one)),
+        ExprKind::Binary { op, .. } => matches!(
+            op,
+            BinaryOp::Concat
+                | BinaryOp::And
+                | BinaryOp::Or
+                | BinaryOp::GenEq
+                | BinaryOp::GenNe
+                | BinaryOp::GenLt
+                | BinaryOp::GenLe
+                | BinaryOp::GenGt
+                | BinaryOp::GenGe
+        ),
+        ExprKind::FunctionCall { name, args } => {
+            // Without a prefix a function is in the standard namespace
+            // (XSLT 3.0, section 5.3.1).
+            let standard = match &name.uri {
+                Some(uri) => uri == FN_NS,
+                None => name.prefix.is_none(),
+            };
+            standard
+                && args.iter().all(|a| matches!(a, Argument::Expr(_)))
+                && match (name.local.as_str(), args.len()) {
+                    ("true" | "false" | "position" | "last", 0) => true,
+                    (
+                        "string" | "normalize-space" | "string-length" | "name" | "local-name"
+                        | "namespace-uri" | "number" | "generate-id",
+                        0 | 1,
+                    ) => true,
+                    (
+                        "lower-case"
+                        | "upper-case"
+                        | "count"
+                        | "boolean"
+                        | "not"
+                        | "exists"
+                        | "empty"
+                        | "sum"
+                        | "codepoints-to-string"
+                        | "encode-for-uri",
+                        1,
+                    ) => true,
+                    ("normalize-unicode" | "string-join", 1 | 2) => true,
+                    (
+                        "substring" | "substring-before" | "substring-after" | "contains"
+                        | "starts-with" | "ends-with" | "matches" | "format-number",
+                        2 | 3,
+                    ) => true,
+                    ("translate", 3) | ("replace", 3 | 4) | ("deep-equal", 2 | 3) => true,
+                    ("concat", n) => n >= 2,
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
 /// Whether evaluating `e`, the `select` of an accumulator rule, always
 /// asks for the value the rule computes: `accumulator-after` of the
 /// accumulator `own` (`Q{uri}local`) for the context node, or
@@ -6777,6 +6842,13 @@ impl Gen<'_> {
             let Some(mut k) = g.x(x, attr)? else {
                 return Ok(());
             };
+            // A key that is always one atomic value is given as it is,
+            // with no array made for each item.
+            if found && !composite && expr_attr(x, attr)?.is_some_and(|raw| one_atomic(&raw)) {
+                let text = format!("{sv} ! ($Q{{{GEN_NS}}}_key)");
+                holes.push(("_kl", parse_template(&text, vec![("_key", k)])?));
+                return Ok(());
+            }
             if found && (composite || !adjacent) {
                 let text = format!("{sv} ! [$Q{{{GEN_NS}}}_key]");
                 holes.push(("_kl", parse_template(&text, vec![("_key", k)])?));
