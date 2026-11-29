@@ -32,7 +32,13 @@ const MAX_STUDIO_BYTES: u64 = 64 << 20;
 /// from its own files; CodeMirror sets styles inline, and the build
 /// inlines small images and fonts as `data:` URLs. It connects to any
 /// server over `wss:`, each of which checks the page's origin itself.
-const STUDIO_CSP: &str = "default-src 'self'; script-src 'self'; \
+///
+/// `'wasm-unsafe-eval'` lets Studio compile its own WebAssembly module
+/// (urdr-validate-wasm, decision `offline-validation`), which checks,
+/// transforms and evaluates XPath in the browser. It allows only
+/// WebAssembly compilation: `eval`, `new Function` and string timers stay
+/// blocked, and the module itself must still come from `'self'`.
+const STUDIO_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
      style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; \
      connect-src 'self' wss:; object-src 'none'; base-uri 'none'; \
      form-action 'none'; frame-ancestors 'none'";
@@ -397,6 +403,21 @@ mod tests {
                 .unwrap()
                 .contains("frame-ancestors 'none'")
         );
+
+        // Studio's pages and its workers' scripts may compile its own
+        // WebAssembly module, and nothing more: no `eval`, no inline script.
+        for page in [&index, &script] {
+            let policy = header(page, "Content-Security-Policy").unwrap();
+            assert!(
+                policy.contains("script-src 'self' 'wasm-unsafe-eval';"),
+                "{policy}"
+            );
+            assert!(!policy.contains("'unsafe-eval'"), "{policy}");
+            assert!(
+                !policy.contains("script-src 'self' 'unsafe-inline'"),
+                "{policy}"
+            );
+        }
 
         let moved = studio.page("GET", "/studio").unwrap();
         assert_eq!(moved.status, 301);

@@ -329,6 +329,15 @@ readers with its scripts working belongs behind your own web server or
 application, not opened straight from the API
 ([Running a server in production](production.md)).
 
+Studio, as the server serves it under `/studio/`, runs under its own
+policy: scripts only from Studio's own files, no `eval` and no inline
+scripts, and no framing by other sites. The one extra it allows is
+`'wasm-unsafe-eval'`, which lets Studio compile the WebAssembly module
+it ships (the validators, transforms and XPath it runs in the browser).
+That permission covers WebAssembly alone; the module still has to come
+from Studio's own files, and it can do nothing a script of Studio could
+not already do.
+
 ## The request log
 
 The server writes down every login attempt and every request made over
