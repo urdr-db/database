@@ -2345,6 +2345,15 @@ textarea.input.mono {
   overflow-wrap: anywhere;
 }
 
+/* A long source comes in blocks of 100 lines; the browser lays out only
+   those in sight, so resizing the preview stays smooth. A block out of
+   sight keeps the height it last had (21 px a line until first shown). */
+.source .code-block {
+  display: block;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 2100px;
+}
+
 /* ---------- dialogs ---------- */
 /* Every dialog has the same parts (docs/studio/design.md, "Dialogs"): the
    head (title, a lead line, the close button), the body of fields or text,

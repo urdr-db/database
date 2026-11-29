@@ -115,6 +115,41 @@ test("creates, browses, previews, uploads and deletes", async ({ page }) => {
   await expect(page.getByText("This database has no collections yet.")).toBeVisible();
 });
 
+test("previews a long document in blocks and keeps it while the preview is resized", async ({ page }) => {
+  const db = await admin();
+  const name = `long${Date.now()}`;
+  const lines = Array.from({ length: 250 }, (_, i) => `  <p n="${i}">line ${i}</p>`);
+  const text = `<body>\n${lines.join("\n")}\n</body>`;
+  try {
+    await db.createDatabase(name);
+    await db.createCollection(name, "texts");
+    await db.storeDocument(name, "texts/long.xml", text);
+  } finally {
+    db.close();
+  }
+  await login(page);
+  await tree(page).getByRole("button", { name }).click();
+  await page.getByRole("row", { name: /texts Collection/ }).click();
+  await page.getByRole("row", { name: /long\.xml/ }).click();
+  const source = preview(page).getByLabel("Source");
+  // 252 lines, in blocks of 100 that the browser lays out only in sight;
+  // the text is the document's, whole.
+  await expect(source.locator(".code-block")).toHaveCount(3);
+  expect(await source.textContent()).toBe(text);
+  await expect(source.locator(".t-tag").first()).toHaveText("body");
+  // Dragging the splitter resizes the preview and leaves its source as it was.
+  const marked = await source.evaluate((el) => ((el.firstElementChild as HTMLElement).dataset.seen = "yes"));
+  expect(marked).toBe("yes");
+  const before = (await preview(page).boundingBox())!.width;
+  const box = (await page.getByRole("separator", { name: "Resize the preview" }).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(box.x + box.width / 2 + i * 8, box.y + box.height / 2);
+  await page.mouse.up();
+  expect((await preview(page).boundingBox())!.width).toBeLessThan(before - 40);
+  await expect(source.locator(".code-block").first()).toHaveAttribute("data-seen", "yes");
+});
+
 test("a reader sees no actions they may not take", async ({ page }) => {
   const db = await admin();
   try {
