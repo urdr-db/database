@@ -71,7 +71,7 @@ impl Setup {
 
     /// The `file:` URI of `rel` under the temporary folder.
     fn uri(&self, rel: &str) -> String {
-        file_uri(&self.dir.path().canonicalize().unwrap().join(rel))
+        file_uri(&crate::real_path(self.dir.path()).join(rel))
     }
 }
 
@@ -335,7 +335,7 @@ fn nothing_is_open_without_a_sandbox() {
         Arc::new(AccessControl::in_memory(admin)),
     )
     .unwrap();
-    let uri = file_uri(&dir.path().canonicalize().unwrap().join("a.xml"));
+    let uri = file_uri(&crate::real_path(dir.path()).join("a.xml"));
     let s = engine.session("admin");
     assert_eq!(code(run(&s, &format!("doc('{uri}')"))), "err:FODC0002");
 }
@@ -534,10 +534,13 @@ fn a_folder_collection_goes_through_the_sandbox() {
     let said = |rel: &str| {
         let uri = t.uri(rel);
         let e = run(&s, &format!("uri-collection('{uri}')")).unwrap_err();
-        let path = t.dir.path().canonicalize().unwrap().join(rel);
+        let path = crate::real_path(t.dir.path()).join(rel);
+        // On Windows the message writes the path with `/`, as in its URI.
+        let path = path.display().to_string();
         e.message
             .replace(&uri, "U")
-            .replace(&path.display().to_string(), "P")
+            .replace(&path, "P")
+            .replace(&path.replace('\\', "/"), "P")
     };
     assert_eq!(said("closed"), said("absent"));
     assert!(said("absent").contains("not open to queries"));

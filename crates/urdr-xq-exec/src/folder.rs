@@ -294,7 +294,8 @@ mod tests {
         tree: &'static [(&'static str, &'static [(&'static str, char)])],
     ) -> impl FnMut(&Path) -> Result<Vec<FileEntry>, DynamicError> {
         move |path: &Path| {
-            let at = path.to_string_lossy();
+            // On Windows `/d` joined with `sub` is `/d\sub`.
+            let at = path.to_string_lossy().replace('\\', "/");
             let at = at.trim_end_matches('/');
             let (_, entries) = tree.iter().find(|(p, _)| *p == at).ok_or_else(|| {
                 DynamicError::w3c("FODC0002", format!("no folder {at}"), Span::default())

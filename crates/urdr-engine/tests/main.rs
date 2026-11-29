@@ -52,6 +52,22 @@ mod validation;
 mod validation_languages;
 mod variables;
 
+/// The real path of `path`, as a user would type it. Following links
+/// matters on macOS, whose temporary folder `/var/...` is `/private/var/...`;
+/// on Windows `canonicalize` also adds the `\\?\` prefix, which nobody types
+/// and which is not a drive path in a `file:` URI, so it is taken off again.
+pub fn real_path(path: &std::path::Path) -> std::path::PathBuf {
+    let real = path.canonicalize().unwrap();
+    let text = real.to_string_lossy().into_owned();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}").into();
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(plain) => plain.into(),
+        None => real,
+    }
+}
+
 /// A test file left out of the list above would never be built or run.
 #[test]
 fn every_test_file_is_a_module() {

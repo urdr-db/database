@@ -87,6 +87,21 @@ The release can be published before or after this; the binaries are added either
 
 To only run the macOS tests, for example on a branch before a release, start **Release (macOS)** with no tag, on that branch or with **ref**. Nothing is built or released then.
 
+## Rebuilding a release without a new version
+
+While the project has no users to tell, a fix can go into an existing release instead of a new version. Merge the fix to `main` before the next version bump (main must still carry the release's version), then:
+
+1. Open **Release** in the Actions tab and choose **Run workflow** on `main`.
+2. Give **rebuild** the release's tag, such as `v0.5.0`, and tick the parts to rebuild. Leave **bump** at `none` and **version** empty; **publish** is ignored.
+3. The run tests and builds `main` as for a release. When everything has passed it moves the tag to that commit, replaces the rebuilt files on the GitHub release (draft or published) and their lines in `SHA256SUMS`, and pushes the image again under the same tags. It makes no bump, changelog entry or release notes; files that were not rebuilt, such as the desktop installers, stay.
+4. Rebuild the desktop app as well with **Desktop app** run on `main` with the same **tag** (`docs/studio/desktop.md`), and macOS or Windows binaries that failed with **Release (macOS)** or **Release (Windows)** as above.
+
+What a rebuild cannot change:
+
+- **npm** never accepts the same version twice. If `urdr-client-VERSION.tgz` was already published, the rebuilt file is only on the GitHub release; npm keeps the old one.
+- **Docker** tags are overwritten. Anyone who pulled `VERSION` before has the old image under the same name until they pull again.
+- **Installed copies** of the desktop app and `urdr` see the same version number, so nothing tells them they changed: install again by hand.
+
 ## Windows build speed
 
 Windows jobs use `.github/actions/windows-build`, which leaves the workspace, the Cargo and rustup folders and the runner's temporary folder out of Microsoft Defender's real-time scans and links with `rust-lld` instead of MSVC's `link.exe`. The runners are discarded after each job, so the scan exclusions do not outlive it. The desktop app's installer keeps `link.exe` (input `lld: "false"`), which its Windows resources are tested with.

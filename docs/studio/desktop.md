@@ -152,6 +152,18 @@ and `urdr-studio-VERSION-linux-x86_64.rpm`, and adds their lines to the
 release's `SHA256SUMS`. A platform whose build failed is left out and the
 run fails, so it is not missed.
 
+To fix the desktop app of a release without a new version, start the
+workflow by hand on the branch with the fix (usually `main`) and give it the
+release's tag, for example `gh workflow run desktop.yml --ref main -f
+tag=v0.5.0`. It builds the installers from that branch with the tag's
+version inside the app, replaces them on the release (draft or published)
+and updates their lines in `SHA256SUMS`. It makes no tag, bump or
+changelog entry, and the release must exist already. The rebuilt app has the
+same version number as the one it replaces, so nothing tells an installed
+copy that it changed: install it again by hand. This run does not move the
+tag; a rebuild of the database release does (`docs/releasing.md`, "Rebuilding
+a release without a new version").
+
 On Linux the app is called **Urdr Studio**, without the ð, and its
 packages `urdr-studio` (`src-tauri/tauri.linux.conf.json`): RPM, and
 Debian's rules, allow only plain letters, digits and a few signs in a
