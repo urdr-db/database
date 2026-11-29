@@ -344,6 +344,49 @@ only your own application and scripts talk to. It has no Studio folder,
 so leave `--studio /usr/share/urdr/studio` out of its `command`; people
 can still reach it with the desktop app or `urdr shell`.
 
+## Keeping stored data private
+
+Urdr encrypts everything that travels between clients and the server
+(TLS, above), but it does **not** encrypt the files it keeps on disk:
+databases, the write-ahead log, backups and exports are plain to anyone
+who can read the disk. A stolen laptop, a discarded drive or a backup
+copied off a share can be read without any Urdr password. Think of TLS
+as a locked van and disk encryption as a locked warehouse: Urdr provides
+the van, and you choose the warehouse (decision `data-at-rest`).
+
+So put these on encrypted storage:
+
+| What | Where it is by default |
+| --- | --- |
+| Databases, users, the write-ahead log | the data directory (`--data-dir`) |
+| The TLS key and the initial admin password | `<data-dir>/tls/` and `<data-dir>/security/` |
+| Backups | `[backups] folder`, `<data-dir>/backups` unless set |
+| Exports | wherever you write them |
+
+How, depending on where Urdr runs:
+
+- **Linux server:** LUKS (`cryptsetup`) on the disk or partition that
+  holds the data directory and the backups folder.
+- **Windows:** BitLocker. **macOS:** FileVault.
+- **Cloud machines:** turn on the provider's volume encryption for the
+  disks and snapshots, and for any bucket that receives backups.
+- **Docker:** the volume lives on the host, so encrypt the host's disk.
+
+Encryption at the disk level protects a disk that is switched off or
+taken away. While the server runs, the disk is open, so the file
+permissions still matter: the Docker image runs as uid 65532, and
+without Docker run the server under its own account and keep the data
+directory readable only by it.
+
+### Removing a server's data for good
+
+To retire a server, stop it, then delete the data directory, the backups
+folder and any exports. On encrypted storage, destroying the disk's key
+(for example `cryptsetup erase`, or deleting the cloud volume) makes
+every copy unreadable at once, including bytes an SSD kept after the
+files were deleted. Without disk encryption, deleting files does not
+reliably remove them from an SSD.
+
 ## Urdr behind your own application
 
 A common setup is a web application that keeps its data in Urdr, with a
