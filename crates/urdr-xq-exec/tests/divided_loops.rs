@@ -374,7 +374,24 @@ struct Asked {
 
 impl AvailableDocuments for Asked {
     fn doc(&self, _uri: &str) -> Result<NodeHandle, DynamicError> {
-        self.by.lock().unwrap().push(std::thread::current().id());
+        let here = std::thread::current().id();
+        let calls = {
+            let mut by = self.by.lock().unwrap();
+            by.push(here);
+            by.len()
+        };
+        // The first calls stay a moment for another thread to ask too,
+        // as `Readers` does: a helper that was just started may not be
+        // given a core at once where all of them are busy, as on
+        // Windows when the other tests run.
+        if calls <= 16 {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(25);
+            while std::time::Instant::now() < until
+                && self.by.lock().unwrap().iter().all(|id| *id == here)
+            {
+                std::thread::yield_now();
+            }
+        }
         Ok(self.doc.to_local())
     }
 
