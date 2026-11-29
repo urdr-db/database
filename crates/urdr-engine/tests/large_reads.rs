@@ -142,7 +142,7 @@ impl Setup {
 
     /// The `file:` URI of the open folder.
     fn open(&self) -> String {
-        let path = self.dir.path().canonicalize().unwrap().join("open");
+        let path = crate::real_path(self.dir.path()).join("open");
         let text = path.to_string_lossy().replace('\\', "/");
         format!("file:///{}/", text.trim_start_matches('/'))
     }

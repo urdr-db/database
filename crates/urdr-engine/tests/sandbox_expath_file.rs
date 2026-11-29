@@ -27,7 +27,7 @@ impl Setup {
     /// has none.
     fn new(limits: QueryLimits) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = crate::real_path(dir.path());
         let (data, open, closed) = (root.join("data"), root.join("open"), root.join("closed"));
         for d in [&data, &open, &closed, &open.join("letters/1771")] {
             std::fs::create_dir_all(d).unwrap();
