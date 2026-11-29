@@ -1,0 +1,121 @@
+{
+  "commit": "381a044268f4f79cdaedb4c318384d9618709815",
+  "date": "2026-11-29T02:35:05Z",
+  "machine": {
+    "cores": 2,
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "memory_mb": 7931
+  },
+  "results": [
+    {
+      "id": "bufmgr/hit/fix_exclusive",
+      "mean_ns": 15.1902659858765,
+      "median_ns": 15.171873234147723,
+      "std_dev_ns": 0.15559114914835018,
+      "throughput": null
+    },
+    {
+      "id": "bufmgr/hit/fix_shared",
+      "mean_ns": 16.116186527043205,
+      "median_ns": 16.10718004441584,
+      "std_dev_ns": 0.08588775070262249,
+      "throughput": null
+    },
+    {
+      "id": "bufmgr/hit/read",
+      "mean_ns": 12.480392992376965,
+      "median_ns": 11.803438983367428,
+      "std_dev_ns": 1.8979312699958937,
+      "throughput": null
+    },
+    {
+      "id": "bufmgr/miss/read",
+      "mean_ns": 6487.395933730519,
+      "median_ns": 6433.531793923426,
+      "std_dev_ns": 192.14835780831257,
+      "throughput": null
+    },
+    {
+      "id": "parse/quick-xml/0.01",
+      "mean_ns": 1968414.6078215935,
+      "median_ns": 1864278.8512731483,
+      "std_dev_ns": 224703.42519274057,
+      "throughput": {
+        "Bytes": 1055058
+      }
+    },
+    {
+      "id": "parse/quick-xml/0.1",
+      "mean_ns": 18660629.213817462,
+      "median_ns": 18594744.9375,
+      "std_dev_ns": 195465.14139992197,
+      "throughput": {
+        "Bytes": 10399326
+      }
+    },
+    {
+      "id": "parse/quick-xml/1",
+      "mean_ns": 186359279.53333336,
+      "median_ns": 186394797.0,
+      "std_dev_ns": 685925.8030542622,
+      "throughput": {
+        "Bytes": 104334225
+      }
+    },
+    {
+      "id": "parse/urdr-xml-parse/0.01",
+      "mean_ns": 7426107.300262515,
+      "median_ns": 7402303.997252747,
+      "std_dev_ns": 76293.60922544004,
+      "throughput": {
+        "Bytes": 1055058
+      }
+    },
+    {
+      "id": "parse/urdr-xml-parse/0.1",
+      "mean_ns": 72644155.1524603,
+      "median_ns": 72560149.0,
+      "std_dev_ns": 373005.1613049132,
+      "throughput": {
+        "Bytes": 10399326
+      }
+    },
+    {
+      "id": "parse/urdr-xml-parse/1",
+      "mean_ns": 725988865.5,
+      "median_ns": 720947020.5,
+      "std_dev_ns": 13131683.88969361,
+      "throughput": {
+        "Bytes": 104334225
+      }
+    },
+    {
+      "id": "parse/urdr-xml-parse-read/0.01",
+      "mean_ns": 2371896.057122507,
+      "median_ns": 2368109.7235042737,
+      "std_dev_ns": 8656.674414799892,
+      "throughput": {
+        "Bytes": 1055058
+      }
+    },
+    {
+      "id": "parse/urdr-xml-parse-read/0.1",
+      "mean_ns": 23758943.053035714,
+      "median_ns": 23515184.354166664,
+      "std_dev_ns": 749177.9019300855,
+      "throughput": {
+        "Bytes": 10399326
+      }
+    },
+    {
+      "id": "parse/urdr-xml-parse-read/1",
+      "mean_ns": 234371478.6,
+      "median_ns": 233754640.0,
+      "std_dev_ns": 1554390.254570809,
+      "throughput": {
+        "Bytes": 104334225
+      }
+    }
+  ],
+  "runner": "Linux"
+}
