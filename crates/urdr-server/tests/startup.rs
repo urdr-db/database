@@ -66,15 +66,20 @@ impl Served {
 
     /// Waits until the log says the server listens on `addr`.
     fn wait_listening(&mut self, addr: SocketAddr) {
+        self.wait_logged(&format!("listening on {addr}"));
+    }
+
+    /// Waits until the log has `line`: the lines the server writes after
+    /// it listens may not be in the file yet when it says so.
+    fn wait_logged(&mut self, line: &str) {
         let start = Instant::now();
-        let line = format!("listening on {addr}");
-        while !self.log().contains(&line) {
+        while !self.log().contains(line) {
             if let Some(status) = self.child.try_wait().unwrap() {
                 panic!("the server exited with {status}: {}", self.log());
             }
             assert!(
                 start.elapsed() < Duration::from_secs(60),
-                "the server did not start on {addr}: {}",
+                "the server did not log {line:?}: {}",
                 self.log()
             );
             std::thread::sleep(Duration::from_millis(50));
@@ -232,6 +237,8 @@ listen = "{metrics}"
     );
     // The flag's address wins over the file's.
     served.wait_listening(flag_listen);
+    // The metrics address is the last line of the start.
+    served.wait_logged(&format!("metrics: http://{metrics}/metrics"));
     let log = served.log();
     assert!(
         !log.contains(&format!("listening on {file_listen}")),

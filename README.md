@@ -21,6 +21,10 @@ Then follow [Getting started](docs/guide/getting-started.md) and [Your first dat
 
 To run Urdr and configure it, start with the user guide in [`docs/guide/`](docs/guide/README.md). The rest of `docs/` is the reference for people building Urdr.
 
+## Security
+
+To report a security flaw, please don't open a public issue: see [`SECURITY.md`](SECURITY.md) for how to report it privately and which versions get fixes.
+
 ## License
 
 The server is licensed under the Mozilla Public License 2.0 (see `LICENSE`). Client libraries and the protocol specification are licensed under Apache-2.0.
