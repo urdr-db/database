@@ -86,7 +86,9 @@ for (const [kind, body] of Object.entries(recursion)) {
 }
 
 const gzipped = gzipSync(bytes, { level: 9 }).length;
-const budget = 3 * 1024 * 1024;
+// 3.5 MiB since the speed build of the checking crates (decision
+// `offline-validation`).
+const budget = 3.5 * 1024 * 1024;
 console.log(`module: ${(bytes.length / 1048576).toFixed(2)} MiB, ${(gzipped / 1048576).toFixed(2)} MiB compressed (budget ${budget / 1048576} MiB)`);
 if (gzipped > budget) fail("the module is over its size budget");
 console.log("the validator and transform module works");

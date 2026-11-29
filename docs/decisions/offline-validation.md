@@ -19,7 +19,12 @@ schemas stored in the database and on the listed schema sites.
   (`urdr-xq-exec`). A parity test checks the same documents both ways.
 - **Size.** About 5 MiB, 1.9 MiB compressed, loaded only when a document
   first needs a check and kept by the offline app after that. CI fails
-  when it grows past 3 MiB compressed.
+  when it grows past 3 MiB compressed. On 29 Nov 2026 the crates a check
+  spends its time in (`urdr-xml-validate`, `urdr-xq-exec`, `urdr-xdm`)
+  were built for speed rather than size: a 5 MB TEI check against
+  tei_all takes 1.4 s instead of 2.1 s, and the module grew from 2.8 to
+  3.3 MiB compressed. The budget rose to 3.5 MiB, as Martin had agreed in
+  `offline-transform`.
 - **Where schemas come from.** A matching file in the open project first,
   then a download over https in the browser, kept for later. The check is
   a conversation: it lists the addresses it needed and was not given, the

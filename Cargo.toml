@@ -77,14 +77,23 @@ lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
 
-# Urðr Studio's validator module (`cargo xtask build-wasm`). Built for
-# speed rather than size: it checks a 5 MB TEI document against tei_all
-# in 1.3 s instead of 2.1 s, for 4.0 MB to download (compressed) rather
-# than 2.9 MB, once, after which the browser keeps it.
+# Urðr Studio's validator module (`cargo xtask build-wasm`): small, as
+# browsers download it, except for the crates a check spends its time in
+# (below), built for speed.
 [profile.wasm]
 inherits = "release"
-opt-level = 3
+opt-level = "z"
 lto = "fat"
 debug = false
 strip = "debuginfo"
 panic = "abort"
+
+# A 5 MB TEI check against tei_all spends its time in RELAX NG and
+# Schematron, the XPath the rules run in, and the tree: 1.4 s instead of
+# 2.1 s in the browser, for 3.26 MiB compressed instead of 2.79 MiB.
+[profile.wasm.package.urdr-xml-validate]
+opt-level = 3
+[profile.wasm.package.urdr-xq-exec]
+opt-level = 3
+[profile.wasm.package.urdr-xdm]
+opt-level = 3
