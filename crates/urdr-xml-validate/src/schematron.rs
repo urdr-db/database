@@ -120,6 +120,10 @@ struct Rule {
     /// The context as an expression that, run from the document node,
     /// selects every node the rule applies to.
     context: Arc<dyn CompiledXPath>,
+    /// The local names the context can match, when it can only match
+    /// elements or attributes of those names ([`context_names`]): a rule
+    /// whose names the document does not use is not run at all.
+    names: Option<Vec<NodeName>>,
     role: Option<String>,
     flag: Option<String>,
     lets: Vec<Let>,
@@ -800,6 +804,7 @@ impl<'a> Reader<'a> {
             .map(|c| substitute(&c, params))
             .ok_or_else(|| error(Some(node), "a rule needs a context"))?;
         let context = self.compile(&context_expression(&context_text), node, outer_vars)?;
+        let names = context_names(&context_text);
         // The rule's own content, then that of the rules it extends.
         let mut content = self.expand(node)?;
         let mut extended = 0;
@@ -875,6 +880,7 @@ impl<'a> Reader<'a> {
             id: attr(node, "id"),
             context_text,
             context,
+            names,
             role: attr(node, "role"),
             flag: attr(node, "flag"),
             lets,
@@ -1073,6 +1079,160 @@ fn context_expression(pattern: &str) -> String {
         p.to_owned()
     } else {
         format!("//({p})")
+    }
+}
+
+/// The local name of an element or attribute a rule context ends on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NodeName {
+    Element(String),
+    Attribute(String),
+}
+
+/// The local names of the nodes the rule context `pattern` can match, when
+/// every one of its alternatives ends on a name test (`tei:p`,
+/// `tei:l//tei:p[@n]`, `@target`, `(tei:a | tei:b)[@x]`); `None` when
+/// any could match other nodes (`tei:*`, `node()`, `/`, a variable, a
+/// function). The namespace is left out, so the names are a superset of
+/// what matches: a node of another name can never match, so a rule whose
+/// names a document does not use selects nothing there.
+fn context_names(pattern: &str) -> Option<Vec<NodeName>> {
+    if pattern.contains("(:") {
+        return None;
+    }
+    let mut out = Vec::new();
+    for alt in split_top(pattern, '|') {
+        out.extend(alternative_names(alt.trim())?);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// `text` split at `sep` where it stands outside brackets, parentheses
+/// and quotes.
+fn split_top(text: &str, sep: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut quote, mut start) = (0i32, None, 0);
+    for (i, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth -= 1,
+            (None, c) if c == sep && depth == 0 => {
+                parts.push(&text[start..i]);
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// The names one alternative of a pattern can match (see [`context_names`]).
+fn alternative_names(alt: &str) -> Option<Vec<NodeName>> {
+    // A parenthesised union, with predicates after it: its alternatives.
+    if alt.starts_with('(') {
+        let close = matching_paren(alt)?;
+        let rest = alt[close + 1..].trim();
+        if rest.is_empty() || rest.starts_with('[') && split_top(rest, '/').len() == 1 {
+            return context_names(&alt[1..close]);
+        }
+    }
+    // The last step decides what the alternative matches; the steps before
+    // it and the predicates only narrow that down.
+    let step = split_top(alt, '/').pop()?.trim();
+    // The node test: the step up to its predicates.
+    let test = step[..step.find('[').unwrap_or(step.len())].trim();
+    let (attribute, name) = if let Some(n) = test.strip_prefix('@') {
+        (true, n)
+    } else if let Some(n) = test.strip_prefix("attribute::") {
+        (true, n)
+    } else if let Some(n) = ["child::", "self::", "descendant::", "descendant-or-self::"]
+        .iter()
+        .find_map(|axis| test.strip_prefix(axis))
+    {
+        (false, n)
+    } else {
+        (false, test)
+    };
+    let local = name.rsplit_once(':').map_or(
+        name,
+        |(prefix, local)| {
+            if is_ncname(prefix) { local } else { "" }
+        },
+    );
+    if !is_ncname(local) || name.matches(':').count() > 1 {
+        return None;
+    }
+    let local = local.to_owned();
+    Some(vec![if attribute {
+        NodeName::Attribute(local)
+    } else {
+        NodeName::Element(local)
+    }])
+}
+
+/// The index of the parenthesis that closes the one `text` starts with.
+fn matching_paren(text: &str) -> Option<usize> {
+    let (mut depth, mut quote) = (0i32, None);
+    for (i, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => {
+                depth -= 1;
+                if depth == 0 {
+                    return (c == ')').then_some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_ncname(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// The local names of the elements and attributes in `nodes`.
+#[derive(Default)]
+struct Present {
+    elements: HashSet<String>,
+    attributes: HashSet<String>,
+}
+
+impl Present {
+    fn of(nodes: &[NodeHandle]) -> Self {
+        let mut p = Self::default();
+        for n in nodes {
+            let Some(name) = n.name() else { continue };
+            let set = match n.kind() {
+                NodeKind::Element => &mut p.elements,
+                NodeKind::Attribute => &mut p.attributes,
+                _ => continue,
+            };
+            if !set.contains(name.local_name()) {
+                set.insert(name.local_name().to_owned());
+            }
+        }
+        p
+    }
+
+    /// Whether a rule whose context can only match `names` may match here.
+    fn may_match(&self, names: Option<&[NodeName]>) -> bool {
+        names.is_none_or(|names| {
+            names.iter().any(|n| match n {
+                NodeName::Element(l) => self.elements.contains(l),
+                NodeName::Attribute(l) => self.attributes.contains(l),
+            })
+        })
     }
 }
 
@@ -1550,13 +1710,14 @@ pub fn validate_with(
     };
     let mut nodes = Vec::new();
     document_order(&root, &mut nodes);
+    let present = Present::of(&nodes);
     for pattern in active {
         run.entries.push(Entry::ActivePattern {
             id: pattern.id.clone(),
             name: pattern.name.clone(),
         });
         match &pattern.documents {
-            None => run.pattern(pattern, &root, &nodes)?,
+            None => run.pattern(pattern, &root, &nodes, &present)?,
             Some(d) => {
                 let uris = d
                     .evaluate(Some(&root_item), &run.vars)
@@ -1581,7 +1742,8 @@ pub fn validate_with(
                     let doc = doc.root();
                     let mut doc_nodes = Vec::new();
                     document_order(&doc, &mut doc_nodes);
-                    run.pattern(pattern, &doc, &doc_nodes)?;
+                    let doc_present = Present::of(&doc_nodes);
+                    run.pattern(pattern, &doc, &doc_nodes, &doc_present)?;
                 }
             }
         }
@@ -1603,11 +1765,23 @@ struct Run<'a> {
 
 impl Run<'_> {
     /// Runs one pattern on the document `root`, whose nodes are `nodes`.
-    fn pattern(&mut self, pattern: &Pattern, root: &NodeHandle, nodes: &[NodeHandle]) -> R<()> {
+    fn pattern(
+        &mut self,
+        pattern: &Pattern,
+        root: &NodeHandle,
+        nodes: &[NodeHandle],
+        present: &Present,
+    ) -> R<()> {
         let root_item = Item::Node(root.clone());
         // The nodes each rule's context matches, from the document node.
+        // A context is an expression run over the whole document, so a
+        // rule that cannot match any name the document uses is skipped.
         let mut matched: Vec<HashSet<NodeHandle>> = Vec::new();
         for rule in &pattern.rules {
+            if !present.may_match(rule.names.as_deref()) {
+                matched.push(HashSet::new());
+                continue;
+            }
             let seq = rule
                 .context
                 .evaluate(Some(&root_item), &self.vars)
@@ -1623,6 +1797,9 @@ impl Run<'_> {
                     })
                     .collect(),
             );
+        }
+        if matched.iter().all(HashSet::is_empty) {
+            return Ok(());
         }
         for n in nodes {
             let Some(r) = matched.iter().position(|m| m.contains(n)) else {
@@ -1724,6 +1901,57 @@ mod tests {
         assert_eq!(context_expression("/"), "/");
         assert_eq!(context_expression("/TEI"), "/TEI");
         assert_eq!(context_expression("/ | a"), "//(/ | a)");
+    }
+
+    #[test]
+    fn contexts_name_what_they_can_match() {
+        let e = |n: &str| NodeName::Element(n.into());
+        let a = |n: &str| NodeName::Attribute(n.into());
+        assert_eq!(context_names("tei:span"), Some(vec![e("span")]));
+        assert_eq!(context_names("tei:path[@points]"), Some(vec![e("path")]));
+        assert_eq!(context_names("tei:rt/@to"), Some(vec![a("to")]));
+        assert_eq!(context_names("tei:l//tei:p"), Some(vec![e("p")]));
+        assert_eq!(
+            context_names("tei:msContents|tei:physDesc | tei:history"),
+            Some(vec![e("msContents"), e("physDesc"), e("history")])
+        );
+        assert_eq!(
+            context_names(
+                "(tei:constraintSpec|tei:constraintDecl)[ @scheme eq 'schematron'][ .//sch:assert ]"
+            ),
+            Some(vec![e("constraintSpec"), e("constraintDecl")])
+        );
+        assert_eq!(
+            context_names("( tei:a | tei:b )/tei:listRef/tei:ptr | ( tei:a )/tei:listRef/tei:ref"),
+            Some(vec![e("ptr"), e("ref")])
+        );
+        assert_eq!(
+            context_names("tei:model[ not( parent::tei:x ) ][ @predicate ]"),
+            Some(vec![e("model")])
+        );
+        assert_eq!(
+            context_names("tei:list[@type='a|b/c']"),
+            Some(vec![e("list")])
+        );
+        assert_eq!(context_names("child::p"), Some(vec![e("p")]));
+        assert_eq!(context_names("attribute::xml:id"), Some(vec![a("id")]));
+        // Anything that may match other nodes is run as it is.
+        for open in [
+            "tei:*[@when]",
+            "/",
+            "/*[ count( //tei:x ) gt 1 ]",
+            "*",
+            "node()",
+            "text()",
+            "$v",
+            "@*",
+            "key('k', 'v')",
+            "a (: b :)",
+            "parent::p",
+            "p |",
+        ] {
+            assert_eq!(context_names(open), None, "{open}");
+        }
     }
 
     #[test]
