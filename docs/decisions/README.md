@@ -110,6 +110,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`schematron-validity`](schematron-validity.md) | 2026-11-23 | A Schematron failed assert or fired report makes a document invalid unless its role is a warning or info |
 | [`schematron-variables`](schematron-variables.md) | 2026-11-23 | Schematron variables of the schema, phase and patterns are global, as in SchXslt |
 | [`schematron-xslt-parts`](schematron-xslt-parts.md) | 2026-11-21 | Schematron runs on the XPath evaluator; its XSLT-only parts come with the XSLT track |
+| [`security-policy`](security-policy.md) | 2026-11-29 | `SECURITY.md` takes private reports through GitHub, answers within 7 days and discloses with the fix or after 90 days; the latest 0.x line gets security patch releases; fixed flaws that reached a release get GitHub Security Advisories |
 | [`sent-source-base-uri`](sent-source-base-uri.md) | 2026-11-26 | `document()` raises `XTDE1162` for a relative reference in a node without a base URI; a source sent without a place has the stylesheet's base URI and no document URI |
 | [`server-limits`](server-limits.md) | 2026-11-23 | The server caps query time (5 min), queries running at once (2 per core), connections (512, 64 per address), requests in flight (64 per connection) and unfinished uploads (512 MiB per connection, 60 s between pieces); all in `urdr.toml` |
 | [`server-log`](server-log.md) | 2026-11-21 | The server keeps its newest 10,000 logins and requests in memory, and in a file if asked; administrators read them with `ReadServerLog` |
