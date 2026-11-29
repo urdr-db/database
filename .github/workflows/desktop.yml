@@ -10,7 +10,9 @@ name: Desktop app
 # pushed, or by hand from the Actions tab (macOS minutes cost 10x and
 # Windows 2x Linux minutes on private repositories). They are kept as
 # workflow artifacts; on a `v*` tag the attach job also puts them on the
-# tag's GitHub release (docs/studio/desktop.md).
+# tag's GitHub release (docs/studio/desktop.md). Run by hand with a `tag`,
+# the installers are built from the branch you run on, carry that tag's
+# version, and replace the ones on its release.
 #
 # Signing (decision: unsigned at first). The macOS app is ad-hoc signed,
 # so it runs on Apple silicon, but macOS warns on first open. Once the
@@ -32,6 +34,15 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: >-
+          Rebuild the installers for this existing release (for example
+          v0.5.0) from the branch you run on, and replace them on it. No
+          version bump, tag or changelog entry. Leave empty for workflow
+          artifacts only.
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -197,16 +208,28 @@ jobs:
             echo "::notice::No signing secrets: the macOS app is ad-hoc signed and macOS will warn on first open."
           fi
       # Studio is built already: skip the app's own build of it.
+      # A rebuild for an existing release keeps that release's version
+      # inside the app, whatever the branch's version is.
       - name: Build the installers
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
-          echo '{"build":{"beforeBuildCommand":""}}' > "$RUNNER_TEMP/prebuilt.json"
+          if [ -n "$TAG" ]; then
+            echo "{\"version\":\"${TAG#v}\",\"build\":{\"beforeBuildCommand\":\"\"}}" > "$RUNNER_TEMP/prebuilt.json"
+          else
+            echo '{"build":{"beforeBuildCommand":""}}' > "$RUNNER_TEMP/prebuilt.json"
+          fi
+          cat "$RUNNER_TEMP/prebuilt.json"
           npx tauri build ${{ matrix.args }} --config "$RUNNER_TEMP/prebuilt.json"
       # The .app as well as the .dmg, for signing on a Mac
       # (scripts/sign-macos.sh); tar keeps its file modes.
       - name: Pack the macOS app
         if: runner.os == 'macOS'
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
-          version=$(node -p "require('./package.json').version")
+          version=${TAG#v}
+          [ -n "$version" ] || version=$(node -p "require('./package.json').version")
           cd "src-tauri/${{ matrix.out }}/macos"
           tar -czf "urdr-studio-$version-macos.app.tar.gz" *.app
       - uses: actions/upload-artifact@v7
@@ -232,14 +255,15 @@ jobs:
   attach:
     name: Attach to the release
     needs: bundle
-    if: github.ref_type == 'tag' && !cancelled()
+    if: (github.ref_type == 'tag' || inputs.tag != '') && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+      REBUILD: ${{ inputs.tag }}
     defaults:
       run:
         shell: bash
@@ -278,6 +302,13 @@ jobs:
           [ -n "$(ls out)" ] || { echo "::error::no installers were built"; exit 1; }
       - name: Wait for the release
         run: |
+          case "$TAG" in v[0-9]*) ;; *) echo "::error::tag must look like v0.5.0, not $TAG"; exit 1 ;; esac
+          # Run by hand, the release must exist already.
+          if [ -n "$REBUILD" ]; then
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null && exit 0
+            echo "::error::no release for $TAG"
+            exit 1
+          fi
           for i in $(seq 1 60); do
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && exit 0
             echo "No release for $TAG yet; waiting ($i/60)"

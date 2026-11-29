@@ -1,0 +1,1 @@
+- CI: an existing release can be rebuilt from `main` without a new version. **Release** with `rebuild` set to its tag replaces the ticked parts on the release and on GHCR and moves the tag; **Desktop app** run by hand with a `tag` replaces the installers.

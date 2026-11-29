@@ -25,7 +25,12 @@ name: Release
 # `release/vVERSION` branch, and tests and builds that commit; a published
 # release then brings it into main (a fast-forward, or a merge when main
 # moved during the run) and tags it, so a run that fails, or a dry run,
-# leaves main as it was. See docs/releasing.md.
+# leaves main as it was. With `rebuild` (an existing tag such as v0.5.0)
+# it instead rebuilds the ticked parts of that release from main, whose
+# version must still be the tag's, and replaces them: the files on the
+# GitHub release (draft or published) and the image's tags on GHCR. It
+# moves the tag to the rebuilt commit and makes no bump or changelog entry.
+# See docs/releasing.md.
 
 on:
   push:
@@ -59,6 +64,10 @@ on:
         default: none
       version:
         description: "Or the exact version, such as 0.4.0 or 0.4.0-alpha.1. Leave empty to use bump, or the version already in Cargo.toml."
+        type: string
+        required: false
+      rebuild:
+        description: "Or rebuild an existing release, such as v0.5.0, from main: replace the ticked parts on it and move its tag, with no new version. Ignores publish."
         type: string
         required: false
 
@@ -133,6 +142,7 @@ jobs:
       binaries: ${{ steps.version.outputs.binaries }}
       npm: ${{ steps.version.outputs.npm }}
       attach: ${{ steps.version.outputs.attach }}
+      rebuild: ${{ steps.version.outputs.rebuild }}
       test-os: ${{ steps.platforms.outputs.test-os }}
       targets: ${{ steps.platforms.outputs.targets }}
     steps:
@@ -143,8 +153,13 @@ jobs:
           BUMP: ${{ inputs.bump }}
           INPUT_VERSION: ${{ inputs.version }}
           PUBLISH: ${{ inputs.publish }}
+          REBUILD: ${{ inputs.rebuild }}
         run: |
           sha=$GITHUB_SHA branch=
+          if [ -n "$REBUILD" ] && { [ -n "$INPUT_VERSION" ] || { [ -n "$BUMP" ] && [ "$BUMP" != none ]; }; }; then
+            echo "::error::a rebuild keeps the release's version: give no bump or version"
+            exit 1
+          fi
           target=$INPUT_VERSION
           [ -z "$target" ] && [ -n "$BUMP" ] && [ "$BUMP" != none ] && target=$BUMP
           current=$(cargo metadata --no-deps --format-version 1 \
@@ -190,12 +205,33 @@ jobs:
           STUDIO: ${{ inputs.studio }}
           BINARIES: ${{ inputs.binaries }}
           NPM: ${{ inputs.npm }}
+          REBUILD: ${{ inputs.rebuild }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           crate=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "urdr-server") | .version')
           npm=$(jq -r .version clients/typescript/package.json)
-          tag= publish=false
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          tag= publish=false rebuild=false
+          if [ -n "$REBUILD" ]; then
+            # Started by hand to replace parts of an existing release. The
+            # version check below makes the branch's version the tag's.
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::releases are rebuilt from main, not $GITHUB_REF"
+              exit 1
+            fi
+            case "$REBUILD" in v[0-9]*) ;; *) echo "::error::rebuild takes a release tag such as v0.5.0, not $REBUILD"; exit 1 ;; esac
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$REBUILD" > /dev/null; then
+              echo "::error::tag $REBUILD does not exist"
+              exit 1
+            fi
+            if [[ "$STUDIO$BINARIES$NPM" == *true* ]] && ! gh release view "$REBUILD" --repo "$GITHUB_REPOSITORY" > /dev/null; then
+              echo "::error::there is no GitHub release for $REBUILD to replace files on"
+              exit 1
+            fi
+            tag=$REBUILD
+            publish=true
+            rebuild=true
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
             # A pushed tag: `v*` makes every part, `image-v*` only the image.
             tag=$GITHUB_REF_NAME
             publish=true
@@ -230,6 +266,7 @@ jobs:
             for have in "$crate" "$npm"; do
               if [ "$have" != "$version" ]; then
                 echo "::error::release $version, but Cargo.toml says $crate and package.json says $npm"
+                [ "$rebuild" = true ] && echo "::error::main has moved on to another version; a rebuild needs main still at $version"
                 exit 1
               fi
             done
@@ -248,6 +285,7 @@ jobs:
             echo "binaries=$BINARIES"
             echo "npm=$NPM"
             echo "attach=$attach"
+            echo "rebuild=$rebuild"
           } >> "$GITHUB_OUTPUT"
       - name: Choose platforms
         id: platforms
@@ -517,6 +555,7 @@ jobs:
       ATTACH: ${{ needs.version.outputs.attach }}
       SHA: ${{ needs.version.outputs.sha }}
       BRANCH: ${{ needs.version.outputs.branch }}
+      REBUILD: ${{ needs.version.outputs.rebuild }}
     steps:
       # A bump is on its own branch until now. Main is fast-forwarded to it
       # when main has not moved; when other pull requests were merged during
@@ -542,12 +581,23 @@ jobs:
       # every check has passed, so a failed run leaves no tag behind. (A tag
       # pushed with GITHUB_TOKEN does not start this workflow again.)
       - name: Create the tag
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && env.REBUILD != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/git/refs" \
             -f ref="refs/tags/$TAG" -f sha="$SHA"
+      # A rebuild moves the existing tag to the commit it built, so the
+      # release's source archives match its files.
+      - name: Move the tag
+        if: env.REBUILD == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          old=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
+            -f sha="$SHA" -F force=true > /dev/null
+          echo "::notice::Moved $TAG from $old to $SHA"
       - uses: actions/download-artifact@v8
         if: env.ATTACH == 'true'
         with:
@@ -589,8 +639,27 @@ jobs:
             docker tag urdr:release-headless "$image:headless"
             docker push "$image:headless"
           fi
+      # A rebuild replaces the files it made on the existing release and
+      # their lines in SHA256SUMS, and keeps the rest (the desktop
+      # installers, and any part not ticked). The notes stay as they are.
+      - name: Replace the files on the release
+        if: env.ATTACH == 'true' && env.REBUILD == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: dist
+        run: |
+          rm SHA256SUMS
+          gh release upload "$TAG" * --repo "$GITHUB_REPOSITORY" --clobber
+          mkdir ../old
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -D ../old 2> /dev/null || touch ../old/SHA256SUMS
+          ls > ../replaced
+          awk 'NR == FNR { new[$0] = 1; next } !($2 in new)' ../replaced ../old/SHA256SUMS > ../SHA256SUMS
+          sha256sum * >> ../SHA256SUMS
+          cat ../SHA256SUMS
+          gh release upload "$TAG" ../SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          echo "::notice::Replaced on $TAG: $(tr '\n' ' ' < ../replaced)"
       - name: Create the draft release
-        if: env.ATTACH == 'true'
+        if: env.ATTACH == 'true' && env.REBUILD != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -628,7 +697,7 @@ jobs:
       # workflow's token, which starts no `push` workflows, so the run is
       # started here; a tag pushed by hand starts desktop.yml by itself.
       - name: Start the desktop app build
-        if: github.ref_type != 'tag' && env.ATTACH == 'true'
+        if: github.ref_type != 'tag' && env.ATTACH == 'true' && env.REBUILD != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run desktop.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
