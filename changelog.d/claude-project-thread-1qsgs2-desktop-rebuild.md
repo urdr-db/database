@@ -1,2 +1,3 @@
 - CI: an existing release can be rebuilt from `main` without a new version. **Release** with `rebuild` set to its tag replaces the ticked parts on the release and on GHCR and moves the tag; **Desktop app** run by hand with a `tag` replaces the installers.
 - `urdr-engine`: the file and folder tests build Windows paths and `file:` URIs without the `\\?\` prefix, so they pass on Windows.
+- `urdr-xq-exec`: on Windows a folder collection's URIs no longer get a fourth `/` for a path without a drive letter. The macOS and Windows release tests now report every failing test, not only the first failing crate.

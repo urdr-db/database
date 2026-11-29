@@ -617,8 +617,15 @@ fn ends_with_separator(text: &str) -> bool {
 /// The `file:` URI of the absolute path `path`, escaped.
 pub(crate) fn path_uri(path: &Path) -> String {
     let text = path.to_string_lossy();
+    // On Windows `C:\data` is `/C:/data`; a path without a drive, such
+    // as `\data`, already starts with `/`.
     let text = if cfg!(windows) {
-        format!("/{}", text.replace('\\', "/"))
+        let text = text.replace('\\', "/");
+        if text.starts_with('/') {
+            text
+        } else {
+            format!("/{text}")
+        }
     } else {
         text.into_owned()
     };

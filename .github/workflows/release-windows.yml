@@ -117,7 +117,7 @@ jobs:
       - name: Fetch QT3 suite
         shell: bash
         run: bash scripts/fetch-testdata.sh
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
         env:
           URDR_REQUIRE_TESTDATA: "1"
       - name: Storage crash simulation, 10,000 seeds
