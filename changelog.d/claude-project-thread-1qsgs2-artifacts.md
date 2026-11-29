@@ -1,0 +1,1 @@
+- CI: remove the 1.6 GB test archive once every test part has passed, and add a Remove old artifacts workflow, run by hand, for when Actions storage is full.
