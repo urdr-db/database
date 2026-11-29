@@ -1,0 +1,2 @@
+- `urdr-xml-validate`: Schematron works out a node's location only when a rule reports on it, so checking grows with a document's size rather than its square: tei_all on 5 MB of TEI with thousands of sibling elements takes 0.84 s instead of 2.7 s natively (SA-12).
+- `urdr-validate-wasm`: Studio's validator module is built for speed rather than size: the same check takes 1.3 s instead of 10.6 s in the browser with the change above, for a 4.0 MB download (compressed) instead of 2.9 MB.

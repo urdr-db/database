@@ -77,11 +77,13 @@ lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
 
-# Urðr Studio's validator module (`cargo xtask build-wasm`): small rather
-# than fast to build, as browsers download it.
+# Urðr Studio's validator module (`cargo xtask build-wasm`). Built for
+# speed rather than size: it checks a 5 MB TEI document against tei_all
+# in 1.3 s instead of 2.1 s, for 4.0 MB to download (compressed) rather
+# than 2.9 MB, once, after which the browser keeps it.
 [profile.wasm]
 inherits = "release"
-opt-level = "z"
+opt-level = 3
 lto = "fat"
 debug = false
 strip = "debuginfo"

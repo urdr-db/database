@@ -1580,12 +1580,15 @@ fn lexical_name(node: &NodeHandle) -> String {
 
 type Bindings = Vec<(QName, Sequence)>;
 
-fn bind(lets: &[Let], context: &Item, vars: &mut Bindings, at: &str) -> R<()> {
+/// Binds `lets` in order. `at` gives the context's location, for an
+/// error only: working it out costs a walk over the node's preceding
+/// siblings, at every level.
+fn bind(lets: &[Let], context: &Item, vars: &mut Bindings, at: &dyn Fn() -> String) -> R<()> {
     for l in lets {
         let v = match &l.value {
             LetValue::Expr(e) => e.evaluate(Some(context), vars).map_err(|e| SchemaError {
                 message: format!("let ${}: {e}", l.name.local_name()),
-                location: Some(at.to_owned()),
+                location: Some(at()),
             })?,
             LetValue::Nodes(n) => n.iter().map(|n| Item::Node(n.to_local())).collect(),
         };
@@ -1696,12 +1699,12 @@ pub fn validate_with(
     // Global variables: the schema's, the phase's, the active patterns'.
     let root_item = Item::Node(root.clone());
     let mut vars: Bindings = Vec::new();
-    bind(&schema.lets, &root_item, &mut vars, "/")?;
+    bind(&schema.lets, &root_item, &mut vars, &|| "/".to_owned())?;
     if let Some(p) = phase {
-        bind(&p.lets, &root_item, &mut vars, "/")?;
+        bind(&p.lets, &root_item, &mut vars, &|| "/".to_owned())?;
     }
     for pattern in &active {
-        bind(&pattern.lets, &root_item, &mut vars, "/")?;
+        bind(&pattern.lets, &root_item, &mut vars, &|| "/".to_owned())?;
     }
     let mut run = Run {
         schema,
@@ -1812,7 +1815,13 @@ impl Run<'_> {
 
     fn rule(&mut self, rule: &Rule, n: &NodeHandle) -> R<()> {
         let schema = self.schema;
-        let at = location(n);
+        // The location goes into a message or an error only. Most rules
+        // report nothing, and working it out counts the node's preceding
+        // siblings at every level, which over a document with thousands
+        // of sibling elements made the check grow with the square of
+        // its size.
+        let at = std::cell::OnceCell::new();
+        let at = || at.get_or_init(|| location(n)).clone();
         self.entries.push(Entry::FiredRule {
             context: rule.context_text.clone(),
             id: rule.id.clone(),
@@ -1828,7 +1837,7 @@ impl Run<'_> {
                 .evaluate_boolean(Some(&item), &vars)
                 .map_err(|e| SchemaError {
                     message: format!("test '{}': {e}", check.test_text),
-                    location: Some(at.clone()),
+                    location: Some(at()),
                 })?;
             let fires = match check.kind {
                 CheckKind::Assert => !t,
@@ -1837,6 +1846,7 @@ impl Run<'_> {
             if !fires {
                 continue;
             }
+            let at = at();
             let location = match &check.subject {
                 Some(s) => match s.evaluate(Some(&item), &vars) {
                     Ok(v) => match v.get(0) {
