@@ -68,7 +68,7 @@ export const DOCUMENTS: Record<string, Record<string, string>> = {
 /** Collections that exist but hold nothing yet. */
 const TEI = "http://www.tei-c.org/ns/1.0";
 const XML = "http://www.w3.org/XML/1998/namespace";
-const LANGS = ["de", "en", "fr", "it", "la"];
+export const LANGS = ["ang", "cel", "cs", "cs-x-middle", "cs-x-old", "de", "el", "en", "enm", "fi", "fr", "frm", "fro", "ga", "gmh", "goh", "grc", "it", "la", "mga", "sga"];
 
 /** One element of the sample letter schema's outline. */
 function teiElement(local: string, children: string[], attributes: [string, string, string[], boolean?][] = [], top = false): OutlineElement {
