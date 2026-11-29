@@ -599,6 +599,16 @@ successful report remains, ignoring those whose `role` is `warning`,
 SVRL, with locations such as `/Q{}book[1]/Q{}chapter[2]/@Q{}n`. A dynamic
 error in an expression stops the run with the expression and the node.
 
+Each rule's context runs as an expression over the whole document, so a
+schema with many rules walks the document many times: `tei_all.rng`
+embeds 96. A rule whose context can only match elements or attributes of
+certain names (`tei:span`, `tei:rt/@to`, `(tei:a | tei:b)[@n]`, judged by
+local name) is not run at all when the document uses none of those names.
+It could select nothing there, so the report is the same. Contexts that
+may match other names (`tei:*[@when]`, `node()`, a variable) always run.
+On a 5 MB TEI document this makes the Schematron part of a `tei_all.rng`
+check about three times faster.
+
 With the query engine's XPath, 45 of the 50 cases of the Schematron
 conformance suite pass (`docs/testing/schematron.md`), and TEI's own rules
 from `tei_all.rng` run on the TEI fixture in about 50 ms (debug build).
