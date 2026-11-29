@@ -4,7 +4,7 @@
 // together, comments, line moves, several cursors, find and replace and
 // go to line. While the editor has focus it takes keys the browser also
 // uses (Ctrl/⌘ D, E, F, G, H, L); elsewhere the browser keeps them.
-import { EditorState, type Extension, type Transaction, type TransactionSpec } from "@codemirror/state";
+import { EditorSelection, EditorState, type Extension, type Transaction, type TransactionSpec } from "@codemirror/state";
 import { EditorView, crosshairCursor, keymap, rectangularSelection, type Command, type KeyBinding } from "@codemirror/view";
 import { closeBrackets, closeBracketsKeymap, snippet } from "@codemirror/autocomplete";
 import { copyLineDown, copyLineUp, moveLineDown, moveLineUp, selectLine, toggleComment } from "@codemirror/commands";
@@ -92,6 +92,46 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-h", mac: "Mod-Alt-f", run: openSearchPanel, preventDefault: true },
 ];
 
+/** How far, in pixels, the mouse may move between press and release for
+ * it to still count as a click rather than a drag. */
+const CLICK_SLOP = 4;
+
+/** A plain click places the cursor where the mouse is let go, whatever the
+ * editor made of the press. Safari's engine, which the desktop app uses on
+ * a Mac, can hand the editor the press with the page's layout from before
+ * a scroll it has just shown: the editor then reads the press as landing
+ * as many lines higher as the view was scrolled: the cursor lands there,
+ * or the slightest move before release selects from that line to the
+ * right one. The release is read with the layout as shown, so a press and
+ * release in one spot end as a cursor where the mouse is. Drags, double
+ * clicks and clicks with Shift, Alt, Ctrl or ⌘ keep the editor's own
+ * handling. */
+const pendingRelease = new WeakMap<EditorView, () => void>();
+const clickPlacesCursor = EditorView.domEventHandlers({
+  mousedown(down, view) {
+    // A release that never came, as when text was dragged away.
+    pendingRelease.get(view)?.();
+    pendingRelease.delete(view);
+    if (down.button !== 0 || down.detail > 1 || down.shiftKey || down.altKey || down.ctrlKey || down.metaKey) return false;
+    // On the window, so that it runs after the editor's own handler of
+    // the release, which listens on the document.
+    const win = view.contentDOM.ownerDocument.defaultView ?? window;
+    const up = (e: MouseEvent) => {
+      win.removeEventListener("mouseup", up);
+      pendingRelease.delete(view);
+      if (Math.max(Math.abs(e.clientX - down.clientX), Math.abs(e.clientY - down.clientY)) > CLICK_SLOP) return;
+      const { ranges, main } = view.state.selection;
+      if (ranges.length !== 1) return;
+      const at = view.posAndSideAtCoords({ x: e.clientX, y: e.clientY }, false);
+      if (main.empty && main.head === at.pos) return;
+      view.dispatch({ selection: EditorSelection.cursor(at.pos, at.assoc), userEvent: "select.pointer" });
+    };
+    win.addEventListener("mouseup", up);
+    pendingRelease.set(view, () => win.removeEventListener("mouseup", up));
+    return false;
+  },
+});
+
 /** The keys and helpers; put them after the tab's own keys. */
 export function editingKeys(): Extension[] {
   return [
@@ -100,6 +140,7 @@ export function editingKeys(): Extension[] {
     EditorView.clickAddsSelectionRange.of((e) => e.altKey),
     rectangularSelection({ eventFilter: (e) => e.altKey && e.shiftKey }),
     crosshairCursor({ key: "Alt" }),
+    clickPlacesCursor,
     closeBrackets(),
     renameTagPairs,
     highlightSelectionMatches(),
