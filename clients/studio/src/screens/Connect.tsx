@@ -5,6 +5,8 @@
 // saved server answers.
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { Icon } from "../components/Icon";
+import { Switch } from "../components/Access";
+import { DESKTOP } from "../lib/app";
 import { Marble } from "../components/Marble";
 import { CheckingWords } from "../components/Checking";
 import { Menu, useContextMenu, type MenuEntry } from "../components/Menu";
@@ -52,7 +54,10 @@ export interface ConnectProps {
   asked?: boolean;
 }
 
-const keyOf = (s: Pick<SavedServer, "user" | "address">) => `${s.user}@${s.address}`;
+const keyOf = (s: Pick<SavedServer, "user" | "address" | "ssh">) => `${s.user}@${s.address}${s.ssh ? ` via ${s.ssh}` : ""}`;
+
+/** Where a saved server is, for tooltips and lists. */
+const whereOf = (s: SavedServer) => `${s.user} · ${s.address}${s.ssh ? ` through SSH ${s.ssh}` : ""}`;
 
 export function Connect({ onConnected, onOffline, server, checking = false, asked = false }: ConnectProps) {
   const [servers, setServers] = useState<SavedServer[]>(loadServers);
@@ -62,6 +67,9 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
   const [name, setName] = useState(first?.name ?? "");
   const [password, setPassword] = useState("");
   const [color, setColor] = useState(first?.color ?? freeColour(servers));
+  // The desktop app only: the SSH host to connect through.
+  const [viaSsh, setViaSsh] = useState(DESKTOP && !!first?.ssh);
+  const [ssh, setSsh] = useState(first?.ssh ?? "");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const menu = useContextMenu();
@@ -72,7 +80,9 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
     if (!onOffline) return;
     let live = true;
     for (const s of servers) {
-      if (answers.has(keyOf(s))) continue;
+      // A server behind SSH is not asked: each question would be an SSH
+      // login, and could show a host-key dialog before the user asked.
+      if (answers.has(keyOf(s)) || s.ssh) continue;
       void probeServer(s.address).then((ok) => {
         if (live) setAnswers((a) => new Map(a).set(keyOf(s), ok));
       });
@@ -83,7 +93,7 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
     // Each server is asked once; `answers` only says which were.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [servers, onOffline]);
-  const answering = servers.some((s) => answers.get(keyOf(s)));
+  const answering = servers.some((s) => (DESKTOP && s.ssh) || answers.get(keyOf(s)));
 
   const { projects } = useProjects();
   const [hidden, setHidden] = useState(() => localStorage.getItem(HIDE_KEY) === "hidden");
@@ -102,6 +112,8 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
     setUser(s.user);
     setName(s.name);
     setColor(s.color);
+    setViaSsh(DESKTOP && !!s.ssh);
+    setSsh(s.ssh ?? "");
     setPassword("");
     setNotice(undefined);
   };
@@ -111,14 +123,24 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
     setUser("admin");
     setName("");
     setColor(freeColour(servers));
+    setViaSsh(false);
+    setSsh("");
     setPassword("");
     setNotice(undefined);
+  };
+
+  const route = viaSsh ? ssh.trim() || undefined : undefined;
+
+  const toggleSsh = (on: boolean) => {
+    setViaSsh(on);
+    // Urdr is usually published on the SSH host's own loopback address.
+    if (on && !address.trim()) setAddress("localhost:7878");
   };
 
   const forget = (s: SavedServer) => {
     const left = forgetServer(s);
     setServers(left);
-    if (keyOf(s) === keyOf({ user, address })) fresh();
+    if (keyOf(s) === keyOf({ user, address, ssh: route })) fresh();
   };
 
   const attempt = async (test: boolean) => {
@@ -126,13 +148,13 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
     setNotice(undefined);
     const label = name.trim() || address.trim();
     try {
-      const s = await openSession(label, address, user, { password }, color);
+      const s = await openSession(label, address, user, { password }, color, route);
       if (test) {
         const version = s.client.welcome?.serverVersion;
         s.client.close();
         setNotice({ kind: "ok", text: `Connected to urdr${version ? " " + version : ""} as ${user}.` });
       } else {
-        setServers(rememberServer({ name: label, address: address.trim(), user, color }));
+        setServers(rememberServer({ name: label, address: address.trim(), user, color, ...(route ? { ssh: route } : {}) }));
         // A token for this tab, so that a reload stays logged in.
         void keepSession(s);
         onConnected(s);
@@ -154,7 +176,7 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
   };
 
   const serverMenu = (e: MouseEvent, s: SavedServer) => menu.open(e, s.name, [{ label: `Forget ${s.name}`, onSelect: () => forget(s) }]);
-  const current = keyOf({ user, address });
+  const current = keyOf({ user, address, ssh: route });
 
   const form = (
     <form onSubmit={submit} aria-label="Connect to a server">
@@ -162,8 +184,8 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
       {servers.length > 0 && !hidden && <ServerTabs servers={servers} current={current} onPick={pick} onNew={fresh} onMenu={serverMenu} />}
       <div className="pair">
         <label className="field">
-          <span>Address</span>
-          <input className="input mono" value={address} placeholder="host or host:port" onChange={(e) => setAddress(e.target.value)} required spellCheck={false} autoCapitalize="off" />
+          <span>{viaSsh ? "Address on the SSH host" : "Address"}</span>
+          <input className="input mono" value={address} placeholder={viaSsh ? "localhost:7878" : "host or host:port"} onChange={(e) => setAddress(e.target.value)} required spellCheck={false} autoCapitalize="off" />
         </label>
         <label className="field">
           <span>
@@ -182,6 +204,32 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
           <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
         </label>
       </div>
+      {DESKTOP && (
+        <div className="ssh-route">
+          <div className="ssh-switch">
+            <Switch label="Connect through SSH" checked={viaSsh} onChange={toggleSsh} />
+            <span aria-hidden="true" onClick={() => toggleSsh(!viaSsh)}>
+              Connect through SSH
+            </span>
+          </div>
+          {viaSsh && (
+            <label className="field">
+              <span>SSH host</span>
+              <input
+                className="input mono"
+                value={ssh}
+                placeholder="you@server, or a Host from ~/.ssh/config"
+                onChange={(e) => setSsh(e.target.value)}
+                required
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+              />
+              <span className="hint">Logs in with your own ssh setup and keys from ssh-agent, so Urðr can stay closed to the internet. No password is asked for or kept.</span>
+            </label>
+          )}
+        </div>
+      )}
       {notice && (
         <div className={`notice ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>
           {notice.text}
@@ -339,7 +387,7 @@ function ServerTabs({
       type="button"
       className="server-tab"
       aria-pressed={keyOf(s) === current}
-      title={`${s.user} · ${s.address}`}
+      title={whereOf(s)}
       onClick={() => onPick(s)}
       onContextMenu={(e) => onMenu(e, s)}
     >
@@ -347,7 +395,7 @@ function ServerTabs({
       {s.name}
     </button>
   );
-  const items: MenuEntry[] = rest.map((s) => ({ label: s.name, hint: `${s.user} · ${s.address}`, onSelect: () => onPick(s) }));
+  const items: MenuEntry[] = rest.map((s) => ({ label: s.name, hint: whereOf(s), onSelect: () => onPick(s) }));
   return (
     <div className="server-tabs" role="group" aria-label="Saved servers" ref={row}>
       <div className="ruler" aria-hidden="true" ref={measure}>
@@ -430,10 +478,16 @@ function ServerList({
                   <span>{s.name}</span>
                   <span>
                     <span className="mono">{s.address}</span> · {s.user}
+                    {s.ssh && (
+                      <>
+                        {" · through "}
+                        <span className="mono">{s.ssh}</span>
+                      </>
+                    )}
                     {s.lastUsed ? ` · used ${ago(s.lastUsed)}` : ""}
                   </span>
                 </span>
-                <span className={answer ? "answer yes" : "answer"}>{answer === undefined ? "asking…" : answer ? "answering" : "not answering"}</span>
+                <span className={answer ? "answer yes" : "answer"}>{s.ssh ? "through SSH" : answer === undefined ? "asking…" : answer ? "answering" : "not answering"}</span>
               </button>
               <button type="button" className="btn ghost icon" aria-label={`Forget ${s.name}`} title="Forget" onClick={() => onForget(s)}>
                 <Icon name="x" size={14} />
@@ -495,7 +549,7 @@ function OfflineProjects({
           )}
         </span>
       </div>
-      {recent.length > 0 ? (
+      {recent.length > 0 && (
         <div className="project-grid">
           {recent.map((p) => (
             <button key={p.id} type="button" className="project-card" aria-label={`Open ${p.name}`} onClick={() => onOpen({ project: p.id })}>
@@ -516,26 +570,15 @@ function OfflineProjects({
             </button>
           ))}
         </div>
-      ) : (
-        projects && (
-          <div className="empty-projects">
-            <span className="faint">Projects open without a server. Running a query waits until you log in.</span>
-            <button type="button" className="btn form" onClick={() => onOpen()}>
-              Start without a server
-            </button>
-          </div>
-        )
       )}
-      <div className="new-files">
-        <button type="button" className="btn small" onClick={() => onOpen("query")}>
-          <Icon name="query" size={14} />
-          New query
-        </button>
-        <button type="button" className="btn small" onClick={() => onOpen("stylesheet")}>
-          <Icon name="transform" size={14} />
-          New stylesheet
-        </button>
-      </div>
+      {projects && (
+        <div className="empty-projects">
+          {recent.length === 0 && <span className="faint">Projects open without a server. Running a query waits until you log in.</span>}
+          <button type="button" className="btn form" onClick={() => onOpen()}>
+            Start without a server
+          </button>
+        </div>
+      )}
     </section>
   );
 }

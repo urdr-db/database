@@ -4,7 +4,9 @@
 // `--allow-origin`, and with self-signed certificates accepted once per
 // server in a system dialog; and projects in real folders on every
 // system, not only in Chromium. Used only in the desktop build (`DESKTOP`
-// in `app.ts`); the browser builds leave this code out.
+// in `app.ts`); the browser builds leave this code out. A connection can
+// also go through an SSH host: the app runs the system's `ssh` for it
+// (`clients/desktop/src-tauri/src/ssh.rs`), and Studio only names the host.
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 /** What the app says about an open socket. */
@@ -42,7 +44,9 @@ export class NativeSocket {
   private id: number | undefined;
   private closed = false;
 
-  constructor(url: URL, protocol: string) {
+  /** `ssh` names the SSH host to connect through, such as `you@server`;
+   * `url` is then the server's address as that host sees it. */
+  constructor(url: URL, protocol: string, ssh?: string) {
     this.url = url.href;
     const onData = new Channel<ArrayBuffer>();
     onData.onmessage = (data) => {
@@ -53,7 +57,7 @@ export class NativeSocket {
       if (e.event === "error") this.onerror?.(new Event("error"));
       else this.end(e.code, e.reason);
     };
-    invoke<{ id: number; protocol: string }>("socket_open", { url: this.url, protocol, onData, onEvent }).then(
+    invoke<{ id: number; protocol: string }>("socket_open", { url: this.url, protocol, ssh: ssh || null, onData, onEvent }).then(
       (opened) => {
         this.id = opened.id;
         this.protocol = opened.protocol;

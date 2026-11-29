@@ -517,6 +517,28 @@ textarea.input.mono {
   gap: 12px;
 }
 
+/* The desktop app's "Connect through SSH" switch, and the SSH host under
+   it while it is on. */
+.connect .ssh-route {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.connect .ssh-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--sm);
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.connect .ssh-switch > span {
+  cursor: default;
+  user-select: none;
+}
+
 /* The colours on the left, Test and Connect on the right at the size
    they need, all as tall as the swatches. */
 .connect .colour-actions {
@@ -708,17 +730,13 @@ textarea.input.mono {
   color: var(--faint);
 }
 
-.offline-projects .new-files {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
+/* Start without a server, in the middle under the projects. */
 .empty-projects {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
+  text-align: center;
 }
 
 /* A folded part of the start screen: the login while no saved server

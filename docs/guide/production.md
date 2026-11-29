@@ -504,7 +504,11 @@ internet:
     ports: ["127.0.0.1:7878:7878"]
 ```
 
-Then, on your computer, keep this running while you work:
+The desktop app can do the rest itself: switch on **Connect through SSH**
+in its connect form, name the SSH host (`you@server`) and connect to
+`localhost:7878` ([Studio on the desktop](../studio/desktop.md#through-ssh)).
+For the shell or Studio in the browser, keep this running on your
+computer while you work:
 
 ```sh
 ssh -N -L 7878:localhost:7878 you@server

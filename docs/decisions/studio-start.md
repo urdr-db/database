@@ -14,7 +14,10 @@ servers listed).
   Connect on the right. No tagline under the heading.
 - **In the offline and desktop apps** the right half lists the latest
   projects above the login, in two columns, with New project, Open a
-  folder, All projects, New query and New stylesheet. The app asks each
+  folder and All projects, and Start without a server centred under them
+  (Martin, 29 Nov 2026: New query and New stylesheet left the start
+  screen; Home and Query still offer them). The desktop app's login also
+  has a Connect through SSH switch under User and Password. The app asks each
   saved server whether it answers, by opening a WebSocket and closing it
   again without logging in:
   - no saved server answers and there are projects: the projects take the

@@ -9,6 +9,10 @@ export interface SavedServer {
   user: string;
   /** One of {@link SERVER_COLOURS}; marks the title bar while connected. */
   color: string;
+  /** The desktop app only: the SSH host to connect through, such as
+   * `you@server` or a `Host` from `~/.ssh/config`. `address` is then
+   * where Urdr is as that host sees it, usually `localhost:7878`. */
+  ssh?: string;
   lastUsed?: number;
 }
 
@@ -39,6 +43,7 @@ function clean(v: unknown, i: number): SavedServer | undefined {
   // Servers saved before colours existed get one by their place in the list.
   const color = isColour(o.color) ? o.color : SERVER_COLOURS[i % SERVER_COLOURS.length]!.value;
   const s: SavedServer = { name: typeof o.name === "string" ? o.name : o.address, address: o.address, user: o.user, color };
+  if (typeof o.ssh === "string" && o.ssh.trim()) s.ssh = o.ssh.trim();
   if (typeof o.lastUsed === "number") s.lastUsed = o.lastUsed;
   return s;
 }
@@ -64,12 +69,12 @@ function store(list: SavedServer[]) {
   localStorage.setItem(KEY, JSON.stringify(list));
 }
 
-const same = (a: SavedServer, b: SavedServer) => a.address === b.address && a.user === b.user;
+const same = (a: SavedServer, b: SavedServer) => a.address === b.address && a.user === b.user && (a.ssh ?? "") === (b.ssh ?? "");
 
 /** Saves or updates `s`, marks it as the last used, and returns the list. */
 export function rememberServer(s: SavedServer): SavedServer[] {
   const list = loadServers().filter((o) => !same(o, s));
-  list.unshift({ name: s.name, address: s.address, user: s.user, color: s.color, lastUsed: Date.now() });
+  list.unshift({ name: s.name, address: s.address, user: s.user, color: s.color, ...(s.ssh ? { ssh: s.ssh } : {}), lastUsed: Date.now() });
   store(list);
   return list;
 }

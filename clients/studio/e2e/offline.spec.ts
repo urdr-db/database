@@ -253,10 +253,10 @@ test("the offline app's start screen folds the login away while no saved server 
   await expect(page.getByRole("region", { name: "Your servers" })).not.toContainText("Gone");
   await page.getByRole("button", { name: /^Your projects/ }).click();
 
-  // New query opens Query with no login.
-  await start(page).getByRole("button", { name: "New query" }).click();
+  // Start without a server, beside the projects too, opens Studio with no
+  // login.
+  await start(page).getByRole("button", { name: "Start without a server" }).click();
   await expect(page.getByText("Not logged in", { exact: true })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Query" })).toBeVisible();
 });
 
 test("the offline app suggests from a project file's schema and checks XQuery and XSLT as you type", async ({ page, context }) => {

@@ -11,15 +11,19 @@ export interface Session {
   user: string;
   /** The server's colour, from its saved entry. */
   color: string;
+  /** The SSH host the desktop app connects through, if any. */
+  ssh?: string;
 }
 
 /** How to log in: the password, or a login token this tab kept. */
 export type Secret = { password: string } | { token: string };
 
 /** Opens a connection and logs in; rejects with the server's error. */
-export async function openSession(name: string, address: string, user: string, secret: Secret, color: string): Promise<Session> {
+export async function openSession(name: string, address: string, user: string, secret: Secret, color: string, ssh?: string): Promise<Session> {
   const resumed = "token" in secret;
-  const end = begin({ action: resumed ? "Log in again" : "Log in", detail: `${user} at ${address.trim()}` });
+  // Only the desktop app can go through SSH.
+  const via = DESKTOP && ssh?.trim() ? ssh.trim() : undefined;
+  const end = begin({ action: resumed ? "Log in again" : "Log in", detail: `${user} at ${address.trim()}${via ? ` through SSH ${via}` : ""}` });
   // Design mode (`npm run design`): the stand-in server with sample data,
   // whatever the address and password. The test is written out here, not
   // as `DESIGN`, so that other builds drop the import of the stand-in.
@@ -35,10 +39,10 @@ export async function openSession(name: string, address: string, user: string, s
       url: serverUrl(address),
       username: user,
       ...(resumed ? { password: "", token: secret.token } : { password: secret.password }),
-      ...(DESKTOP ? { openSocket: (url: URL, protocol: string) => (native = new NativeSocket(url, protocol)) as unknown as WebSocket } : {}),
+      ...(DESKTOP ? { openSocket: (url: URL, protocol: string) => (native = new NativeSocket(url, protocol, via)) as unknown as WebSocket } : {}),
     });
     end({ outcome: "ok" });
-    return { client: logged(client), name, address, user, color };
+    return { client: logged(client), name, address, user, color, ...(via ? { ssh: via } : {}) };
   } catch (e) {
     // The app says why a connection failed; a browser never does.
     const err = native?.failure ? new Error(native.failure) : e;
@@ -63,6 +67,7 @@ interface KeptSession {
   address: string;
   user: string;
   color: string;
+  ssh?: string;
   token: string;
 }
 
@@ -95,6 +100,7 @@ function keptSession(): KeptSession | undefined {
     ) {
       return undefined;
     }
+    if (v.ssh !== undefined && typeof v.ssh !== "string") return undefined;
     return v as KeptSession;
   } catch {
     return undefined;
@@ -137,7 +143,7 @@ export async function renewToken(s: Session): Promise<void> {
     if (e instanceof UrdrError) dropKept();
     return;
   }
-  writeKept({ name: s.name, address: s.address, user: s.user, color: s.color, token });
+  writeKept({ name: s.name, address: s.address, user: s.user, color: s.color, ...(s.ssh ? { ssh: s.ssh } : {}), token });
   if (old && old.token !== token) void s.client.revokeToken(old.token).catch(() => undefined);
 }
 
@@ -176,7 +182,7 @@ export function resumeSession(): Promise<Session | undefined> {
     const k = keptSession();
     if (!k) return undefined;
     try {
-      const s = await openSession(k.name, k.address, k.user, { token: k.token }, k.color);
+      const s = await openSession(k.name, k.address, k.user, { token: k.token }, k.color, k.ssh);
       await renewToken(s);
       return s;
     } catch (e) {
