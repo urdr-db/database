@@ -1,7 +1,10 @@
 // Checks and tidies XML in the document editor, in the browser.
 //
-// The well-formedness check uses the browser's own XML parser, which stops
-// at the first error and names its line and column. The server parses the
+// `checkWellFormed` uses the browser's own XML parser, which stops at the
+// first error and names its line and column. Saving and formatting use it;
+// the check after each pause in typing runs Urdr's parser in a worker
+// instead (`quickCheck.ts`) and uses this one only when Studio was built
+// without that module. The server parses the
 // document again when it is saved and refuses it if it is not well-formed,
 // so this check only tells the user sooner.
 
@@ -187,48 +190,69 @@ function localName(qname: string): string {
  * or its attribute's name. Elements are matched by local name, which is
  * how the text writes them whatever their namespace. */
 export function locate(text: string, path: string): { line: number; column: number } | undefined {
-  const steps = pathSteps(path);
-  const elements = steps.filter((s) => !s.attribute);
-  const attribute = steps.find((s) => s.attribute);
-  if (!elements.length) return undefined;
-  // For each open element: how many children of each name it has had.
-  const seen: Map<string, number>[] = [new Map()];
-  // How many open elements match the path so far, in order.
-  let matched = 0;
-  let depth = 0;
+  return locateAll(text, [path])[0];
+}
+
+/** `locate` for many paths at once, in one pass over `text`: a schema
+ * check of a large document reports many problems, and reading the text
+ * again for each would take seconds. */
+export function locateAll(text: string, paths: readonly string[]): ({ line: number; column: number } | undefined)[] {
+  // Each path as the key of its element ("TEI[1]/text[1]/body[1]"), and
+  // the attribute it names, if any.
+  const wanted = paths.map((path) => {
+    const steps = pathSteps(path);
+    const elements = steps.filter((s) => !s.attribute);
+    return { key: elements.length ? elements.map((s) => `${s.local}[${s.position}]`).join("/") : undefined, attribute: steps.find((s) => s.attribute) };
+  });
+  const keys = new Set(wanted.flatMap((w) => (w.key === undefined ? [] : [w.key])));
+  /** Where each wanted element's start tag is, and its text. */
+  const starts = new Map<string, { at: number; tag: string }>();
+  // For each open element: its key, and how many children of each name it has had.
+  const open: { key: string; seen: Map<string, number> }[] = [{ key: "", seen: new Map() }];
   let offset = 0;
-  for (const t of tokens(text)) {
-    const at = offset;
-    offset += t.text.length;
-    if (t.kind === "end") {
-      seen.pop();
-      if (matched === depth) matched--;
-      depth--;
-      continue;
-    }
-    if (t.kind !== "start") continue;
-    const name = localName(/^<([^\s/>]+)/.exec(t.text)?.[1] ?? "");
-    const counts = seen[seen.length - 1]!;
-    const n = (counts.get(name) ?? 0) + 1;
-    counts.set(name, n);
-    const step = elements[depth];
-    const hit = matched === depth && step !== undefined && step.local === name && step.position === n;
-    if (hit && depth + 1 === elements.length) {
-      let found = at;
-      if (attribute) {
-        const a = new RegExp(`\\s((?:[^\\s=:]+:)?${attribute.local.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})\\s*=`).exec(t.text);
-        if (a) found = at + a.index + 1;
+  if (keys.size) {
+    for (const t of tokens(text)) {
+      const at = offset;
+      offset += t.text.length;
+      if (t.kind === "end") {
+        if (open.length > 1) open.pop();
+        continue;
       }
-      const before = text.slice(0, found);
-      const line = before.split("\n").length;
-      return { line, column: found - before.lastIndexOf("\n") };
+      if (t.kind !== "start") continue;
+      const name = localName(/^<([^\s/>]+)/.exec(t.text)?.[1] ?? "");
+      const parent = open[open.length - 1]!;
+      const n = (parent.seen.get(name) ?? 0) + 1;
+      parent.seen.set(name, n);
+      const key = parent.key ? `${parent.key}/${name}[${n}]` : `${name}[${n}]`;
+      if (keys.has(key) && !starts.has(key)) {
+        starts.set(key, { at, tag: t.text });
+        if (starts.size === keys.size) break;
+      }
+      if (!t.empty) open.push({ key, seen: new Map() });
     }
-    if (t.empty) {
-      continue;
-    }
-    depth++;
-    seen.push(new Map());
-    if (hit) matched++;
   }
-  return undefined;
+  const found = wanted.map((w) => {
+    const start = w.key === undefined ? undefined : starts.get(w.key);
+    if (!start) return undefined;
+    if (w.attribute) {
+      const a = new RegExp(`\\s((?:[^\\s=:]+:)?${w.attribute.local.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})\\s*=`).exec(start.tag);
+      if (a) return start.at + a.index + 1;
+    }
+    return start.at;
+  });
+  // Lines and columns, counting the line breaks once, in order.
+  const order = found.map((at, i) => ({ at, i })).filter((x): x is { at: number; i: number } => x.at !== undefined).sort((a, b) => a.at - b.at);
+  const out: ({ line: number; column: number } | undefined)[] = found.map(() => undefined);
+  let line = 1;
+  let lineStart = 0;
+  let pos = 0;
+  for (const { at, i } of order) {
+    for (let nl = text.indexOf("\n", pos); nl !== -1 && nl < at; nl = text.indexOf("\n", nl + 1)) {
+      line++;
+      lineStart = nl + 1;
+    }
+    pos = Math.max(pos, at);
+    out[i] = { line, column: at - lineStart + 1 };
+  }
+  return out;
 }

@@ -177,12 +177,17 @@ document tab shows the values the schema outline allows, the document's
 ids for a reference, or the values the document already uses, from the
 same data completion has. No server request of its own.
 
-**Checking XML** (`xmlcheck.ts`). The browser's own XML parser checks
-well-formedness as you type, and the server's `Validate` request checks
-against the schema. The server parses again on save and refuses what is
-not well-formed, so the browser check only tells the user sooner.
+**Checking XML** (`xmlcheck.ts`, `quickCheck.ts`). After each pause in
+typing, Urdr's own XML parser, compiled to WebAssembly, checks
+well-formedness in a worker of its own, and the server's `Validate`
+request checks against the schema. The worker keeps a large document
+from freezing the editor, and is not the schema check's worker, so it
+never waits behind a long schema check. A Studio built without the
+module (`npm run validator`) uses the browser's own XML parser on the
+page instead. The server parses again on save and refuses what is not
+well-formed, so the check only tells the user sooner.
 Once the text is well-formed, `xmlrefs.ts` checks its ids and references
-in the browser: duplicate and malformed `xml:id` and DTD `ID` values,
+in the same worker: duplicate and malformed `xml:id` and DTD `ID` values,
 `IDREF` and `IDREFS` targets declared in the internal subset, and TEI
 pointers (`#id`) within the document. It needs no server change. Its
 findings are merged with the server's, without the ones it already
