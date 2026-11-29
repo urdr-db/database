@@ -10,7 +10,9 @@ It shows the desktop build of Studio (`npm run build:desktop` in
 - `src-tauri/src/trust.rs`: certificates the system does not trust,
   accepted once per server after a system dialog shows their fingerprint;
 - `src-tauri/src/folders.rs`: projects in folders the user picked, and
-  nowhere else.
+  nowhere else;
+- `src-tauri/src/ssh.rs`: connections through an SSH host, with the
+  system's `ssh -W` (`examples/fake-ssh.rs` stands in for it in tests).
 
 Studio's side of these is `clients/studio/src/lib/desktop.ts`.
 

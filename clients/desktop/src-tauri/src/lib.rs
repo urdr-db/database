@@ -8,7 +8,8 @@
 //!   origin, so servers need no `--allow-origin`;
 //! - [`trust`]: self-signed certificates accepted once per server, after a
 //!   system dialog shows their fingerprint;
-//! - [`folders`]: projects kept in real folders, on every system.
+//! - [`folders`]: projects kept in real folders, on every system;
+//! - [`ssh`]: connections through an SSH host, with the system's `ssh`.
 //!
 //! It also serves Studio's preview page on a scheme of its own,
 //! `urdr-preview` (see `preview_page`).
@@ -18,6 +19,7 @@
 
 pub mod folders;
 pub mod socket;
+pub mod ssh;
 pub mod trust;
 
 use std::sync::Arc;
@@ -28,7 +30,8 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use folders::{Entry, FolderError, Folders, Stat};
-use socket::{ConnectError, SocketEvent, Sockets, Tls};
+use socket::{ConnectError, Route, SocketEvent, Sockets, Tls};
+use ssh::{Asked, Question, Tunnels};
 
 /// An open socket: its number and the subprotocol the server chose.
 #[derive(Serialize)]
@@ -60,19 +63,59 @@ async fn ask(app: &AppHandle, title: &str, text: String, yes: &str, warning: boo
     rx.await.unwrap_or(false)
 }
 
-/// Opens a WebSocket to a server. A certificate the system does not trust
-/// is shown to the user, who may accept it for this server.
+/// Asks the user about one of `ssh`'s questions in a system dialog, and
+/// gives back the answer `ssh` expects.
+async fn ask_ssh(app: &AppHandle, asked: &Asked) -> Option<String> {
+    match &asked.question {
+        Question::UnknownHost(prompt) => {
+            // ssh's own words, without its closing question.
+            let shown: Vec<&str> = prompt
+                .lines()
+                .filter(|l| !l.contains("continue connecting"))
+                .collect();
+            let text = format!(
+                "This computer has not connected to the SSH host {} before.\n\n{}\n\n\
+                 Trust it only if this fingerprint matches the server's own, which \
+                 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` shows on the server. \
+                 Its key is then added to your known_hosts, as ssh in a terminal does.",
+                asked.target,
+                shown.join("\n")
+            );
+            ask(app, "Trust this SSH host?", text, "Trust", true)
+                .await
+                .then(|| "yes".to_string())
+        }
+        Question::Confirm(prompt) => ask(app, "SSH", prompt.clone(), "Allow", false)
+            .await
+            .then(String::new),
+        Question::Notice(_) | Question::Secret(_) => None,
+    }
+}
+
+/// Opens a WebSocket to a server, straight or through the SSH host `ssh`
+/// names. A certificate the system does not trust is shown to the user,
+/// who may accept it for this server.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn socket_open(
     app: AppHandle,
     url: String,
     protocol: String,
+    ssh: Option<String>,
     on_data: Channel<InvokeResponseBody>,
     on_event: Channel<SocketEvent>,
     tls: State<'_, Tls>,
+    tunnels: State<'_, Tunnels>,
     sockets: State<'_, Arc<Sockets>>,
 ) -> Result<Opened, ConnectError> {
-    let (socket, chosen) = match socket::connect(&url, &protocol, &tls).await {
+    let route = match ssh.as_deref().map(str::trim) {
+        Some(target) if !target.is_empty() => Route::Ssh {
+            tunnels: &tunnels,
+            target,
+        },
+        _ => Route::Direct,
+    };
+    let (socket, chosen) = match socket::connect(&url, &protocol, &tls, route).await {
         Ok(open) => open,
         Err(ConnectError::Untrusted {
             server,
@@ -112,7 +155,7 @@ async fn socket_open(
             tls.pins
                 .set(&server, &fingerprint)
                 .map_err(|e| ConnectError::Failed { message: e })?;
-            socket::connect(&url, &protocol, &tls).await?
+            socket::connect(&url, &protocol, &tls, route).await?
         }
         Err(e) => return Err(e),
     };
@@ -278,6 +321,15 @@ fn preview_page(path: &str) -> tauri::http::Response<Vec<u8>> {
     response.unwrap_or_default()
 }
 
+/// Runs the app as `ssh`'s askpass program, when `ssh` started it so
+/// ([`ssh::askpass_main`]). Returns the exit code, or `None` for a normal
+/// start.
+pub fn askpass() -> Option<i32> {
+    let env = std::env::var(ssh::ASKPASS_ENV).ok()?;
+    let prompt = std::env::args().nth(1).unwrap_or_default();
+    Some(ssh::askpass_main(&env, &prompt))
+}
+
 /// Starts the app.
 ///
 /// # Panics
@@ -302,6 +354,15 @@ pub fn run() {
                 config.as_ref().map(|d| d.join("folders.json")),
             ));
             app.manage(Arc::new(Sockets::default()));
+            let (questions, mut asked) = tokio::sync::mpsc::unbounded_channel::<Asked>();
+            app.manage(Tunnels::new("ssh", std::env::current_exe().ok(), questions));
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while let Some(q) = asked.recv().await {
+                    let answer = ask_ssh(&handle, &q).await;
+                    let _ = q.answer.send(answer);
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

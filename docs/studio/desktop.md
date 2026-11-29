@@ -12,6 +12,7 @@ does three things a web page cannot do well.
 | Connecting to a server | The browser's WebSocket, which carries the page's origin; the server must list it with `--allow-origin` unless it serves Studio itself | Opened by the app's Rust code, which sends no origin, as `urdr shell` does; any server works unchanged |
 | Self-signed certificates | Accepted once on the server's HTTPS page, with no explanation when it fails | Shown in a system dialog with their fingerprint, and remembered per server (below) |
 | Projects in folders on disk | Chrome and Edge only (File System Access API) | Every system, in folders picked in the system's dialog |
+| A server closed to the internet | Only through an SSH tunnel you keep open yourself | **Connect through SSH**, with your own `ssh` setup (below) |
 
 Everything else is the same Studio: the app speaks the same protocol, and
 the server cannot tell it from `urdr shell` or another client.
@@ -38,6 +39,53 @@ app's Rust code. The accepted fingerprints are kept in
 `trusted-certificates.json` in the app's settings folder (`~/Library/Application Support/org.urdr.studio`
 on macOS, `%APPDATA%\org.urdr.studio` on Windows, `~/.config/org.urdr.studio`
 on Linux); delete an entry there to forget it.
+
+## Through SSH
+
+An SSH tunnel is a private passage carried inside your SSH login: the app
+logs in to the server with SSH and reaches Urdr from there, so Urdr can be
+published on the server's own `localhost` and stay closed to the internet
+([Reaching Studio and the shell](../guide/production.md#reaching-studio-and-the-shell)).
+The app does this for you: switch on **Connect through SSH** in the
+connect form and name the **SSH host**, such as `you@server` or a `Host`
+from your `~/.ssh/config`. The address is then where Urdr is as that host
+sees it, usually `localhost:7878`. The user and password are Urdr's, as
+always. Saved servers keep their SSH host.
+
+How it works, and what it never does:
+
+- **Your own `ssh`.** The app runs the system's `ssh` program (OpenSSH
+  8.4 or newer: built into macOS and Linux, and Windows 10 and 11 as the
+  "OpenSSH Client" feature) as `ssh -W host:port`, once per connection
+  (decisions ST-D32, ST-D34). Your `~/.ssh/config`, keys, jump hosts,
+  security keys and `known_hosts` all apply, as in a terminal. No port is
+  opened on your computer, and the SSH link ends with the connection.
+- **Keys, never passwords.** The app neither asks for nor keeps any SSH
+  secret (decision ST-D33). Use a key without a passphrase, or put yours in
+  `ssh-agent` once: `ssh-add` (on macOS `ssh-add --apple-use-keychain`; on
+  Windows, start the "OpenSSH Authentication Agent" service first). SSH
+  password logins are switched off for these connections.
+- **Host keys checked.** A host whose key is in `known_hosts` connects
+  without asking. For an unknown one, a system dialog shows the key's
+  fingerprint; compare it with the server's
+  (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there) before you
+  click **Trust**, which adds it to `known_hosts` as `ssh` does. A host
+  whose key **changed** is refused, with no way to accept it from the app:
+  if you know the key was replaced, remove the old one with
+  `ssh-keygen -R host` in a terminal.
+- **Urdr's certificate still checked.** TLS runs inside the SSH link, and
+  Urdr's certificate is trusted on first use as above, remembered as
+  `localhost:7878 via you@server`, apart from any `localhost:7878` on your
+  own computer.
+
+`ssh` has no terminal in the app, so it asks its questions through an
+"askpass" program: the app itself, which passes each question to the
+running app over a loopback connection with a token only that `ssh`
+knows. The app answers host-key questions with the dialog's answer and
+refuses every request for a passphrase or password.
+
+The start screen does not check whether servers behind SSH answer, since
+each check would be an SSH login; they are listed as "through SSH".
 
 ## Folders
 
