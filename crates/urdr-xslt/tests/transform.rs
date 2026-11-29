@@ -4275,9 +4275,19 @@ struct AtHand {
 impl urdr_xq_exec::AvailableDocuments for AtHand {
     fn doc(&self, _: &str) -> Result<urdr_xdm::NodeHandle, urdr_xq_exec::DynamicError> {
         use std::sync::atomic::Ordering::SeqCst;
-        self.asked.fetch_add(1, SeqCst);
+        let calls = self.asked.fetch_add(1, SeqCst) + 1;
         let node = self.doc.to_local();
         self.read.store(true, SeqCst);
+        // The first calls stay a moment until a turn of another thread
+        // has found the document at hand: a helper that was just started
+        // may not be given a core at once where all of them are busy, as
+        // on Windows when the other tests run.
+        if calls <= 64 {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(5);
+            while self.found.load(SeqCst) == 0 && std::time::Instant::now() < until {
+                std::thread::yield_now();
+            }
+        }
         Ok(node)
     }
     fn doc_at_hand(&self, _: &str) -> Option<urdr_xdm::NodeHandle> {
