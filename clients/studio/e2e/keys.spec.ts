@@ -135,3 +135,26 @@ test("Emmet, tag pairs and comments in a document tab", async ({ page }) => {
   await page.keyboard.press("ControlOrMeta+/");
   await expect.poll(() => text(page, "Document")).toContain("<!-- <p>Hi</p> -->");
 });
+
+test("a firm trackpad press places the cursor instead of looking up the word", async ({ page }) => {
+  await login(page);
+  await setQuery(page, 'for $letter in collection("letters")//letter return $letter');
+  // WebKit on a Mac announces a force click with these events; cancelled,
+  // macOS does not select the word and open its Look Up card.
+  const cancelled = await page
+    .getByRole("textbox", { name: "Query" })
+    .locator(".cm-line")
+    .first()
+    .evaluate((line) =>
+      ["webkitmouseforcewillbegin", "webkitmouseforcedown"].map((type) => {
+        const e = new MouseEvent(type, { bubbles: true, cancelable: true });
+        line.dispatchEvent(e);
+        return e.defaultPrevented;
+      }),
+    );
+  expect(cancelled).toEqual([true, true]);
+  // A plain click still only places the cursor.
+  const line = page.getByRole("textbox", { name: "Query" }).locator(".cm-line").first();
+  await line.click({ position: { x: 40, y: 5 } });
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
+});

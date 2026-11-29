@@ -477,6 +477,11 @@ the offline app does, with three differences:
 - **Folders on every system.** **Open folder…** on the Projects page works
   on macOS and Linux too, not only in Chrome and Edge.
 
+On a Mac, a firm press on the trackpad (a force click) in an editor
+places the cursor as a click does, in the desktop app and in Safari:
+Studio turns off macOS's Look Up there, which would select the word and
+open a card over it.
+
 How it is built, signed and released: `docs/studio/desktop.md`.
 
 ### Project files and their schemas

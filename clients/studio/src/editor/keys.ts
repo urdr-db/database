@@ -92,6 +92,24 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-h", mac: "Mod-Alt-f", run: openSearchPanel, preventDefault: true },
 ];
 
+/** A firm press on a Mac trackpad ("force click") makes macOS look up
+ * the word under the pointer: Safari, and the desktop app's WebKit view,
+ * select the word and open the Look Up card over it. In an editor that
+ * reads as a click that selects text instead of placing the cursor.
+ * WebKit announces the press with `webkitmouseforcewillbegin`, and
+ * cancelling that event keeps the system's action from starting; the
+ * click itself still places the cursor. Other engines never send it. */
+const noForceClickLookUp = EditorView.domEventHandlers({
+  webkitmouseforcewillbegin: (e) => {
+    e.preventDefault();
+    return true;
+  },
+  webkitmouseforcedown: (e) => {
+    e.preventDefault();
+    return true;
+  },
+});
+
 /** The keys and helpers; put them after the tab's own keys. */
 export function editingKeys(): Extension[] {
   return [
@@ -100,6 +118,7 @@ export function editingKeys(): Extension[] {
     EditorView.clickAddsSelectionRange.of((e) => e.altKey),
     rectangularSelection({ eventFilter: (e) => e.altKey && e.shiftKey }),
     crosshairCursor({ key: "Alt" }),
+    noForceClickLookUp,
     closeBrackets(),
     renameTagPairs,
     highlightSelectionMatches(),
