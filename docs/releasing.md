@@ -30,7 +30,7 @@ Start **Release** by hand from the Actions tab with **publish** left unticked. T
 
 ## Making a release
 
-First write the release's notes in plain words in `docs/releases/VERSION.md` (see `docs/releases/0.5.0.md`) and merge them. The draft release starts with that file's text, followed by the list of downloads.
+First write the release's notes in plain words in `docs/releases/VERSION.md` (see `docs/releases/0.5.0.md`) and merge them. When the release fixes a security flaw that reached an earlier release, the notes get a **Security** heading that names each advisory, its severity and the versions it affects, and the advisory is published on the repository's Security tab when the release is (decision `security-policy`, see `SECURITY.md`). The draft release starts with that file's text, followed by the list of downloads.
 
 The quickest way is one run from the Actions tab that also sets the version:
 
