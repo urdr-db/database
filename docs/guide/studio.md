@@ -462,8 +462,11 @@ login first.
 ### The desktop app
 
 The desktop app is the offline app as a program you install, for macOS,
-Windows and Linux. It works as the offline app does, with three
-differences:
+Windows and Linux. Its installers are attached to each Urdr release on
+GitHub, beside the server's binaries: `.dmg` for macOS, `.exe` and `.msi`
+for Windows, `.AppImage`, `.deb` and `.rpm` for Linux, each with its line
+in the release's `SHA256SUMS` so you can check the download. It works as
+the offline app does, with three differences:
 
 - **Any server, unchanged.** The app connects the way `urdr shell` does,
   not as a web page, so servers need no `--allow-origin` for it.

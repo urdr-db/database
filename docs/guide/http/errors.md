@@ -38,6 +38,7 @@ processor; `urdr:` codes are Urdr's. The full list is on
 | `415` | `urdr:HTTP0004` | A query, transform or validation not sent as `application/json`. | Send the `Content-Type` header. |
 | `422` | `urdr:LIMT0001`, `urdr:LIMT0002` | The query held too much in memory, its result is too big to send, or its function calls were nested too deeply; the message says which. | Return less, or page through it. Check that a recursive function ends. |
 | `429` | `urdr:HTTP0006`, `urdr:HTTP0007` | Too many failed logins from this address, or too many logins at once. | Wait as long as `Retry-After` says. |
+| `503` | `urdr:LIMT0005` | The server is busy: the queries running at the same time hold all the memory it lets queries hold together. Nothing was changed. | Send the same request again a little later. |
 | `504` | `urdr:TIME0001` | The query ran out of time. | Make it cheaper, or raise `timeout_ms`. |
 
 ## Errors that are not Urdr's

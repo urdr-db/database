@@ -17,44 +17,48 @@ bigger than its files: they are extra copies of your data, sorted for fast
 lookup. 3× buys automatic indexing of every path and value plus a
 full-text index.
 
-The last nightly run, 100 MB of dictionary XML (night of 28 Nov 2026,
-commit `ddeccc6`), measured **3.24×** after compaction (323.7 MB for
-100.0 MB of XML), the same as on 27 Nov (commit `56c25e4`) and 26 Nov
-(commit `7a1f8f3`) to the byte, in every part. It was 3.23× on 25 Nov (commit `1aca5c2`) and
-3.13× on 24 Nov (commit `58b5dd7`). The 0.01× from 25 to 26 Nov is the
-full-text index, about 1 MB larger. The step from 24 to 25 Nov was the expected price of two
-changes: documents are now stored in
-chunks of about 4 KiB instead of 16 KiB, which makes lookups that read
-part of a document 10 to 40% faster for about 3% more disk (decision
-`chunk-size`), and the full-text index keeps pairs of common words as
-one entry (decision `fulltext-common-pairs`). The
-first weekly 1 GB run (22 Nov 2026, commit `1fb86af`) measured **2.90×**
-(2,903 MB for 1,000 MB of XML) and predates both. Before compaction the
-100 MB database was 3.81× on 28, 27 and 26 Nov, 3.41× on 25 Nov and 6.0×
-on 24 Nov; the reports do not say why it grew again on 26 Nov, and
-compaction takes it back to the same size either way. Since 25 Nov the benchmark
+The last nightly run, 100 MB of dictionary XML (night of 29 Nov 2026,
+commit `381a044`), measured **3.24×** after compaction (323.7 MB for
+100.0 MB of XML), the same as on 28 Nov (commit `ddeccc6`), 27 Nov
+(commit `56c25e4`) and 26 Nov (commit `7a1f8f3`) to the byte, in every
+part. It was 3.23× on 25 Nov (commit `1aca5c2`) and 3.13× on 24 Nov
+(commit `58b5dd7`). The 0.01× from 25 to 26 Nov is the full-text index,
+about 1 MB larger. The step from 24 to 25 Nov was the expected price of
+two changes: documents are now stored in chunks of about 4 KiB instead
+of 16 KiB, which makes lookups that read part of a document 10 to 40%
+faster for about 3% more disk (decision `chunk-size`), and the full-text
+index keeps pairs of common words as one entry (decision
+`fulltext-common-pairs`). Before compaction the 100 MB database was
+3.81× on 26 to 29 Nov, 3.41× on 25 Nov and 6.0× on 24 Nov; compaction
+takes it back to the same size either way. Since 25 Nov the benchmark
 loads the way `urdr import` does, building the indexes once at the end
 ([bulk imports](indexes.md#bulk-imports-building-the-value-index-at-the-end)),
 which leaves far fewer old versions behind.
 
+The weekly 1 GB run of 29 Nov 2026 (commit `381a044`) measured
+**3.02×** (3,016 MB for 1,000 MB of XML), just over the 3× target. The
+first 1 GB run, on 22 Nov (commit `1fb86af`), measured 2.90× and
+predates the smaller chunks: almost all of the difference is the
+documents part, 0.57× then and 0.65× now, as at 100 MB. Before
+compaction the 1 GB database was 3.24×.
+
 Where the space goes, per part, as a multiple of the XML size:
 
-| Part | 100 MB, 28 Nov 2026 (`ddeccc6`) | 100 MB, 27 Nov 2026 (`56c25e4`) | 100 MB, 26 Nov 2026 (`7a1f8f3`) | 1 GB, 22 Nov 2026 (`1fb86af`) | Decision |
+| Part | 100 MB, 29 Nov 2026 (`381a044`) | 100 MB, 28 Nov 2026 (`ddeccc6`) | 1 GB, 29 Nov 2026 (`381a044`) | 1 GB, 22 Nov 2026 (`1fb86af`) | Decision |
 | --- | --- | --- | --- | --- | --- |
 | Documents | 0.65× | 0.65× | 0.65× | 0.57× | `chunk-size` |
 | Path index | 0.13× | 0.13× | 0.13× | 0.13× | `path-index-lists` |
-| Value index | 1.19× | 1.19× | 1.19× | 1.20× | |
+| Value index | 1.19× | 1.19× | 1.20× | 1.20× | |
 | Range index | 0.61× | 0.61× | 0.61× | 0.61× | |
 | Full-text index | 0.33× | 0.33× | 0.33× | 0.31× | `fulltext-shared-records`, `fulltext-unit-lengths`, `fulltext-common-pairs` |
-| Page slack and old versions | 0.15× | 0.15× | 0.15× | 0.07× | |
-| Log file | 0.17× | 0.17× | 0.17× | 0.02× | |
+| Page slack and old versions | 0.15× | 0.15× | 0.08× | 0.07× | |
+| Log file | 0.17× | 0.17× | 0.02× | 0.02× | |
 | Catalog | under 0.01× | under 0.01× | under 0.01× | under 0.01× | |
-| **Whole database** | **3.24×** | **3.24×** | **3.24×** | **2.90×** | |
+| **Whole database** | **3.24×** | **3.24×** | **3.02×** | **2.90×** | |
 
 The log file has a fixed size (about 17 MB), so it weighs less in a
-bigger database, and the 1 GB run lands under the 3× target. The value index is the largest part. At 100 MB the whole database is
-above the 3× target, by 0.24×. The next weekly 1 GB run will show
-whether the larger documents part pushes that size over 3× too.
+bigger database. The value index is the largest part. Both sizes are
+now above the 3× target: 100 MB by 0.24×, 1 GB by 0.02×.
 
 **Where to see it:** chart `dict-size-ratio` and `dict-size-parts` in the
 maintainer's chart notebook, and the JSON on the `bench-results` branch.
@@ -82,62 +86,64 @@ hides.
 Also: on the real najdislovo.cz queries, Urdr's median and p95 must be no
 worse than the current MySQL site's.
 
-Last nightly (100 MB, night of 28 Nov 2026, commit `ddeccc6`, shared CI
+Last nightly (100 MB, night of 29 Nov 2026, commit `381a044`, shared CI
 runner with 2 cores of an AMD EPYC 9V74 and 7.9 GB of memory, 1,000
-samples each), with the two nights before and the first 1 GB run:
+samples each), with the night before, the weekly 1 GB run of the same
+commit (on an AMD EPYC 7763 runner with 2 cores and 7.9 GB) and the
+first 1 GB run:
 
-| Lookup | p99, 100 MB, 28 Nov (`ddeccc6`) | p99, 100 MB, 27 Nov (`56c25e4`) | p99, 100 MB, 26 Nov (`7a1f8f3`) | p99, 1 GB, 22 Nov (`1fb86af`) | Target |
+| Lookup | p99, 100 MB, 29 Nov (`381a044`) | p99, 100 MB, 28 Nov (`ddeccc6`) | p99, 1 GB, 29 Nov (`381a044`) | p99, 1 GB, 22 Nov (`1fb86af`) | Target |
 | --- | --- | --- | --- | --- | --- |
-| Exact lemma | 0.05 ms | 0.08 ms | 0.06 ms | 0.14 ms | 5 ms |
-| Lemma prefix, first 50 | 1.9 ms | 3.5 ms | 2.8 ms | 3.8 ms | 20 ms |
-| Undeclared path | 0.05 ms | 0.09 ms | 0.06 ms | 0.15 ms | 50 ms |
-| Full-text phrase, top 20 with snippets | 1.9 ms | 2.3 ms | 2.3 ms | 17.6 ms | 50 ms |
-| Full-text proximity (`NEAR/5`), top 20 with snippets | 3.4 ms | 4.2 ms | 4.6 ms | not measured yet | 50 ms |
-| Full-text fuzzy word, top 20 with snippets | 17.3 ms | 21.8 ms | 20.9 ms | not measured yet | 100 ms |
+| Exact lemma | 0.05 ms | 0.05 ms | 0.07 ms | 0.14 ms | 5 ms |
+| Lemma prefix, first 50 | 2.1 ms | 1.9 ms | 3.4 ms | 3.8 ms | 20 ms |
+| Undeclared path | 0.04 ms | 0.05 ms | 0.07 ms | 0.15 ms | 50 ms |
+| Full-text phrase, top 20 with snippets | 1.9 ms | 1.9 ms | 13.8 ms | 17.6 ms | 50 ms |
+| Full-text proximity (`NEAR/5`), top 20 with snippets | 4.1 ms | 3.4 ms | 28.5 ms | not measured yet | 50 ms |
+| Full-text fuzzy word, top 20 with snippets | 18.9 ms | 17.3 ms | 34.0 ms | not measured yet | 100 ms |
 
-All six meet their targets, each by a wide margin, and all six are
-faster than the night before: the prefix search's p99 almost halved
-(3.5 to 1.9 ms, median 2.18 to 1.68 ms) and the fuzzy search's dropped
-from 21.8 to 17.3 ms. The 28 Nov run ran on another kind of CPU than
-27 Nov (AMD EPYC 9V74 instead of 7763), so the reports cannot say how
-much of that is the CPU and how much is the changes merged in between;
-the next nights on the same kind of runner will tell. The 27 Nov
-lookups, on the 7763, had a slightly slower tail than 26 Nov, within
-the noise of a shared runner. The 25 Nov lookups were two to three times
-faster than 24 Nov, after smaller document chunks (decision
-`chunk-size`), path matches kept between queries and compiled query
-plans reused; the 24 Nov report did not record its machine, so part of
-that gain may be the runner too. Proximity and fuzzy search are measured
-since 25 Nov.
+Every lookup meets its target at both sizes, by a wide margin. At
+100 MB the slow tail of the prefix, proximity and fuzzy searches was a
+little longer than the night before (by 9 to 17%), on the same kind of
+CPU, while their medians did not move (1.66, 0.24 and 7.2 ms); that is
+within the noise of a shared runner. At 1 GB the phrase search is
+faster than on 22 Nov (17.6 to 13.8 ms) and the exact and path lookups
+take half the time (the 22 Nov runner's CPU was not recorded, so part of that may be the machine); proximity and fuzzy search are measured at 1 GB for
+the first time.
 
-The 28 Nov run loaded the 100 MB in 17 s, as on 26 and 27 Nov, and its
-memory peaked at 487 MB (477 MB on 27 Nov, 492 MB on 26 Nov). Two
-numbers got worse, and the report does not say why:
+The 29 Nov 100 MB run loaded the 100 MB in 16 s and its memory peaked at
+489 MB, as on the nights before. Two numbers are still worse than on
+26 and 27 Nov, and the reports do not say why:
 
-- **Compaction** took 3.9 s, against 1.8 s on both nights before.
+- **Compaction** took 4.7 s, against 3.9 s on 28 Nov and 1.8 s on 26 and
+  27 Nov.
 - **Storing one more 171 KB file** afterwards, with every index updated
-  at once as when a user saves a document, took 202 ms at the median and
-  374 ms at most (8 files), against 56 ms and 83 ms on 27 Nov and 68 ms
-  and 89 ms on 26 Nov. That is back near the 216 ms and 397 ms of
-  25 Nov.
+  at once as when a user saves a document, took 172 ms at the median and
+  368 ms at most (8 files), against 202 ms and 374 ms on 28 Nov and
+  56 ms and 83 ms on 27 Nov.
 
-Both may be the other CPU of the shared runner or a change merged on
-27 and 28 Nov (several changed how documents are parsed, stored and
-locked); this guide will say which once the next nights show it. Since
-25 Nov the benchmark defers the indexes during the load and builds them
-once at the end, as `urdr import` does, and since 26 Nov that build
-reads each document once for all its indexes (decision `bulk-import`);
-that took the load from 85 s plus 26 s of compaction on 24 Nov to 17 s
-plus about 2 s.
+Since 28 Nov the nightly runs on an AMD EPYC 9V74 instead of a 7763, so
+part of this may be the runner; this guide will say which once a night
+on the other CPU shows it. Since 25 Nov the benchmark defers the indexes
+during the load and builds them once at the end, as `urdr import` does,
+and since 26 Nov that build reads each document once for all its
+indexes (decision `bulk-import`); that took the load from 85 s plus
+26 s of compaction on 24 Nov to 16 s plus a few seconds.
 
-The 1 GB run took 68 minutes to load (4,088 s) plus 7.4 minutes to
-compact, against a target of 3 minutes, and peaked at 2.5 GB of memory
-against a target of 2 GB. Both are still far off. Faster bulk imports
-(the [bulk import mode](indexes.md#bulk-imports-building-the-value-index-at-the-end)
-and multi-threaded index builds) and a smaller memory footprint during
-compaction (at most 128 MiB for the copy's page cache; see
-[Compaction](compaction.md)) are the work aimed at them; the 1 GB run
-predates the compaction changes.
+The weekly 1 GB run of 29 Nov is the first since those changes, and it
+shows them:
+
+| | 1 GB, 29 Nov 2026 (`381a044`) | 1 GB, 22 Nov 2026 (`1fb86af`) | Target |
+| --- | --- | --- | --- |
+| Load, indexes included | 188 s (3.1 min) | 4,088 s (68 min) | under 3 min |
+| Compaction | 132 s (2.2 min) | 7.4 min | |
+| Peak memory | 1.23 GB | 2.5 GB | under 2 GB |
+| Storing one more 171 KB file, median and most | 424 ms and 650 ms | not measured | |
+
+The load is about 22 times faster and only 8 s over its target; the
+peak memory is now under its target. The bulk import mode, the single
+reading of each document for all its indexes and compaction's smaller
+page cache (at most 128 MiB for the copy; see [Compaction](compaction.md))
+are the work behind it.
 
 **How it runs:** `urdr-dictbench` every night at 100 MB and every Sunday
 at 1 GB, plus parse benchmarks on XMark data. Shared CI runners are
@@ -173,8 +179,9 @@ On 26 Nov 2026 (the `QT3 report` job of CI run 1668, commit
 `24ff14c`): XQuery 3.1 **99.996%** (28,453 of 28,454) and XPath 3.1
 **100%** (20,189 of 20,189), with the holdout at 100% in both (3,177
 of 3,177 and 2,273 of 2,273). The latest successful runs on `main`
-(CI run 1862, late on 26 Nov 2026, commit `56c25e4`, and CI run 1943,
-28 Nov 2026, commit `da003b3`) give exactly the same numbers. Since
+(CI run 1862, late on 26 Nov 2026, commit `56c25e4`, CI run 1943,
+28 Nov 2026, commit `da003b3`, and CI run 2098, 29 Nov 2026, commit
+`381a044`) give exactly the same numbers, holdout included. Since
 28 Nov the runner gives each test's query as many threads as a server
 would by default (the machine's cores, up to four; see
 `query_cores` in [Configuration](configuration.md)), and no result

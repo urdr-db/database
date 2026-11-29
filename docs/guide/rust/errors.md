@@ -58,6 +58,7 @@ match db.query(&Query::new("//book[")).await {
 | `fatal` | `true` if the server closed the connection after this error, such as a failed login. Almost always `false`. |
 | `namespace_uri` | The namespace of the code, if you need it. |
 | `is_version_conflict()` | `true` for `urdr:RES0004`: a [safe save](documents.md#saving-safely-when-several-people-edit) came too late. |
+| `is_server_busy()` | `true` for `urdr:LIMT0005`: the server was busy, nothing was changed, and sending the same request again later may succeed. |
 
 `ClientError::code()` gives the code straight from a `ClientError`
 (`None` for the other variants), which keeps matches short:
@@ -87,7 +88,8 @@ The codes a program meets most often:
 | `urdr:TXN0003` | The transaction is over (committed, rolled back, or idle for 5 minutes). | Begin a new one. |
 | `urdr:TIME0001` | Over the time limit. | Make the query cheaper, or raise `timeout_ms`. |
 | `urdr:CANC0001` | Cancelled. `QueryStream::cancel` reads it for you. | Nothing; you asked for it. |
-| `urdr:LIMT0001` | The query held more items in memory than the server allows (1 GiB by default). | Make the query hold less at once. |
+| `urdr:LIMT0001` | The query held more items in memory than the server allows (2 GiB by default). | Make the query hold less at once. |
+| `urdr:LIMT0005` | The server is busy: the queries running at the same time hold all the memory it lets queries hold together. Nothing was changed. `is_server_busy()` tells it apart. | Send the same request again a little later. |
 | `urdr:LIMT0002` | The result is bigger than the server sends (256 MiB by default), or function calls were nested too deeply; the message says which. | Return less, or page through it. Check that a recursive function ends. |
 | `err:XPST0003` | The query is not valid XQuery. | Fix the query; `span` points at the place. |
 | `err:XPDY0002` | A path has nothing to start from, or an external variable was not passed. | Pass `.context(...)`, or the variable. |

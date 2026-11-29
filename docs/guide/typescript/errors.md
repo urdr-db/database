@@ -40,6 +40,7 @@ try {
 | `localName`, `prefix`, `namespaceUri` | The code in pieces, if you need them. |
 | `isVersionConflict` | `true` for `urdr:RES0004`: a [safe save](documents.md#saving-safely-when-several-people-edit) came too late. |
 | `isWriteConflict` | `true` for `urdr:TXN0001`: another transaction changed the same document first. |
+| `isServerBusy` | `true` for `urdr:LIMT0005`: the server was busy, nothing was changed, and sending the same request again later may succeed. |
 
 The codes an application meets most often:
 
@@ -57,6 +58,7 @@ The codes an application meets most often:
 | `urdr:CANC0001` | Cancelled by your `AbortSignal`. | Nothing; you asked for it. |
 | `urdr:LIMT0002` | The result is bigger than the server sends (256 MiB by default), or function calls were nested too deeply; the message says which. | Return less, or page through it. Check that a recursive function ends. |
 | `urdr:LIMT0003` | Too many requests running on this connection (64 by default). Nothing was done. | Wait for some to finish, then send again. |
+| `urdr:LIMT0005` | The server is busy: the queries running at the same time hold all the memory it lets queries hold together. Nothing was changed. `isServerBusy` tells it apart. | Send the same request again a little later. |
 | `err:XPST0003` | The query is not valid XQuery. | Fix the query; `span` points at the place. |
 | `err:XPDY0002` | A path has nothing to start from, or an external variable was not passed. | Pass `context`, or the variable. |
 | `err:FODC0002` | `doc()` or `collection()` found nothing there (or you may not read it). | Check the name: database first, `"library/books/catalog.xml"`. |
