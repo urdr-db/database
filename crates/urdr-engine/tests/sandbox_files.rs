@@ -535,9 +535,12 @@ fn a_folder_collection_goes_through_the_sandbox() {
         let uri = t.uri(rel);
         let e = run(&s, &format!("uri-collection('{uri}')")).unwrap_err();
         let path = crate::real_path(t.dir.path()).join(rel);
+        // On Windows the message writes the path with `/`, as in its URI.
+        let path = path.display().to_string();
         e.message
             .replace(&uri, "U")
-            .replace(&path.display().to_string(), "P")
+            .replace(&path, "P")
+            .replace(&path.replace('\\', "/"), "P")
     };
     assert_eq!(said("closed"), said("absent"));
     assert!(said("absent").contains("not open to queries"));
