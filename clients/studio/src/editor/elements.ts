@@ -91,8 +91,21 @@ export function tags(text: string): Tag[] {
   return out;
 }
 
+/** The text `elements` last read, and what it found: quick fixes, element
+ * actions and suggestions ask for the same text many times over (one quick
+ * fix per schema problem), and a large document takes long to read. The
+ * result is shared, so callers must not change it. */
+let lastElements: { text: string; out: Element[] } | undefined;
+
 /** The elements of `text`, in document order. */
 export function elements(text: string): Element[] {
+  if (lastElements?.text === text) return lastElements.out;
+  const out = readElements(text);
+  lastElements = { text, out };
+  return out;
+}
+
+function readElements(text: string): Element[] {
   const out: Element[] = [];
   const stack: Element[] = [];
   for (const t of tags(text)) {

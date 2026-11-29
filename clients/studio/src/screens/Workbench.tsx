@@ -57,7 +57,7 @@ import type { Lister } from "../editor/xqueryComplete";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
 import { applyFix, caretPath, documentExtensions, editableSwitch, elementCommands, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
-import { checkWellFormed, formatXml, locate, type Problem } from "../editor/xmlcheck";
+import { checkWellFormed, formatXml, locateAll, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
@@ -244,7 +244,8 @@ interface SchemaIssue {
 
 /** A schema check's issues as the editor's problems, each at its line. */
 function schemaProblems(text: string, issues: readonly SchemaIssue[]): Problem[] {
-  return issues.map((i) => ({
+  const places = locateAll(text, issues.map((i) => i.path));
+  return issues.map((i, n) => ({
     // Schematron advice is a warning, and so is an XSD issue without a
     // constraint: a part of the schema that could not be checked. RELAX NG
     // and DTD errors have no constraint.
@@ -252,7 +253,7 @@ function schemaProblems(text: string, issues: readonly SchemaIssue[]): Problem[]
     message: i.message,
     constraint: i.constraint || undefined,
     source: "schema",
-    ...(locate(text, i.path) ?? { line: 1, column: 1 }),
+    ...(places[n] ?? { line: 1, column: 1 }),
   }));
 }
 
@@ -2034,8 +2035,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         30_000,
       );
       const answer = JSON.parse(done.outputs[0]?.text ?? "{}") as { count: number; items: { path?: string; kind?: string; name?: string; text: string }[] };
-      const items: FoundItem[] = answer.items.map((i) => {
-        const at = i.path ? locate(text, locatablePath(i.path)) : undefined;
+      const places = locateAll(text, answer.items.map((i) => (i.path ? locatablePath(i.path) : "")));
+      const items: FoundItem[] = answer.items.map((i, n) => {
+        const at = i.path ? places[n] : undefined;
         // A value, or a node locate cannot place, has no place to go to.
         return { line: at?.line ?? 0, column: at?.column ?? 0, label: i.path ? readablePath(i.path) : (i.kind ?? "value"), text: i.text };
       });

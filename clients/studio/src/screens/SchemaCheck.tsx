@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Client, DocumentRef } from "@urdr/client";
 import { Dialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
-import { locate } from "../editor/xmlcheck";
+import { locateAll } from "../editor/xmlcheck";
 
 /** What to check: a document, or a database or collection. */
 export interface CheckTarget {
@@ -84,12 +84,13 @@ export function SchemaCheck({
     try {
       const text = await client.retrieveDocumentText(ref.database, ref.path);
       const report = await client.validate(ref.database, ref.path, text, schema.trim() ? { schema: schema.trim() } : {});
+      const places = locateAll(text, report.issues.map((i) => i.path));
       return {
         ref,
         status: report.status === "no-schema" ? "unchecked" : report.status,
         schemas: report.schemas,
         note: report.note,
-        issues: report.issues.map((i) => ({ ...locate(text, i.path), message: i.message, constraint: i.constraint })),
+        issues: report.issues.map((i, n) => ({ ...places[n], message: i.message, constraint: i.constraint })),
       };
     } catch (e) {
       return { ref, status: "failed", schemas: [], note: message(e), issues: [] };
