@@ -96,6 +96,42 @@ export function highlighted(code: string, kind: CodeKind): ReactNode[] {
   return pieces(code, kind).map((p, key) => (p.className ? createElement("span", { key, className: p.className }, p.text) : p.text));
 }
 
+/** How many lines go in each block of `highlightedBlocks`. */
+const BLOCK_LINES = 100;
+
+/**
+ * `code` as `highlighted` makes it, cut into blocks of `BLOCK_LINES` lines,
+ * each a `<span class="code-block">`. A stylesheet can then let the browser
+ * skip laying out the blocks out of sight (`content-visibility: auto`), so
+ * a long text costs little to lay out again when its box changes width, as
+ * while a panel is resized. The text, its selection and copying stay the same.
+ */
+export function highlightedBlocks(code: string, kind: CodeKind): ReactNode[] {
+  const blocks: ReactNode[] = [];
+  let nodes: ReactNode[] = [];
+  let lines = 0;
+  const close = () => {
+    if (nodes.length) blocks.push(createElement("span", { key: blocks.length, className: "code-block" }, nodes));
+    nodes = [];
+    lines = 0;
+  };
+  const add = (text: string, className?: string) => {
+    if (text) nodes.push(className ? createElement("span", { key: nodes.length, className }, text) : text);
+  };
+  for (const p of pieces(code, kind)) {
+    let from = 0;
+    for (let nl = p.text.indexOf("\n"); nl >= 0; nl = p.text.indexOf("\n", nl + 1)) {
+      if (++lines < BLOCK_LINES) continue;
+      add(p.text.slice(from, nl + 1), p.className);
+      from = nl + 1;
+      close();
+    }
+    add(p.text.slice(from), p.className);
+  }
+  close();
+  return blocks;
+}
+
 function pieces(code: string, kind: CodeKind): Piece[] {
   if (kind === "plain") return [{ text: code }];
   if (kind === "session") return session(code);

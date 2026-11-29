@@ -5,7 +5,7 @@
 // and "query this". A
 // right-click on a database, collection or document lists what can be done
 // with it.
-import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from "react";
 import { IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS, exportTo, importKind } from "@urdr/client";
 import type { Client, DocumentRef, ExportReport, ExportSink, ImportEntry, ImportReport, Listing, ResourceEntry } from "@urdr/client";
 import type { StoredDocument } from "../lib/storage";
@@ -20,7 +20,7 @@ import { MoreButton, useContextMenu, type MenuEntry } from "../components/Menu";
 import { Splitter } from "../components/Splitter";
 import { SchemaCheck, type CheckTarget } from "./SchemaCheck";
 import { EDIT_LIMIT } from "../editor/documentEditor";
-import { highlighted } from "../editor/highlight";
+import { highlightedBlocks } from "../editor/highlight";
 import { EXPLORER, explorerName, PREVIEW, useStoredSize } from "../lib/layout";
 import type { Permissions } from "../lib/perms";
 import { addBookmark, createFile, fileKind, getProject, listEntries, setLink, type Bookmark, type FileRef } from "../lib/projects";
@@ -1038,6 +1038,19 @@ function Preview({
     // The key on <Preview> remounts it for another document.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // The coloured source is made once per text. Up to PREVIEW_BYTES of it is
+  // tens of thousands of spans: parsing and comparing them again on each
+  // render, as on every move while the splitter is dragged, made resizing
+  // the preview lag. The blocks let the browser lay out only those in sight.
+  const source = useMemo(
+    () =>
+      text === undefined ? undefined : (
+        <pre className="source" aria-label="Source">
+          {highlightedBlocks(text, query ? "xquery" : "xml")}
+        </pre>
+      ),
+    [text, query],
+  );
 
   return (
     <section className="panel preview" aria-label="Preview" style={{ flex: `0 1 ${width}px` }}>
@@ -1095,9 +1108,7 @@ function Preview({
           <div className="placeholder">Loading…</div>
         ) : (
           <>
-            <pre className="source" aria-label="Source">
-              {highlighted(text, query ? "xquery" : "xml")}
-            </pre>
+            {source}
             {entry.size > PREVIEW_BYTES && <div className="placeholder">Showing the first {formatSize(PREVIEW_BYTES)}. Download it to see all of it.</div>}
           </>
         )}
