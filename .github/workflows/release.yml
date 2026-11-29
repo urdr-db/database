@@ -93,18 +93,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.sha }}
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Cache QT3 suite
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: testdata/qt3
           key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
       - name: Cache XSLT 3.0 suite
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: testdata/xslt30
           key: xslt30-${{ hashFiles('crates/urdr-qt3-runner/xslt30-commit.txt') }}
@@ -146,7 +146,7 @@ jobs:
       test-os: ${{ steps.platforms.outputs.test-os }}
       targets: ${{ steps.platforms.outputs.targets }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set the version
         id: bump
         env:
@@ -327,13 +327,13 @@ jobs:
       CARGO_PROFILE_RELEASE_STRIP: symbols
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.sha }}
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
       - name: Install musl tools
@@ -356,7 +356,7 @@ jobs:
             tar -czf "$name.tar.gz" "$name"
           fi
           rm -r "$name"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binary-${{ matrix.target }}
           retention-days: 1
@@ -399,17 +399,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.sha }}
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: binary-x86_64-unknown-linux-musl
           path: dist
       # Urðr Studio's schema validator (decision `offline-validation`),
       # which Studio's build takes from clients/studio/src/validator/pkg.
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: validator
       - uses: ./.github/actions/validator
@@ -427,7 +427,7 @@ jobs:
           docker build --build-arg URDR_BINARY=dist/urdr "${labels[@]}" -t urdr:release .
           docker build --build-arg URDR_BINARY=dist/urdr "${labels[@]}" --target headless -t urdr:release-headless .
       # Phase 1 slice 1 (tests/slice1) against both images.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
       - run: npm ci && npm run build
@@ -445,7 +445,7 @@ jobs:
             exit 1
           fi
       - run: docker save urdr:release urdr:release-headless | gzip > urdr-image.tar.gz
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docker-image
           retention-days: 1
@@ -462,10 +462,10 @@ jobs:
       run:
         working-directory: clients/typescript
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.sha }}
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
       - run: npm ci
@@ -473,7 +473,7 @@ jobs:
       # Builds dist/ (prepack) and checks what would be published.
       - run: npm publish --dry-run
       - run: mkdir -p ../../dist && npm pack --pack-destination ../../dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-package
           retention-days: 1
@@ -487,16 +487,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.sha }}
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
       # Urðr Studio's schema validator (decision `offline-validation`),
       # which Studio's build takes from clients/studio/src/validator/pkg.
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: validator
       - uses: ./.github/actions/validator
@@ -516,11 +516,61 @@ jobs:
           cp -r clients/studio/dist-app "urdr-studio-app-$version"
           zip -qr "dist/urdr-studio-$version.zip" "urdr-studio-$version"
           zip -qr "dist/urdr-studio-app-$version.zip" "urdr-studio-app-$version"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: studio
           retention-days: 1
           path: dist/*.zip
+          if-no-files-found: error
+
+  # Software bills of materials (decision `release-sboms`): every
+  # component, with its version and licence, of the server (for every
+  # platform it is built for), the npm package and Urðr Studio, as
+  # CycloneDX JSON. They go on the release beside the files they describe
+  # and into SHA256SUMS. The Docker image holds the server and Studio, so
+  # those two SBOMs describe it too, apart from its distroless base.
+  sbom:
+    name: SBOMs
+    needs: version
+    if: needs.version.outputs.attach == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - name: Install cargo-cyclonedx
+        run: cargo install --locked cargo-cyclonedx --version 0.5.10
+      - name: The server's SBOM
+        run: |
+          # Writes one file beside each workspace crate's Cargo.toml; the
+          # server's names every crate the `urdr` binary is built from.
+          cargo cyclonedx --manifest-path crates/urdr-server/Cargo.toml \
+            --format json --spec-version 1.5 --target all --no-build-deps \
+            --override-filename sbom
+          mkdir -p dist
+          cp crates/urdr-server/sbom.json "dist/urdr-$VERSION.cdx.json"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: The npm package's and Studio's SBOMs
+        run: |
+          for dir in typescript studio; do
+            (cd "clients/$dir" && npm ci --ignore-scripts)
+          done
+          (cd clients/typescript && npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --omit dev \
+            --spec-version 1.5 --output-file "../../dist/urdr-client-$VERSION.cdx.json")
+          (cd clients/studio && npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --omit dev \
+            --spec-version 1.5 --output-file "../../dist/urdr-studio-$VERSION.cdx.json")
+          ls -l dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          retention-days: 1
+          path: dist/*.cdx.json
           if-no-files-found: error
 
   release:
@@ -537,7 +587,8 @@ jobs:
       && contains(fromJSON('["success","skipped"]'), needs.docker.result)
       && contains(fromJSON('["success","skipped"]'), needs.npm.result)
       && contains(fromJSON('["success","skipped"]'), needs.studio.result)
-    needs: [version, test, binaries, macos, windows, docker, npm, studio]
+      && contains(fromJSON('["success","skipped"]'), needs.sbom.result)
+    needs: [version, test, binaries, macos, windows, docker, npm, studio, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -598,13 +649,13 @@ jobs:
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
             -f sha="$SHA" -F force=true > /dev/null
           echo "::notice::Moved $TAG from $old to $SHA"
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: env.ATTACH == 'true'
         with:
           path: dist
-          pattern: "{binary-*,npm-package,studio}"
+          pattern: "{binary-*,npm-package,studio,sbom}"
           merge-multiple: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: env.DOCKER == 'true'
         with:
           name: docker-image
