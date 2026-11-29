@@ -211,6 +211,8 @@ jobs:
     if: needs.changes.outputs.test == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      archive: ${{ steps.archive.outputs.artifact-id }}
     steps:
       # The test build no longer fits in the runner's free disk: the job
       # failed with "No space left on device" and with the linker dying of a
@@ -241,7 +243,8 @@ jobs:
       - run: cargo nextest archive --archive-file nextest-archive.tar.zst ${{ needs.changes.outputs.test_args }}
       - run: ls -lh nextest-archive.tar.zst
       # Already compressed; level 0 only stores it.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-archive
           path: nextest-archive.tar.zst
@@ -252,6 +255,23 @@ jobs:
         run: |
           df -h /
           du -sh target 2>/dev/null || true
+
+  # The archive is about 1.6 GB, and Actions storage is billed by the
+  # hour, so it is removed as soon as every part has passed. After a
+  # failure it stays its day, so the failed parts can be run again.
+  drop-archive:
+    name: Remove the test archive
+    needs: [test-build, test-part]
+    if: ${{ !cancelled() && needs.test-part.result == 'success' && needs.test-build.outputs.archive != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ID: ${{ needs.test-build.outputs.archive }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID"
 
   test-part:
     name: Test (part ${{ matrix.part }} of 4)
