@@ -99,6 +99,10 @@ filled as the tools catch up. The shell reference
   downloaded from a listed schema site, named by their location
   ([XML Schema in queries](validation.md#xml-schema-in-queries)).
   Finding a schema by its namespace alone is not offered yet.
+- **XInclude is not processed.** An `xi:include` element in a document
+  you store, send or read stays an element as it is; Urdr does not
+  replace it with the file it points to. If you need it, ask for it: it
+  can be added later.
 
 ## Server and storage
 

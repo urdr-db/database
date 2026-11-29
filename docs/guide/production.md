@@ -336,6 +336,14 @@ when no certificate is given. Open the port in the firewall only to the
 networks that need it, and see [Running Urðr Studio](../studio/running.md#opening-it-to-a-network)
 for the rest of the checklist before opening the server to a network.
 
+**An image without Studio.** Each release also has an image that holds
+only the server, without Urðr Studio, tagged `VERSION-headless` (and
+`headless` for the newest release that is not a pre-release): `ghcr.io/silencesys/urdr:VERSION-headless`.
+It is smaller and serves nothing under `/studio/`, which suits a server
+only your own application and scripts talk to. It has no Studio folder,
+so leave `--studio /usr/share/urdr/studio` out of its `command`; people
+can still reach it with the desktop app or `urdr shell`.
+
 ## Urdr behind your own application
 
 A common setup is a web application that keeps its data in Urdr, with a
