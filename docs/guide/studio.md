@@ -421,9 +421,8 @@ button in the address bar) and it then opens in its own window. It keeps
 a copy of itself, so it opens with no network at all.
 
 - **The start screen shows your projects above the login.** Click a
-  project, **New project**, **Open a folder**, **All projects**, **New
-  query**, **New stylesheet**, or, before there are projects, **Start
-  without a server** to work without logging in. Query, Projects and
+  project, **New project**, **Open a folder**, **All projects**, or
+  **Start without a server** to work without logging in. Query, Projects and
   Guides are there; Browse, Settings and Logs come with a login.
 - **The login folds away while no saved server answers.** The app asks
   each saved server whether it answers. While none does and you have

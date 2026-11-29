@@ -182,33 +182,6 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
     <form onSubmit={submit} aria-label="Connect to a server">
       <h2>Connect to a server</h2>
       {servers.length > 0 && !hidden && <ServerTabs servers={servers} current={current} onPick={pick} onNew={fresh} onMenu={serverMenu} />}
-      {DESKTOP && (
-        <div className="ssh-route">
-          <div className="ssh-switch">
-            <Switch label="Connect through SSH" checked={viaSsh} onChange={toggleSsh} />
-            <span aria-hidden="true" onClick={() => toggleSsh(!viaSsh)}>
-              Connect through SSH
-            </span>
-            <span className="hint">· Urðr can stay closed to the internet</span>
-          </div>
-          {viaSsh && (
-            <label className="field">
-              <span>SSH host</span>
-              <input
-                className="input mono"
-                value={ssh}
-                placeholder="you@server, or a Host from ~/.ssh/config"
-                onChange={(e) => setSsh(e.target.value)}
-                required
-                spellCheck={false}
-                autoCapitalize="off"
-                autoCorrect="off"
-              />
-              <span className="hint">Logs in with your own ssh setup and keys, from ssh-agent. No password is asked for or kept.</span>
-            </label>
-          )}
-        </div>
-      )}
       <div className="pair">
         <label className="field">
           <span>{viaSsh ? "Address on the SSH host" : "Address"}</span>
@@ -231,6 +204,32 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
           <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
         </label>
       </div>
+      {DESKTOP && (
+        <div className="ssh-route">
+          <div className="ssh-switch">
+            <Switch label="Connect through SSH" checked={viaSsh} onChange={toggleSsh} />
+            <span aria-hidden="true" onClick={() => toggleSsh(!viaSsh)}>
+              Connect through SSH
+            </span>
+          </div>
+          {viaSsh && (
+            <label className="field">
+              <span>SSH host</span>
+              <input
+                className="input mono"
+                value={ssh}
+                placeholder="you@server, or a Host from ~/.ssh/config"
+                onChange={(e) => setSsh(e.target.value)}
+                required
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+              />
+              <span className="hint">Logs in with your own ssh setup and keys from ssh-agent, so Urðr can stay closed to the internet. No password is asked for or kept.</span>
+            </label>
+          )}
+        </div>
+      )}
       {notice && (
         <div className={`notice ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>
           {notice.text}
@@ -550,7 +549,7 @@ function OfflineProjects({
           )}
         </span>
       </div>
-      {recent.length > 0 ? (
+      {recent.length > 0 && (
         <div className="project-grid">
           {recent.map((p) => (
             <button key={p.id} type="button" className="project-card" aria-label={`Open ${p.name}`} onClick={() => onOpen({ project: p.id })}>
@@ -571,26 +570,15 @@ function OfflineProjects({
             </button>
           ))}
         </div>
-      ) : (
-        projects && (
-          <div className="empty-projects">
-            <span className="faint">Projects open without a server. Running a query waits until you log in.</span>
-            <button type="button" className="btn form" onClick={() => onOpen()}>
-              Start without a server
-            </button>
-          </div>
-        )
       )}
-      <div className="new-files">
-        <button type="button" className="btn small" onClick={() => onOpen("query")}>
-          <Icon name="query" size={14} />
-          New query
-        </button>
-        <button type="button" className="btn small" onClick={() => onOpen("stylesheet")}>
-          <Icon name="transform" size={14} />
-          New stylesheet
-        </button>
-      </div>
+      {projects && (
+        <div className="empty-projects">
+          {recent.length === 0 && <span className="faint">Projects open without a server. Running a query waits until you log in.</span>}
+          <button type="button" className="btn form" onClick={() => onOpen()}>
+            Start without a server
+          </button>
+        </div>
+      )}
     </section>
   );
 }
