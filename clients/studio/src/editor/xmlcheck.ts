@@ -1,7 +1,10 @@
 // Checks and tidies XML in the document editor, in the browser.
 //
-// The well-formedness check uses the browser's own XML parser, which stops
-// at the first error and names its line and column. The server parses the
+// `checkWellFormed` uses the browser's own XML parser, which stops at the
+// first error and names its line and column. Saving and formatting use it;
+// the check after each pause in typing runs Urdr's parser in a worker
+// instead (`quickCheck.ts`) and uses this one only when Studio was built
+// without that module. The server parses the
 // document again when it is saved and refuses it if it is not well-formed,
 // so this check only tells the user sooner.
 
