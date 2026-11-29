@@ -29,9 +29,9 @@ jobs:
       # Only this job may write, and only to the bench-results branch.
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run benchmarks
         run: cargo bench -p urdr-bench --bench parse
         env:
@@ -42,7 +42,7 @@ jobs:
         run: |
           export URDR_BENCH_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           cargo run --release -p urdr-bench --bin urdr-bench-collect -- target/criterion "$RUNNER_TEMP/results.json"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-results
           retention-days: 1
@@ -87,9 +87,9 @@ jobs:
     env:
       SIZE: ${{ github.event.schedule == '17 4 * * 0' && '1GB' || inputs.dictionary_size || '100MB' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Free disk space
         # The 1 GB database needs more room than the runner leaves free.
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -98,7 +98,7 @@ jobs:
           cargo build --release -p urdr-bench --bin urdr-dictbench
           ./target/release/urdr-dictbench "$SIZE" "$RUNNER_TEMP/dict" \
             --out "$RUNNER_TEMP/dictionary.json" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dictionary-${{ env.SIZE }}
           retention-days: 1

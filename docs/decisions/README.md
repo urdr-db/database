@@ -101,6 +101,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`query-schema-import`](query-schema-import.md) | 2026-11-23 | Server queries import XML Schemas by their `at` locations, read with the caller's rights as validation does, never agreeing to plain http; compiled schemas are cached server-wide by content |
 | [`range-index-removal`](range-index-removal.md) | 2026-11-20 | Range index entries are found again by recomputing, checked by a count and checksum |
 | [`read-on-threads`](read-on-threads.md) | 2026-11-28 | The server reads a large file, fetched document or transformation source in parts on several threads, counted under the query's cores and the server's helper threads |
+| [`release-sboms`](release-sboms.md) | 2026-11-29 | Every release carries CycloneDX SBOMs of the server, the npm package and Studio; workflows name other repositories' actions by commit hash |
 | [`release-versioning`](release-versioning.md) | 2026-11-24 | Releases stay 0.x with no stability promise for the protocol, data format or APIs until 1.0 says what is frozen |
 | [`release-windows-later`](release-windows-later.md) | 2026-11-24 | A Windows build or test failure does not stop a release; the Windows binary is added later with the Release (Windows) workflow |
 | [`result-documents-in-try`](result-documents-in-try.md) | 2026-11-26 | A result document finished inside `xsl:try` stays when a later error is caught; its URI stays taken, and a second one with that URI is `XTDE1490` where its instruction stands |

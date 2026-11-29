@@ -16,6 +16,7 @@
 | `urdr-studio-VERSION-macos.dmg`, `urdr-studio-VERSION-macos.app.tar.gz` | macOS | The Urðr Studio desktop app, one universal app for Apple silicon and Intel; added by the **Desktop app** workflow (`docs/studio/desktop.md`) |
 | `urdr-studio-VERSION-windows-x64-setup.exe`, `urdr-studio-VERSION-windows-x64.msi` | Windows | The desktop app's installers; added by the **Desktop app** workflow |
 | `urdr-studio-VERSION-linux-x86_64.AppImage`, `urdr-studio-VERSION-linux-amd64.deb`, `urdr-studio-VERSION-linux-x86_64.rpm` | Linux | The desktop app's packages; added by the **Desktop app** workflow |
+| `urdr-VERSION.cdx.json`, `urdr-client-VERSION.cdx.json`, `urdr-studio-VERSION.cdx.json` | Linux | Software bills of materials (SBOMs) in CycloneDX 1.5 JSON: every component, with its version and licence, of the server (all platforms), the npm package and Studio (decision `release-sboms`). The Docker image holds the server and Studio, so those two describe it too, apart from its distroless base |
 | `SHA256SUMS` | | Checksums of the files above |
 | `ghcr.io/silencesys/urdr:VERSION` | Linux | Docker image of the Linux binary and Studio (see "Docker" in `docs/server.md`) |
 | `ghcr.io/silencesys/urdr:VERSION-headless` | Linux | The same image without Studio: only the server |
