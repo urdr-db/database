@@ -1,2 +1,3 @@
-- `urdr-studio`: a firm press on a Mac trackpad in an editor places the cursor
-  again, instead of selecting the word and opening macOS's Look Up card.
+- `urdr-studio`: a click in an editor places the cursor where the mouse is
+  let go again. In the desktop app on a Mac, a click just after scrolling a
+  newly opened file could select from a line higher up to the clicked one.
