@@ -333,17 +333,20 @@ fn a_step_that_fails_before_writing_keeps_the_transaction() {
 
 #[test]
 fn an_idle_transaction_is_rolled_back() {
-    let (_dir, engine) = engine_with(Some(Duration::from_millis(200)));
+    // The steps come five times as often as the timeout: a loaded CI
+    // runner (macOS) oversleeps 100 ms, and a timeout of only twice that
+    // was passed between steps that were never idle that long.
+    let (_dir, engine) = engine_with(Some(Duration::from_millis(500)));
     let s = engine.session("admin");
     let t = s.begin("d").unwrap();
     t.store_document("c/1.xml", StoreMode::Create, b"<r/>".to_vec())
         .unwrap();
-    // Busy is not idle.
-    for _ in 0..4 {
+    // Busy is not idle: together the steps take longer than the timeout.
+    for _ in 0..8 {
         std::thread::sleep(Duration::from_millis(100));
         t_text(&t, "c/1.xml").unwrap();
     }
-    std::thread::sleep(Duration::from_millis(600));
+    std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(t_text(&t, "c/1.xml").unwrap_err(), "urdr:TXN0003");
     assert_eq!(code(t.commit()), "urdr:TXN0003");
     assert_eq!(text(&s, "c/1.xml").unwrap_err(), "urdr:RES0001");

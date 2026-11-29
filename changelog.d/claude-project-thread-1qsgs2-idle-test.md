@@ -1,0 +1,1 @@
+- `urdr-engine`: the idle-transaction test leaves its steps a wider margin under the timeout, so a loaded macOS runner no longer fails it.
