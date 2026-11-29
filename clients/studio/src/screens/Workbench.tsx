@@ -34,7 +34,7 @@ import { outputSchemas } from "../editor/xslComplete";
 import { readDocs, type SchemaDocs } from "../editor/schemaDocs";
 import { onOddCompile } from "../editor/odd";
 import { OfflineTransformError, projectUri, transformOffline } from "../editor/offlineTransform";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { HtmlPreview } from "../components/HtmlPreview";
 import type { EditorState } from "@codemirror/state";
@@ -60,7 +60,7 @@ import { applyFix, caretPath, documentExtensions, editableSwitch, elementCommand
 import { checkWellFormed, formatXml, locate, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
-import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
+import { editorSize, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
 import { createFile, fileKind, NEW_KINDS, type NewKind, kindMismatch, nameOf, newKindOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
@@ -591,7 +591,29 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const [renaming, setRenaming] = useState<number>();
   const [planAsText, setPlanAsText] = useState(false);
   const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("query"), EXPLORER, "explorer");
-  const [editorHeight, setEditorHeight] = useStoredSize("editor", EDITOR);
+  // The editor takes most of the page's height until the splitter is dragged
+  // (`EDITOR_SHARE`); then the dragged height is kept, as long as the views
+  // below keep their least height in this window.
+  const workbench = useRef<HTMLElement>(null);
+  const editorPanel = useRef<HTMLElement>(null);
+  const [measured, setMeasured] = useState({ page: 0, chrome: 0 });
+  useLayoutEffect(() => {
+    const main = workbench.current;
+    const panel = editorPanel.current;
+    if (!main || !panel) return;
+    const measure = () => {
+      const code = panel.querySelector<HTMLElement>(".code");
+      const chrome = code ? panel.offsetHeight - code.offsetHeight : 0;
+      setMeasured((m) => (m.page === main.clientHeight && m.chrome === chrome ? m : { page: main.clientHeight, chrome }));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(main);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, []);
+  const editorSizes = useMemo(() => editorSize(measured.page, measured.chrome), [measured]);
+  const [editorHeight, setEditorHeight, resetEditorHeight] = useStoredSize("editor", editorSizes);
   const contextMenu = useContextMenu();
   const contextButton = useRef<HTMLButtonElement>(null);
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
@@ -2315,8 +2337,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         )}
       </div>
       <Splitter axis="x" label="Resize the explorer" value={explorerWidth} size={EXPLORER} onChange={setExplorerWidth} />
-      <main className="workbench">
-        <section className="panel editor-panel" aria-label="Editor" style={{ "--editor-height": `${editorHeight}px` } as CSSProperties}>
+      <main className="workbench" ref={workbench}>
+        <section className="panel editor-panel" aria-label="Editor" ref={editorPanel} style={{ "--editor-height": `${editorHeight}px` } as CSSProperties}>
           <div className="tabstrip">
             {/* While the tabs scroll, a chevron at either end; both stay
                 while they do, so the tabs never shift. */}
@@ -2616,7 +2638,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
             <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
           </div>
         </section>
-        <Splitter axis="y" label="Resize the editor" value={editorHeight} size={EDITOR} onChange={setEditorHeight} />
+        <Splitter axis="y" label="Resize the editor" value={editorHeight} size={editorSizes} onChange={setEditorHeight} onReset={resetEditorHeight} />
         <section className="panel results" aria-label={isXml(active) ? "Checks" : "Results"}>
           <div className="results-head">
             <div role="tablist" aria-label="Output" style={{ display: "flex", gap: 20 }}>

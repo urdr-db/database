@@ -268,11 +268,22 @@ test("panels resize by dragging, and keep their size", async ({ page }) => {
   expect(after).toBeGreaterThan(before + 60);
 
   const editor = page.locator(".code");
+  // Until it is dragged, the editor panel takes most of the page's height
+  // (`EDITOR_SHARE`), and the views below the rest.
+  const editorPanel = (await page.locator(".page:not([hidden]) .editor-panel").boundingBox())!;
+  const workbench = (await page.locator(".page:not([hidden]) main.workbench").boundingBox())!;
+  expect(Math.abs(editorPanel.height - (workbench.height - 6) * 0.7)).toBeLessThan(3);
   const tall = (await editor.boundingBox())!.height;
   await page.getByRole("separator", { name: "Resize the editor" }).focus();
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
   expect((await editor.boundingBox())!.height).toBe(tall - 32);
+  // A double-click on the splitter goes back to the share of the page.
+  await page.getByRole("separator", { name: "Resize the editor" }).dispatchEvent("dblclick");
+  expect((await editor.boundingBox())!.height).toBe(tall);
+  await page.getByRole("separator", { name: "Resize the editor" }).focus();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
 
   // The explorer's sections: History under the project's files, dragged
   // taller, then collapsed to its head, and moved above the files.

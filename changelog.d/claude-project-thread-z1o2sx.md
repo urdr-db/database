@@ -1,0 +1,1 @@
+- `studio`: the query editor now takes 70% of the page's height by default, leaving the rest to results, problems and the other views below, and follows the window until its splitter is dragged. A dragged height is still kept between visits; a double-click on the splitter goes back to the default.
