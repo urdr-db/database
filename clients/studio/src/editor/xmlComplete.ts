@@ -33,6 +33,19 @@ const ATTRIBUTE = /([^\s=>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 
 /** The element names, children and attributes `text` uses. */
 export function namesIn(text: string): ElementSpec[] {
+  if (lastNames?.text === text) return lastNames.out;
+  const out = readNames(text);
+  lastNames = { text, out };
+  return out;
+}
+
+/** The text `namesIn` last read, and its names: suggestions, hover cards
+ * and quick fixes (one per schema problem) ask for the same text many
+ * times over, and a large document takes long to read. Shared, so callers
+ * must not change it. */
+let lastNames: { text: string; out: ElementSpec[] } | undefined;
+
+function readNames(text: string): ElementSpec[] {
   const seen = new Map<string, Seen>();
   const get = (name: string) => {
     let s = seen.get(name);
@@ -177,12 +190,17 @@ function merge(schema: ElementSpec[], seen: ElementSpec[]): ElementSpec[] {
 /** The elements a document tab knows: the schema's, written as the text
  * names them, merged with the names the text itself uses. */
 export function elementSpecs(text: string, schema: SchemaOutline | undefined): ElementSpec[] {
+  if (lastSpecs?.text === text && lastSpecs.schema === schema) return lastSpecs.out;
   let elements = namesIn(text);
   // Without a root yet, any name may start the document.
-  if (!elements.some((e) => e.top)) for (const e of elements) (e as { top?: boolean }).top = true;
+  if (!elements.some((e) => e.top)) elements = elements.map((e) => ({ ...e, top: true }));
   if (schema?.found) elements = merge(outlineNames(schema, text), elements);
+  lastSpecs = { text, schema, out: elements };
   return elements;
 }
+
+/** The last `elementSpecs`, for the same reason as `lastNames`. */
+let lastSpecs: { text: string; schema: SchemaOutline | undefined; out: ElementSpec[] } | undefined;
 
 /** An element "Surround with Tags" offers. */
 export interface ElementChoice {
@@ -225,19 +243,28 @@ export function elementChoices(text: string, from: number, to: number, schema: S
   return out.sort((a, b) => Number(b.fits) - Number(a.fits) || a.name.localeCompare(b.name));
 }
 
+/** Texts longer than this reuse names read up to `STALE_FOR` ms before,
+ * rather than reading the whole text again on every key. */
+const STALE_FROM = 256 * 1024;
+const STALE_FOR = 3000;
+
 /** The completion source of document tabs; `outline` gives the schema's
  * outline when the server has described it. */
 export function documentCompletions(outline: () => SchemaOutline | undefined = () => undefined): CompletionSource {
-  const sources = new WeakMap<Text, { outline: SchemaOutline | undefined; elements: ElementSpec[]; source: CompletionSource }>();
+  let last: { doc: Text; at: number; outline: SchemaOutline | undefined; elements: ElementSpec[]; source: CompletionSource } | undefined;
   const analyses = new WeakMap<Text, Analysis>();
   return (ctx) => {
     const schema = outline();
-    let known = sources.get(ctx.state.doc);
-    if (!known || known.outline !== schema) {
-      const elements = elementSpecs(ctx.state.doc.toString(), schema);
-      known = { outline: schema, elements, source: completeFromSchema(elements, []) };
-      sources.set(ctx.state.doc, known);
+    const doc = ctx.state.doc;
+    // The names are read from the whole text. In a large text that takes
+    // tens of milliseconds, too long to do again on every key: the names
+    // read a moment ago serve while typing goes on.
+    const fresh = last && last.outline === schema && (last.doc === doc || (doc.length > STALE_FROM && Date.now() - last.at < STALE_FOR));
+    if (!fresh) {
+      const elements = elementSpecs(doc.toString(), schema);
+      last = { doc, at: Date.now(), outline: schema, elements, source: completeFromSchema(elements, []) };
     }
+    const known = last!;
     // An attribute's value, read from the text: the syntax tree does not
     // see one in a tag that is not closed yet, as while typing.
     const line = ctx.state.doc.lineAt(ctx.pos);

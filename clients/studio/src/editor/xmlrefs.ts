@@ -383,6 +383,26 @@ const pointerProblems = new WeakSet<Problem>();
  * validation reports itself. */
 const dtdProblems = new WeakSet<Problem>();
 
+/** What `mergeProblems` needs to know of a reference problem: whether it
+ * is about a TEI pointer, or about an attribute the DTD declares. Kept
+ * with the problem when it is copied, as from a worker. */
+export interface ReferenceKinds {
+  pointer?: boolean;
+  dtd?: boolean;
+}
+
+/** The kinds of the reference problem `p`, to copy it with. */
+export function referenceKinds(p: Problem): ReferenceKinds {
+  return { pointer: pointerProblems.has(p) || undefined, dtd: dtdProblems.has(p) || undefined };
+}
+
+/** Marks a copy of a reference problem with the kinds of its original. */
+export function markReference(p: Problem, kinds: ReferenceKinds): Problem {
+  if (kinds.pointer) pointerProblems.add(p);
+  if (kinds.dtd) dtdProblems.add(p);
+  return p;
+}
+
 /** Problems with the ids and references in `text`, in document order. */
 export function checkReferences(text: string): Problem[] {
   const a = analyse(text);

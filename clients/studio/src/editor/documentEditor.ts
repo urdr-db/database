@@ -14,8 +14,9 @@ import { pathAt } from "./elements";
 import { SCAN_LIMIT } from "./xmlComplete";
 import { highlighter } from "./highlight";
 import { editorTheme } from "./QueryEditor";
-import { checkWellFormed, type Problem } from "./xmlcheck";
-import { checkReferences, mergeProblems } from "./xmlrefs";
+import type { Problem } from "./xmlcheck";
+import { mergeProblems } from "./xmlrefs";
+import { quickCheck, warmQuickCheck } from "./quickCheck";
 import { completion } from "./complete";
 import { commonActions, editingKeys } from "./keys";
 import { presetKeys } from "./keymaps";
@@ -162,6 +163,7 @@ export const CHECK_DELAY = 400;
  * ref, so that the state stays valid while the workbench re-renders. */
 export function documentExtensions(handlers: { current: DocumentHandlers }, tab: number): Extension[] {
   let pathTimer: ReturnType<typeof setTimeout> | undefined;
+  warmQuickCheck();
   return [
     lineNumbers(),
     foldGutter({ openText: "▾", closedText: "▸" }),
@@ -209,10 +211,15 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     ]),
     linter(
       async (view): Promise<Diagnostic[]> => {
-        const text = view.state.doc.toString();
-        let problems = checkWellFormed(text);
+        const doc = view.state.doc;
+        const text = doc.toString();
+        // Off the page's thread, so that a large text does not freeze it.
+        const quick = await quickCheck(text, !!handlers.current.checkReferences?.(tab));
+        // A newer edit has its own check coming.
+        if (view.state.doc !== doc) return [];
+        let problems = quick.wellFormed;
         if (!problems.length) {
-          const references = handlers.current.checkReferences?.(tab) ? checkReferences(text) : [];
+          const references = quick.references;
           let schema: Problem[] = [];
           // The schema languages the server checked in, which may cover
           // some of the reference checks.
@@ -225,7 +232,7 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
               schema = [];
             }
             // A newer edit has its own check coming.
-            if (view.state.doc.toString() !== text) return [];
+            if (view.state.doc !== doc) return [];
           }
           problems = mergeProblems(schema, references, languages);
           // Quick fixes, from the schema's outline at each schema problem.
