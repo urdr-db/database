@@ -35,7 +35,7 @@ import {
   type TransformResult,
   type ValidationReport,
 } from "@urdr/client";
-import { BACKUPS, DOCUMENTS, EMPTY_COLLECTIONS, grantsOf, INDEXES, LETTER_OUTLINE, PLAN, ROLES, SANDBOX, SCHEMAS, serverLog, USERS } from "./fixtures";
+import { BACKUPS, DOCUMENTS, EMPTY_COLLECTIONS, grantsOf, INDEXES, LANGS, LETTER_OUTLINE, PLAN, ROLES, SANDBOX, SCHEMAS, serverLog, USERS } from "./fixtures";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -295,7 +295,12 @@ class DesignServer {
     this.record("Validate", { database, path });
     if (!named) return { status: "no-schema", schemas: [], issues: [], note: "the document names no schema", languages: [], httpSchemas: [] };
     // The sample letter's schema wants a dateline in every opener.
-    const issues = text.includes("<opener>") && !text.includes("<dateline>") ? [{ severity: "error", message: "element opener is missing dateline", line: 1, column: 1 }] : [];
+    const issues: object[] = text.includes("<opener>") && !text.includes("<dateline>") ? [{ severity: "error", message: "element opener is missing dateline", line: 1, column: 1 }] : [];
+    // And an xml:lang the outline does not list, named by its path as
+    // the server names it.
+    for (const { path, value } of langAttributes(text)) {
+      if (!LANGS.includes(value)) issues.push({ severity: "error", message: `the value '${value}' of attribute 'xml:lang' is not valid`, path, constraint: "", language: "relax-ng" });
+    }
     return {
       status: issues.length ? "invalid" : "valid",
       schemas: [named],
@@ -835,4 +840,26 @@ export function designClient(user: string): Client {
       return () => Promise.reject(new Error(`the design stand-in has no ${prop}: add it to src/design/client.ts`));
     },
   }) as unknown as Client;
+}
+
+/** The xml:lang attributes in `text`, each with its path as validators
+ * give it (`/TEI[1]/text[1]/@xml:lang`). */
+function langAttributes(text: string): { path: string; value: string }[] {
+  const found: { path: string; value: string }[] = [];
+  const stack: { name: string; counts: Map<string, number> }[] = [{ name: "", counts: new Map() }];
+  for (const m of text.matchAll(/<(\/?)([A-Za-z_][\w.:-]*)([^>]*?)(\/?)>/g)) {
+    const [, close, name, rest, empty] = m;
+    if (close) {
+      stack.pop();
+      continue;
+    }
+    const counts = stack[stack.length - 1]!.counts;
+    const n = (counts.get(name!) ?? 0) + 1;
+    counts.set(name!, n);
+    const path = [...stack.slice(1).map((s) => s.name), `${name}[${n}]`].join("/");
+    const lang = /xml:lang="([^"]*)"/.exec(rest!);
+    if (lang) found.push({ path: `/${path}/@xml:lang`, value: lang[1]! });
+    if (!empty) stack.push({ name: `${name}[${n}]`, counts: new Map() });
+  }
+  return found;
 }

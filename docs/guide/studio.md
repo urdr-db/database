@@ -202,6 +202,11 @@ Schema's `xs:documentation`), as the Urðr-XML VS Code extension does.
 Pointing at a marked problem shows its message, with a short label
 under it saying what kind of problem it is: **well-formedness**,
 **references**, **schema**, or a query's error code.
+When the problem is on an attribute or an element's name, it shows at
+the top of that card instead, with its quick fixes as buttons ("Use
+`de`"); click one to apply it. The values or contents fold under "Show
+all … allowed values". Applying a fix or picking a value changes the
+text under the pointer and leaves your view and cursor where they were.
 
 ### Changing documents with a query
 

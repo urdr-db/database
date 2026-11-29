@@ -67,6 +67,13 @@ const DOC_SCHEMA = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
   </xs:complexType></xs:element>
 </xs:schema>`;
 
+/** A paragraph whose lang takes a few values. */
+const VALUES_SCHEMA = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="p"><xs:complexType mixed="true"><xs:attribute name="lang" use="required"><xs:simpleType>
+    <xs:restriction base="xs:string"><xs:enumeration value="cs"/><xs:enumeration value="de"/><xs:enumeration value="en"/><xs:enumeration value="la"/><xs:enumeration value="cs-x-middle"/></xs:restriction>
+  </xs:simpleType></xs:attribute></xs:complexType></xs:element>
+</xs:schema>`;
+
 const DOC = `<p xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="p.xsd">Dear <name>Ann</name> and all</p>`;
 
 /** A list of people that another document points into. */
@@ -89,6 +96,7 @@ async function openDoc(page: Page) {
     await c.storeDocument("elements", "box/one.xml", DOC);
     await c.storeDocument("elements", "box/persons.xml", PERSONS);
     await c.storeDocument("elements", "box/doc.xsd", DOC_SCHEMA);
+    await c.storeDocument("elements", "box/v.xsd", VALUES_SCHEMA);
   }
   await c.close();
 
@@ -408,4 +416,43 @@ test("quick fixes for schema problems: a required attribute, an element the pare
   await rename.click();
   await expect.poll(() => text(page)).toBe(`${head}Dear <hi rend="">Ann</hi> and <name>Bo</name></p>`);
   await expect(checks.locator(".message.problem")).toHaveCount(0);
+});
+
+test("hover card: a problem on an attribute with its quick fixes, the values folded under it", async ({ page }) => {
+  await openDoc(page);
+  // Long enough to scroll, with the cursor at the end, far from the problem.
+  const filler = Array.from({ length: 120 }, (_, i) => `<!-- line ${i} -->`).join("\n");
+  const doc = `<p xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="v.xsd" lang="cze">Dear</p>\n${filler}`;
+  await setDoc(page, doc, filler);
+  const scroller = page.locator(".cm-scroller");
+  const card = page.locator(".cm-attrHint");
+
+  // The outline, and so the fixes, come after the first check.
+  await expect
+    .poll(
+      async () => {
+        await scroller.evaluate((s) => (s.scrollTop = 0));
+        await page.mouse.move(0, 0);
+        await hoverAt(page, 'lang="cze"', 1);
+        await card.waitFor({ timeout: 1_000 }).catch(() => undefined);
+        return (await card.isVisible()) && (await card.locator(".cm-attrHint-fix").count()) > 0;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+
+  // One card: the problem first, its fixes as buttons, the editor's own
+  // problem box hidden; the allowed values fold behind a button.
+  await expect(card.locator(".cm-attrHint-problem")).toContainText("cze");
+  await expect(page.locator(".cm-tooltip-lint")).toBeHidden();
+  await expect(card.getByRole("button", { name: "cs-x-middle" })).toBeHidden();
+  await card.getByRole("button", { name: /^Show all 5 allowed values/ }).click();
+  // Sorted, in even columns; the long value spans two.
+  await expect(card.locator(".cm-attrHint-value")).toHaveText(["cs", "cs-x-middle", "de", "en", "la"]);
+
+  // A fix changes the value where the pointer is, and the view stays.
+  const top = await scroller.evaluate((s) => s.scrollTop);
+  await card.locator(".cm-attrHint-fix").filter({ hasText: /^Use / }).first().click();
+  await expect.poll(() => text(page)).toMatch(/ lang="(cs|de|en|la)">Dear/);
+  expect(await scroller.evaluate((s) => s.scrollTop)).toBe(top);
 });

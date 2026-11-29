@@ -105,13 +105,16 @@ export function problemRange(state: EditorState, p: Problem): { from: number; to
 const fixedText = new WeakMap<Fix, Text>();
 
 /** Applies a quick fix, if the text is still the one it was made for;
- * false when it changed since, and the problems are checked again. */
+ * false when it changed since, and the problems are checked again. The
+ * view shows the fixed text, not the cursor: a fix picked in the hover
+ * card is where the pointer is, and the cursor may be far from it. */
 export function applyFix(view: EditorView, fix: Fix): boolean {
   if (fixedText.get(fix) !== view.state.doc) {
     recheck(view);
     return false;
   }
-  view.dispatch({ changes: fix.changes, userEvent: "input.fix", scrollIntoView: true });
+  const at = fix.changes.length ? Math.min(...fix.changes.map((c) => c.from)) : view.state.selection.main.head;
+  view.dispatch({ changes: fix.changes, userEvent: "input.fix", effects: EditorView.scrollIntoView(at, { y: "nearest" }) });
   view.focus();
   return true;
 }
