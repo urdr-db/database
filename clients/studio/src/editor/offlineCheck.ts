@@ -10,8 +10,10 @@
 // validator checks again. A project's own file comes first; else a web
 // address is downloaded over https and kept (decision
 // `offline-validation`). An `http:` address is fetched over https, since
-// a browser refuses plain http on a secure page. A hint that names a TEI
-// ODD names the RELAX NG schema it compiles to instead (`odd.ts`).
+// a browser refuses plain http on a secure page. The desktop app's window
+// may contact only the app, so there the app downloads it (`desktop.ts`).
+// A hint that names a TEI ODD names the RELAX NG schema it compiles to
+// instead (`odd.ts`).
 
 import type { SchemaOutline } from "@urdr/client";
 import { readFile } from "../lib/projects";
@@ -19,6 +21,8 @@ import type { Op } from "../validator/worker";
 import { compileOdd, ODD_RNG, rewriteOddModels, shippedFile, TEI_SCHEME, teiFile } from "./odd";
 import { normalizeOutline, outputSchemas, SCHEMAS_SCHEME, SHIPPED_PARTS, stylesheetOutline, XHTML_NS } from "./xslComplete";
 import { VALIDATOR_BUILT } from "../validator/available";
+import { DESKTOP } from "../lib/app";
+import { downloadSchema } from "../lib/desktop";
 
 /** One issue, as the server's `Validate` reports it. */
 export interface OfflineIssue {
@@ -113,17 +117,44 @@ async function download(url: string): Promise<Found> {
   const cache = "caches" in globalThis ? await caches.open(CACHE).catch(() => undefined) : undefined;
   const kept = await cache?.match(url);
   if (kept) return { text: await kept.text() };
-  try {
-    const response = await fetch(url, { credentials: "omit" });
-    if (!response.ok) return { missing: `${url} answered ${response.status}` };
-    const text = await response.text();
-    await cache?.put(url, new Response(text, { headers: { "content-type": "text/plain" } })).catch(() => undefined);
-    return { text };
-  } catch {
-    // A site without https, one that does not let browsers download from
-    // it (no CORS), or no network.
-    return { missing: `${url} could not be downloaded; add the schema to the project instead` };
+  let text: string;
+  if (DESKTOP) {
+    try {
+      text = await downloadSchema(url);
+    } catch (e) {
+      return { missing: `${url} ${e instanceof Error ? e.message : String(e)}; add the schema to the project instead` };
+    }
+  } else {
+    try {
+      const response = await fetch(url, { credentials: "omit" });
+      if (!response.ok) return { missing: `${url} answered ${response.status}` };
+      text = await response.text();
+    } catch {
+      // A site without https, one that does not let browsers download from
+      // it (no CORS), or no network.
+      return { missing: `${url} could not be downloaded; add the schema to the project instead` };
+    }
   }
+  await cache?.put(url, new Response(text, { headers: { "content-type": "text/plain" } })).catch(() => undefined);
+  return { text };
+}
+
+/** The note a check ends with: the validator's, then why each address it
+ * needed was missing. The validator says "the schema X was not found"
+ * once for each place a document names X; when Studio knows why X is
+ * missing, that reason says it better, so those go, and each note is said
+ * once. */
+export function joinNotes(note: string, missing: Map<string, string>): string {
+  const explained = new Set<string>();
+  for (const uri of missing.keys()) {
+    explained.add(uri);
+    explained.add(uri.replace(/^http:/i, "https:"));
+  }
+  const notes = [...note.split("; "), ...missing.values()].filter((n) => {
+    const m = /^the schema (.+) was not found$/.exec(n);
+    return n !== "" && !(m && explained.has(m[1]!));
+  });
+  return [...new Set(notes)].join("; ");
 }
 
 /** Checks `text`, the project file at `path`, against the schemas it names.
@@ -138,10 +169,9 @@ export async function checkOffline(project: string, path: string, text: string):
     if ("error" in answer) throw new Error(answer.error.message);
     const asked = answer.needed.filter((u) => !(u in files) && !missing.has(u));
     if (asked.length === 0) {
-      const notes = [answer.note, ...missing.values()].filter(Boolean);
       // An ODD's schema is named by the ODD.
       const schemas = answer.schemas.map((u) => (u.startsWith(ODD_RNG) ? u.slice(ODD_RNG.length) : u));
-      return { status: answer.status, schemas, issues: answer.issues, note: notes.join("; "), languages: answer.languages };
+      return { status: answer.status, schemas, issues: answer.issues, note: joinNotes(answer.note, missing), languages: answer.languages };
     }
     for (const uri of asked) {
       const found = await find(project, uri);
@@ -165,7 +195,7 @@ export async function outlineOffline(project: string, path: string, text: string
     if ("error" in answer) throw new Error(answer.error.message);
     const asked = answer.needed.filter((u) => !(u in files) && !missing.has(u));
     if (asked.length === 0) {
-      const note = [answer.note, ...missing.values()].filter(Boolean).join("; ");
+      const note = joinNotes(answer.note, missing);
       return { found: answer.found, schemas: answer.schemas, elements: answer.elements, note, httpSchemas: [] };
     }
     for (const uri of asked) {

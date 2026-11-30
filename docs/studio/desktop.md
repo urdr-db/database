@@ -101,6 +101,24 @@ temporary file and renamed into place, so a crash never leaves half a file.
 
 Projects kept in the app, as in the browser, work as before.
 
+## Schemas on the web
+
+A document can name its schema by a web address, such as TEI's
+`https://tei-c.org/Vault/P5/current/xml/tei/custom/schema/xsd/tei_all.xsd`.
+Studio downloads it and checks the document in the app (decision
+`offline-validation`). In a browser, Studio downloads it itself; the app's
+window may contact nothing but the app, so there the app downloads it
+(`src-tauri/src/download.rs`), and a site's CORS rules do not matter.
+
+A download is kept small, since any page in the window could ask for
+one: `https` only, also after a redirect (at most five); a `GET` with no
+cookies or credentials; at most 64 MB, within 60 seconds; certificates
+checked against the system's authorities, with no exceptions. It goes
+through the proxy `HTTPS_PROXY` names, if any. Studio keeps what it
+downloaded, so a schema is fetched once. A schema the app cannot reach,
+such as one on a site that needs a login, is added to the project
+instead.
+
 ## Previews
 
 A stylesheet's HTML output is previewed with its styles, images and fonts

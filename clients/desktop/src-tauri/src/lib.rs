@@ -9,7 +9,9 @@
 //! - [`trust`]: self-signed certificates accepted once per server, after a
 //!   system dialog shows their fingerprint;
 //! - [`folders`]: projects kept in real folders, on every system;
-//! - [`ssh`]: connections through an SSH host, with the system's `ssh`.
+//! - [`ssh`]: connections through an SSH host, with the system's `ssh`;
+//! - [`download`]: schemas a document names on the web, which the window
+//!   may not download itself.
 //!
 //! It also serves Studio's preview page on a scheme of its own,
 //! `urdr-preview` (see `preview_page`).
@@ -17,6 +19,7 @@
 //! The app changes nothing on the server side and speaks the same protocol
 //! as Studio in a browser.
 
+pub mod download;
 pub mod folders;
 pub mod socket;
 pub mod ssh;
@@ -90,6 +93,19 @@ async fn ask_ssh(app: &AppHandle, asked: &Asked) -> Option<String> {
             .then(String::new),
         Question::Notice(_) | Question::Secret(_) => None,
     }
+}
+
+/// The client schema downloads use, or why there is none.
+struct Downloads(Result<ureq::Agent, String>);
+
+/// Downloads the schema at the `https` address `url`, as text
+/// ([`download`]).
+#[tauri::command]
+async fn schema_download(url: String, downloads: State<'_, Downloads>) -> Result<String, String> {
+    let agent = downloads.0.clone()?;
+    tauri::async_runtime::spawn_blocking(move || download::schema(&agent, &url))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Opens a WebSocket to a server, straight or through the SSH host `ssh`
@@ -343,6 +359,7 @@ pub fn run() {
         .setup(|app| {
             let config = app.path().app_config_dir().ok();
             let provider = Arc::new(rustls::crypto::ring::default_provider());
+            app.manage(Downloads(download::client(&provider)));
             app.manage(Tls {
                 roots: trust::system_roots(&provider),
                 provider,
@@ -376,6 +393,7 @@ pub fn run() {
             folder_write,
             folder_mkdir,
             folder_remove,
+            schema_download,
         ])
         .run(tauri::generate_context!())
         .expect("cannot start Urðr Studio");
