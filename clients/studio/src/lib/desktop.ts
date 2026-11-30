@@ -27,6 +27,16 @@ export function nativeMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** The schema at the `https` address `url`, as text, downloaded by the
+ * app (`clients/desktop/src-tauri/src/download.rs`): the window's policy
+ * lets it contact only the app. Throws with the reason, in words that
+ * follow the address. */
+export function downloadSchema(url: string): Promise<string> {
+  return invoke<string>("schema_download", { url }).catch((e: unknown) => {
+    throw new Error(nativeMessage(e));
+  });
+}
+
 /**
  * A WebSocket whose connection the app holds. It behaves as the parts of
  * `WebSocket` that `@urdr/client` uses do (`openSocket` there).

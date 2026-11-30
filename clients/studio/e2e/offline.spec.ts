@@ -143,6 +143,33 @@ test("the offline app checks a project file against its schema with no server", 
   await context.setOffline(false);
 });
 
+test("the offline app says once why a schema on the web could not be read", async ({ page }) => {
+  // The site refuses browsers, as one without CORS does.
+  await page.route("https://schemas.example.org/**", (route) => route.abort("accessdenied"));
+  await page.goto("./");
+  await start(page).getByRole("button", { name: "Start without a server" }).click();
+  await page.getByRole("button", { name: "New project" }).first().click();
+  await dialog(page).getByLabel("Name").fill("Web schema");
+  await dialog(page).getByRole("radio", { name: "This browser" }).click();
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+
+  await newFile(page, "letter.xml");
+  // The schema is named twice, as TEI documents often name it.
+  const xsd = "https://schemas.example.org/letters.xsd";
+  await replaceDocument(
+    page,
+    `<?xml-model href="${xsd}" schematypens="http://www.w3.org/2001/XMLSchema"?>\n` +
+      `<letters xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="${xsd}"/>`,
+  );
+  const checks = page.getByRole("region", { name: "Checks" });
+  await page.getByRole("button", { name: "Problems", exact: true }).click();
+  await expect(checks).toContainText(`${xsd} could not be downloaded; add the schema to the project instead`);
+  const text = (await checks.textContent()) ?? "";
+  expect(text).not.toContain("was not found");
+  expect(text.split(xsd).length - 1, "the address is named once").toBe(1);
+});
+
 const MAIN = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
   <xsl:include href="names.xsl"/>
   <xsl:output method="text"/>

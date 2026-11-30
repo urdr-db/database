@@ -12,7 +12,9 @@ It shows the desktop build of Studio (`npm run build:desktop` in
 - `src-tauri/src/folders.rs`: projects in folders the user picked, and
   nowhere else;
 - `src-tauri/src/ssh.rs`: connections through an SSH host, with the
-  system's `ssh -W` (`examples/fake-ssh.rs` stands in for it in tests).
+  system's `ssh -W` (`examples/fake-ssh.rs` stands in for it in tests);
+- `src-tauri/src/download.rs`: schemas a document names on the web, which
+  the window's policy does not let Studio download itself.
 
 Studio's side of these is `clients/studio/src/lib/desktop.ts`.
 
