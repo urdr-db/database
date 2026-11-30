@@ -1,8 +1,9 @@
 name: Nightly simulation
 
+# Run by hand from the Actions tab; the nightly schedule was stopped on
+# 30 Nov 2026.
+
 on:
-  schedule:
-    - cron: "43 1 * * *" # nightly, 01:43 UTC
   workflow_dispatch:
 
 permissions:

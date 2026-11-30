@@ -1,9 +1,9 @@
 name: Benchmarks
 
+# Run by hand from the Actions tab; the nightly and weekly schedules were
+# stopped on 30 Nov 2026. Give dictionary_size 1GB for the former weekly run.
+
 on:
-  schedule:
-    - cron: "17 2 * * *" # nightly, 02:17 UTC
-    - cron: "17 4 * * 0" # weekly, Sundays 04:17 UTC: 1 GB dictionary
   workflow_dispatch:
     inputs:
       dictionary_size:
@@ -23,7 +23,6 @@ env:
 jobs:
   bench:
     name: Nightly benchmarks
-    if: github.event.schedule != '17 4 * * 0'
     runs-on: ubuntu-latest
     permissions:
       # Only this job may write, and only to the bench-results branch.
@@ -85,7 +84,7 @@ jobs:
       # Only this job may write, and only to the bench-results branch.
       contents: write
     env:
-      SIZE: ${{ github.event.schedule == '17 4 * * 0' && '1GB' || inputs.dictionary_size || '100MB' }}
+      SIZE: ${{ inputs.dictionary_size || '100MB' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@1.100.0

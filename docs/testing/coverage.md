@@ -8,8 +8,8 @@ find untested code, never as a score to push up (decision
 
 ## Nightly report
 
-The `Test coverage` job in `nightly.yml` runs every night at 01:41 UTC, or
-by hand from the Actions tab:
+The `Test coverage` job in `nightly.yml` runs by hand from the Actions tab
+(its nightly schedule was stopped on 30 Nov 2026):
 
 1. `cargo llvm-cov nextest --workspace` with all test data fetched
    (`scripts/fetch-testdata.sh`), so the XSD, XML, RELAX NG, Schematron,

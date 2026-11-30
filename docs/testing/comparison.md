@@ -45,7 +45,7 @@ MySQL is a different kind of database with a different aim: it stores rows in ta
 The order of `prefix` results follows MySQL's `utf8mb4_cs_0900_ai_ci` collation, which can order a few lemmas differently from the Czech UCA collation the XML databases use; the counts, which the run checks, are the same.
 ## QT3 on BaseX and eXist-db
 
-The weekly run also measures how much of the W3C QT3 suite BaseX 13.0 and eXist-db 6.4.1 pass, so their pass rates can be charted next to Urdr's, per area of the suite (decision `qt3-references`).
+Each run also measures how much of the W3C QT3 suite BaseX 13.0 and eXist-db 6.4.1 pass, so their pass rates can be charted next to Urdr's, per area of the suite (decision `qt3-references`).
 
 **One runner and one grader for every engine.** `urdr-compare-qt3` runs Urdr's QT3 runner ([qt3.md](qt3.md)) against a server instead of Urdr's engine. Every engine gets the same pinned catalog, the same selection (the visible set when the holdout seed is available, as for Urdr's lines) and the same dependency filter, Urdr's feature list, so they all sit the same tests. Each test goes to the server as one harness query (`crates/urdr-compare/src/qt3.rs`) that:
 

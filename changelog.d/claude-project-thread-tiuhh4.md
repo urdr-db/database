@@ -1,0 +1,5 @@
+- `ci`: the nightly and weekly runs (fuzzing, coverage, crash simulations,
+  benchmarks, the 1 GB dictionary run and the BaseX/eXist-db comparison) no
+  longer run on a schedule; start them by hand from the Actions tab. The
+  daily security advisories check moved to its own `security.yml` and keeps
+  running every day.
