@@ -435,7 +435,8 @@ a copy of itself, so it opens with no network at all.
   opens the login. Once a server answers, the login shows beside the
   projects. **Hide** folds the projects instead and lists your servers in
   detail: address, user, when you last used each and whether it answers.
-  The app remembers which you folded.
+  Click one to fill the form, or right-click it to forget it. The app
+  remembers which you folded.
 - **Without a login** you edit, format and check your project files,
   including against their schemas ([Project files and their
   schemas](#project-files-and-their-schemas)), with the suggestions that

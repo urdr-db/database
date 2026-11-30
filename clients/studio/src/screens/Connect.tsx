@@ -105,6 +105,9 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
   const [opened, setOpened] = useState(false);
   // No saved server answers and there are projects: the projects take the
   // half, and the login waits behind a toggle.
+  // The projects hidden: the saved servers are listed in detail instead of
+  // as tabs.
+  const listed = !!onOffline && hidden;
   const folded = !!onOffline && !asked && !hidden && !opened && !answering && !!projects?.length;
 
   const pick = (s: SavedServer) => {
@@ -180,8 +183,16 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
 
   const form = (
     <form onSubmit={submit} aria-label="Connect to a server">
-      <h2>Connect to a server</h2>
-      {servers.length > 0 && !hidden && <ServerTabs servers={servers} current={current} onPick={pick} onNew={fresh} onMenu={serverMenu} />}
+      <div className="start-head">
+        <h2>Connect to a server</h2>
+        {listed && (
+          <button type="button" className="btn link" onClick={fresh}>
+            New server
+          </button>
+        )}
+      </div>
+      {listed && <ServerList servers={servers} answers={answers} current={current} onPick={pick} onMenu={serverMenu} />}
+      {servers.length > 0 && !listed && <ServerTabs servers={servers} current={current} onPick={pick} onNew={fresh} onMenu={serverMenu} />}
       <div className="pair">
         <label className="field">
           <span>{viaSsh ? "Address on the SSH host" : "Address"}</span>
@@ -302,17 +313,16 @@ export function Connect({ onConnected, onOffline, server, checking = false, aske
           {onOffline && hidden && (
             <>
               <button type="button" className="fold" aria-expanded={false} onClick={() => hide(false)}>
-                <Icon name="chev" size={14} />
+                <Icon name="chev" size={16} />
                 <span className="what">Your projects</span>
-                {projects && <span className="faint">{count(projects.length, "project")}</span>}
+                {projects && <span className="faint">{projectSummary(projects)}</span>}
               </button>
-              <ServerList servers={servers} answers={answers} current={current} onPick={pick} onNew={fresh} onForget={forget} />
             </>
           )}
           {onOffline && !hidden && <OfflineProjects projects={projects} full={folded} onOpen={onOffline} onHide={servers.length > 0 ? () => hide(true) : undefined} />}
           {folded ? (
-            <button type="button" className="fold" aria-expanded={false} onClick={() => setOpened(true)}>
-              <Icon name="chev" size={14} />
+            <button type="button" className="fold bottom" aria-expanded={false} onClick={() => setOpened(true)}>
+              <Icon name="chev" size={16} />
               <span className="what">Connect to a server</span>
               <span className="faint">{servers.length ? `No saved server answered · ${servers.length} saved` : "No saved servers"}</span>
             </button>
@@ -447,57 +457,56 @@ function ServerList({
   answers,
   current,
   onPick,
-  onNew,
-  onForget,
+  onMenu,
 }: {
   servers: SavedServer[];
   answers: Map<string, boolean>;
   current: string;
   onPick(s: SavedServer): void;
-  onNew(): void;
-  onForget(s: SavedServer): void;
+  onMenu(e: MouseEvent, s: SavedServer): void;
 }) {
   return (
-    <section className="server-list" aria-label="Your servers">
-      <div className="start-head">
-        <h1>Your servers</h1>
-        <button type="button" className="btn link" onClick={onNew}>
-          New server
-        </button>
-      </div>
-      <div className="saved">
-        {servers.map((s) => {
-          const answer = answers.get(keyOf(s));
-          return (
-            <div key={keyOf(s)} className="saved-line">
-              <button type="button" className="saved-row" aria-pressed={keyOf(s) === current} onClick={() => onPick(s)}>
-                <span className="badge" style={{ background: s.color }}>
-                  <Icon name="server" size={15} />
-                </span>
-                <span className="who">
-                  <span>{s.name}</span>
-                  <span>
-                    <span className="mono">{s.address}</span> · {s.user}
-                    {s.ssh && (
-                      <>
-                        {" · through "}
-                        <span className="mono">{s.ssh}</span>
-                      </>
-                    )}
-                    {s.lastUsed ? ` · used ${ago(s.lastUsed)}` : ""}
-                  </span>
-                </span>
-                <span className={answer ? "answer yes" : "answer"}>{s.ssh ? "through SSH" : answer === undefined ? "asking…" : answer ? "answering" : "not answering"}</span>
-              </button>
-              <button type="button" className="btn ghost icon" aria-label={`Forget ${s.name}`} title="Forget" onClick={() => onForget(s)}>
-                <Icon name="x" size={14} />
-              </button>
-            </div>
-          );
-        })}
-      </div>
-    </section>
+    <div className="server-list" role="group" aria-label="Your servers">
+      {servers.map((s) => {
+        const answer = answers.get(keyOf(s));
+        const state = s.ssh ? "through SSH" : answer === undefined ? "asking…" : answer ? "answering" : "not answering";
+        return (
+          <button
+            key={keyOf(s)}
+            type="button"
+            className="server-card"
+            aria-pressed={keyOf(s) === current}
+            onClick={() => onPick(s)}
+            onContextMenu={(e) => onMenu(e, s)}
+          >
+            <span className="badge" style={{ background: s.color }}>
+              <Icon name="server" size={15} />
+            </span>
+            <span className="who">
+              <span>{s.name}</span>
+              <span>
+                <span className="mono">{s.address}</span> · {s.user}
+                {s.ssh && (
+                  <>
+                    {" · through "}
+                    <span className="mono">{s.ssh}</span>
+                  </>
+                )}
+                {s.lastUsed ? ` · used ${ago(s.lastUsed)}` : ""}
+              </span>
+            </span>
+            <span className={answer || s.ssh ? "answer yes" : "answer"}>{state}</span>
+          </button>
+        );
+      })}
+    </div>
   );
+}
+
+/** "12 projects · Haller letters changed yesterday". */
+function projectSummary(projects: Project[]): string {
+  const latest = [...projects].sort((a, b) => b.updated - a.updated)[0];
+  return latest ? `${count(projects.length, "project")} · ${latest.name} changed ${ago(latest.updated)}` : count(0, "project");
 }
 
 /** Projects listed on the offline app's start screen: they open without

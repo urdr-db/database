@@ -492,6 +492,12 @@ textarea.input.mono {
   gap: 26px;
 }
 
+/* With the projects, the column starts at the top and fills the half, so
+   a folded login can sit at its foot. */
+.connect main:has(.with-projects) {
+  align-items: stretch;
+}
+
 .connect .start.with-projects {
   max-width: 600px;
 }
@@ -654,20 +660,105 @@ textarea.input.mono {
 }
 
 /* More room between a section's title and what it lists. */
-.offline-projects .start-head,
-.server-list .start-head {
+.offline-projects .start-head {
   margin-bottom: 6px;
 }
 
-.server-list {
-  margin-bottom: 8px;
-}
-
-.offline-projects,
-.server-list {
+.offline-projects {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+/* The saved servers in detail, as filled cards, with room before the
+   form under them. */
+.server-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 18px;
+}
+
+.server-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 56px;
+  padding: 0 12px 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--selected);
+  color: var(--text);
+  text-align: left;
+}
+
+.server-card:hover {
+  background: var(--hover);
+}
+
+.server-card[aria-pressed="true"] {
+  background: var(--tint);
+}
+
+.server-card .badge {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+
+.server-card .who {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.server-card .who span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-card .who > span:first-child {
+  font-weight: 600;
+}
+
+.server-card .who > span:last-child {
+  font-size: var(--sm);
+  color: var(--faint);
+}
+
+.server-card .answer {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--sm);
+  color: var(--faint);
+}
+
+.server-card .answer::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--faint);
+  opacity: 0.6;
+}
+
+.server-card .answer.yes {
+  color: var(--accent);
+}
+
+.server-card .answer.yes::before {
+  background: var(--accent);
+  opacity: 1;
 }
 
 .project-grid {
@@ -695,7 +786,7 @@ textarea.input.mono {
   padding: 0 10px;
   border: 0;
   border-radius: 10px;
-  background: var(--line);
+  background: var(--selected);
   color: var(--text);
   text-align: left;
 }
@@ -744,47 +835,40 @@ textarea.input.mono {
 .connect .fold {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 0;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  height: 48px;
+  padding: 0 14px;
   border: 0;
-  border-top: 1px solid var(--border);
-  background: transparent;
+  border-radius: 10px;
+  background: var(--selected);
   color: var(--text);
   text-align: left;
 }
 
+.connect .fold:hover {
+  background: var(--hover);
+}
+
 .connect .fold .what {
-  font-size: var(--lg);
+  flex: none;
+  font-size: var(--md);
   font-weight: 600;
 }
 
 .connect .fold .faint {
-  margin-left: auto;
-  font-size: var(--sm);
-}
-
-.server-list .saved {
-  margin: 0 -12px;
-}
-
-.saved-line {
-  display: flex;
-  align-items: center;
-}
-
-.saved-row[aria-pressed="true"] {
-  background: var(--selected);
-}
-
-.saved-row .answer {
-  margin-left: auto;
-  font-size: var(--sm);
-  color: var(--faint);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--sm);
 }
 
-.saved-row .answer.yes {
-  color: var(--ok);
+/* The folded login sits at the foot of the half. */
+.connect .fold.bottom {
+  margin-top: auto;
 }
 
 .notice {

@@ -271,13 +271,15 @@ test("the offline app's start screen folds the login away while no saved server 
 
   // Hiding the projects lists the servers in detail, and is kept.
   await start(page).getByRole("button", { name: "Hide", exact: true }).click();
-  const servers = page.getByRole("region", { name: "Your servers" });
+  const servers = page.getByRole("group", { name: "Your servers" });
   await expect(servers.getByText("answering", { exact: true })).toHaveCount(1);
   await expect(servers.getByText("not answering", { exact: true })).toHaveCount(1);
   await page.reload();
-  await expect(page.getByRole("region", { name: "Your servers" })).toBeVisible();
-  await page.getByRole("region", { name: "Your servers" }).getByRole("button", { name: "Forget Gone" }).click();
-  await expect(page.getByRole("region", { name: "Your servers" })).not.toContainText("Gone");
+  await expect(servers).toBeVisible();
+  // A right-click forgets a server, as on the tabs.
+  await servers.getByRole("button", { name: /^Gone/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Forget Gone" }).click();
+  await expect(servers).not.toContainText("Gone");
   await page.getByRole("button", { name: /^Your projects/ }).click();
 
   // Start without a server, beside the projects too, opens Studio with no
