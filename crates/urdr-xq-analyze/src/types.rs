@@ -88,6 +88,11 @@ pub(crate) fn xs_type(local: &str) -> Option<TypeKind> {
     TYPES.iter().find(|(n, _)| *n == local).map(|(_, k)| *k)
 }
 
+/// The local names of the built-in types, for "did you mean" in messages.
+pub(crate) fn xs_type_names() -> impl Iterator<Item = &'static str> {
+    TYPES.iter().map(|(n, _)| *n)
+}
+
 /// Code points with Unicode digit value zero (general category `Nd`), the
 /// valid values of the `zero-digit` decimal-format property.
 pub(crate) const ZERO_DIGITS: &[u32] = &[

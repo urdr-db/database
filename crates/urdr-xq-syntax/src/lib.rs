@@ -16,6 +16,7 @@ pub mod lexer;
 pub mod parser;
 pub mod printer;
 pub mod span;
+pub mod suggest;
 pub mod token;
 pub mod version;
 

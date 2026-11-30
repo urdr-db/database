@@ -61,14 +61,20 @@ fn variables() {
             .message()
             .to_owned()
     };
-    assert_eq!(message("$x"), "the variable $x is not declared");
+    // It then says how to bind it.
+    let advice = ". Bind it with let or for, or declare it with declare variable, \
+                  before it is used";
+    assert_eq!(
+        message("$x"),
+        format!("the variable $x is not declared{advice}")
+    );
     assert_eq!(
         message("$err:code"),
-        "the variable $err:code is not declared"
+        format!("the variable $err:code is not declared{advice}")
     );
     assert_eq!(
         message("$Q{urn:u}x"),
-        "the variable $Q{urn:u}x is not declared"
+        format!("the variable $Q{{urn:u}}x is not declared{advice}")
     );
     assert_eq!(
         code("declare variable $a := 1; declare variable $a := 2; 1"),
@@ -233,10 +239,7 @@ fn unknown_fulltext_functions_point_to_ft_search() {
     };
     let (code, text) = message("//lemma[ft:query(., 'vesm*')]");
     assert_eq!(code, "XPST0017");
-    assert!(
-        text.contains("no function Q{urn:urdr:ft}query with 2 argument(s)"),
-        "{text}"
-    );
+    assert!(text.contains("there is no function ft:query()"), "{text}");
     assert!(text.contains("write ft:search(//lemma, $q)"), "{text}");
     let (code, text) = message("ft:query-field('title', 'x')");
     assert_eq!(code, "XPST0017");

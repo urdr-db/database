@@ -240,7 +240,10 @@ fn static_errors_of_expressions_have_places() {
         "<xsl:stylesheet {XSL} version=\"3.0\">\n  <xsl:template name=\"t\">\n    <xsl:value-of select=\"1,\n      $nope\"/>\n  </xsl:template>\n</xsl:stylesheet>"
     ));
     assert_eq!(err.code(), "XPST0008");
-    assert_eq!(err.message(), "the variable $nope is not declared");
+    assert_eq!(
+        err.message(),
+        "the variable $nope is not declared. Declare it with xsl:variable or xsl:param before it is used, or bind it with let or for in the expression"
+    );
     let at = err.location().unwrap();
     assert_eq!(
         (at.uri.as_str(), at.line, at.column),
@@ -252,7 +255,10 @@ fn static_errors_of_expressions_have_places() {
         "<xsl:stylesheet {XSL} version=\"3.0\" xmlns:err=\"http://www.w3.org/2005/xqt-errors\">\n  <xsl:template match=\"/\">\n    <a b=\"x{{$err:code}}\"/>\n  </xsl:template>\n</xsl:stylesheet>"
     ));
     assert_eq!(err.code(), "XPST0008");
-    assert_eq!(err.message(), "the variable $err:code is not declared");
+    assert_eq!(
+        err.message(),
+        "the variable $err:code is not declared. Declare it with xsl:variable or xsl:param before it is used, or bind it with let or for in the expression"
+    );
     assert_eq!(err.location().unwrap().line, 3);
     // In a pattern.
     let err = prepared(&format!(
@@ -965,4 +971,93 @@ fn a_static_variable_s_function_reads_other_static_variables() {
         )
         .unwrap();
     assert_eq!(cache.len(), 1);
+}
+
+/// Static errors say how to fix the mistake: "did you mean" for a
+/// misspelt element, attribute, template or variable, where an element
+/// belongs, and how to declare a prefix; a module that is not
+/// well-formed XML has a place.
+#[test]
+fn static_errors_say_how_to_fix_them() {
+    let error = |body: &str| {
+        let text = format!("<xsl:stylesheet {XSL} version=\"3.0\">{body}</xsl:stylesheet>");
+        let e = match read(&text) {
+            Err(e) => e,
+            Ok(s) => urdr_xslt::prepare(&s, None).expect_err("expected a static error"),
+        };
+        (e.code().to_owned(), e.message().to_owned())
+    };
+    let message = |body: &str| error(body).1;
+    assert_eq!(
+        error(r#"<xsl:template match="/"><xsl:valueof select="1"/></xsl:template>"#),
+        (
+            "XTSE0010".to_owned(),
+            "xsl:valueof is not an XSLT instruction. Did you mean xsl:value-of?".to_owned()
+        )
+    );
+    assert_eq!(
+        message(r#"<xsl:templat match="/"/>"#),
+        "xsl:templat is not an XSLT element. Did you mean xsl:template?"
+    );
+    assert_eq!(
+        message(r#"<xsl:value-of select="1"/>"#),
+        "xsl:value-of is not allowed at the top level: it is an instruction, so it belongs \
+         inside a template or function"
+    );
+    assert_eq!(
+        message(r#"<xsl:template match="/"><xsl:output method="xml"/></xsl:template>"#),
+        "xsl:output is not allowed here, in xsl:template: it is a top-level declaration, so \
+         it belongs directly in xsl:stylesheet"
+    );
+    assert_eq!(
+        message(r#"<xsl:template match="/"><xsl:value-of selec="1"/></xsl:template>"#),
+        "xsl:value-of cannot have the attribute selec. Did you mean select?"
+    );
+    assert_eq!(
+        message(r#"<xsl:template><xsl:value-of select="1"/></xsl:template>"#),
+        "xsl:template needs a match attribute (to apply it to nodes) or a name attribute \
+         (to call it with xsl:call-template)"
+    );
+    assert_eq!(
+        message(
+            r#"<xsl:template name="header"/><xsl:template match="/"><xsl:call-template name="haeder"/></xsl:template>"#
+        ),
+        "no template is named haeder. Did you mean header?"
+    );
+    assert_eq!(
+        message(
+            r#"<xsl:variable name="title" select="1"/><xsl:template match="/"><xsl:value-of select="$titel"/></xsl:template>"#
+        ),
+        "the variable $titel is not declared. Did you mean $title?"
+    );
+    assert_eq!(
+        message(r#"<xsl:template match="tei:p"/>"#),
+        "namespace prefix 'tei' is not declared. Declare it on xsl:stylesheet, or on an \
+         element around this one: xmlns:tei=\"http://www.tei-c.org/ns/1.0\""
+    );
+    assert_eq!(
+        message(r#"<xsl:template match="/"><xsl:value-of select="tei:p"/></xsl:template>"#),
+        "namespace prefix 'tei' is not declared. Declare it on xsl:stylesheet, or on an \
+         element around this one: xmlns:tei=\"http://www.tei-c.org/ns/1.0\""
+    );
+    // An expression in a stylesheet is no query.
+    assert_eq!(
+        message(r#"<xsl:template match="/"><xsl:value-of select="1 +"/></xsl:template>"#),
+        "expected an expression, found end of expression. The expression ends too early: \
+         something is missing at its end"
+    );
+    let e = read(&format!(
+        "<xsl:stylesheet {XSL} version=\"3.0\">\n<xsl:template match=\"/\">\n  <p>\n</xsl:template>\n</xsl:stylesheet>"
+    ))
+    .unwrap_err();
+    assert_eq!(e.code(), "XTSE0165");
+    let at = e.location().expect("a place");
+    assert_eq!((at.uri.as_str(), at.line), ("file:///s/main.xsl", 4));
+    assert_eq!(code(&format!("<xsl:stylesheet {XSL}/>")), "XTSE0010");
+    assert_eq!(
+        read(&format!("<xsl:stylesheet {XSL}/>"))
+            .unwrap_err()
+            .message(),
+        "xsl:stylesheet must have a version attribute: add version=\"3.0\""
+    );
 }

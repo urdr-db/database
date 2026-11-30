@@ -277,6 +277,22 @@ fn to_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// The line and column, from 1, of byte `at` of `text`; the column
+/// counts characters.
+fn line_column(text: &[u8], at: usize) -> (u32, u32) {
+    let before = &text[..at.min(text.len())];
+    let line = before.iter().filter(|b| **b == b'\n').count() + 1;
+    let start = before
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |n| n + 1);
+    let column = String::from_utf8_lossy(&before[start..]).chars().count() + 1;
+    (
+        u32::try_from(line).unwrap_or(u32::MAX),
+        u32::try_from(column).unwrap_or(u32::MAX),
+    )
+}
+
 /// Reads one stylesheet module. `file` is its index in the source map;
 /// `uri` is its base URI. With `xml11`, a module that declares
 /// `version="1.1"` is read by the XML 1.1 rules.
@@ -297,7 +313,17 @@ pub fn read_module(
         xml11,
         ..ParseOptions::default()
     };
+    // The parser counts from after a byte order mark.
+    let skip = if text.starts_with("\u{feff}".as_bytes()) {
+        3
+    } else {
+        0
+    };
     let not_xml = |e: &urdr_xml_parse::XmlError| {
+        let at = usize::try_from(e.offset())
+            .unwrap_or(usize::MAX)
+            .saturating_add(skip);
+        let (line, column) = line_column(text, at);
         XsltError::new(
             "XTSE0165",
             format!(
@@ -305,6 +331,11 @@ pub fn read_module(
                 e.message()
             ),
         )
+        .at(Some(Location {
+            uri: uri.to_owned(),
+            line,
+            column,
+        }))
     };
     let mut parser = Parser::from_bytes(text, options).map_err(|e| not_xml(&e))?;
     // A byte order mark is not counted in parser positions.

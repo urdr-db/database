@@ -12,6 +12,7 @@ use crate::chars::{eol, is_name_char, is_name_start};
 use crate::error::SyntaxError;
 use crate::lexer::{Language, Lexer, Mode};
 use crate::span::Span;
+use crate::suggest;
 use crate::token::{Token, TokenKind as K};
 use crate::version::Version;
 
@@ -188,6 +189,69 @@ struct Parser<'s> {
 
 fn syntax(span: Span, message: impl Into<String>) -> SyntaxError {
     SyntaxError::new("XPST0003", message, span)
+}
+
+/// Where the last bracket `open` that is never closed starts in `src`,
+/// skipping string literals and comments; `None` when brackets of
+/// another kind are left open after it, or when the text is too
+/// irregular to tell (element constructors, for one, are not read).
+fn unclosed(src: &str, open: char) -> Option<usize> {
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut chars = src.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' | '\'' => {
+                // A string: up to the next quote of its kind (a doubled
+                // quote escapes itself and is skipped the same way).
+                chars.by_ref().find(|&(_, d)| d == c)?;
+            }
+            '(' if chars.peek().is_some_and(|&(_, d)| d == ':') => {
+                // A comment, perhaps nested.
+                chars.next();
+                let mut depth = 1;
+                let mut prev = ' ';
+                for (_, d) in chars.by_ref() {
+                    if prev == '(' && d == ':' {
+                        depth += 1;
+                        prev = ' ';
+                        continue;
+                    }
+                    if prev == ':' && d == ')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                        prev = ' ';
+                        continue;
+                    }
+                    prev = d;
+                }
+            }
+            '(' | '[' | '{' => stack.push((c, i)),
+            ')' | ']' | '}' => {
+                let want = match c {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                if stack.pop()?.0 != want {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    let &(c, at) = stack.last()?;
+    (c == open).then_some(at)
+}
+
+/// The line and column of the byte offset `at` in `src`, from 1, the
+/// column counted in characters.
+fn line_column(src: &str, at: usize) -> (usize, usize) {
+    let before = &src[..at.min(src.len())];
+    let line = before.matches('\n').count() + 1;
+    let start = before.rfind('\n').map_or(0, |n| n + 1);
+    (line, before[start..].chars().count() + 1)
 }
 
 impl<'s> Parser<'s> {
@@ -374,13 +438,77 @@ impl<'s> Parser<'s> {
     }
 
     fn unexpected(&self, t: Token, expected: &str) -> SyntaxError {
-        if t.kind == K::Eof {
-            syntax(t.span, format!("expected {expected}, found end of query"))
+        let found = if t.kind == K::Eof {
+            None
         } else {
-            syntax(
-                t.span,
-                format!("expected {expected}, found '{}'", self.text(t)),
-            )
+            Some(self.text(t))
+        };
+        let mut message = match found {
+            Some(f) => format!("expected {expected}, found '{f}'"),
+            None if self.xquery => format!("expected {expected}, found end of query"),
+            None => format!("expected {expected}, found end of expression"),
+        };
+        if let Some(advice) = self.advice(t, expected, found) {
+            message.push_str(". ");
+            message.push_str(&advice);
+        }
+        syntax(t.span, message)
+    }
+
+    /// Plain words on how to fix a common slip, added to the message of
+    /// [`Parser::unexpected`]: what the parser expected says what is
+    /// wrong, this says what to write.
+    fn advice(&self, t: Token, expected: &str, found: Option<&str>) -> Option<String> {
+        let keyword = expected
+            .strip_prefix('\'')
+            .and_then(|e| e.strip_suffix('\''))
+            .filter(|e| e.chars().all(|c| c.is_ascii_lowercase() || c == '-'));
+        match (expected, found) {
+            ("':='" | "':=' or 'external'", Some("=")) => Some(
+                "Use := to give a variable its value in let and declare variable; \
+                 a single = compares two values"
+                    .to_owned(),
+            ),
+            ("'else'", _) => Some(
+                "Every if needs an else branch: write else () when nothing \
+                 should be returned otherwise"
+                    .to_owned(),
+            ),
+            (_, Some(f @ ("order" | "group"))) if keyword == Some("return") => {
+                Some(format!("Did you mean '{f} by'?"))
+            }
+            ("an expression", None) => Some(if self.xquery {
+                "The query ends too early: something is missing at its end".to_owned()
+            } else {
+                "The expression ends too early: something is missing at its end".to_owned()
+            }),
+            (_, Some(f)) if t.kind == K::Name => keyword
+                .and_then(|k| suggest::closest(f, [k]))
+                .map(|k| format!("Did you mean '{k}'?")),
+            ("an expression", Some(f @ (")" | "]" | "}"))) => {
+                let before = self.src[..t.span.start as usize].trim_end();
+                before.ends_with(',').then(|| {
+                    format!(
+                        "A value is missing after the comma: remove the comma before '{f}', \
+                         or add the missing item"
+                    )
+                })
+            }
+            ("')'" | "']'" | "'}'", None) => {
+                let open = match expected {
+                    "')'" => '(',
+                    "']'" => '[',
+                    _ => '{',
+                };
+                let at = unclosed(self.src, open)?;
+                let (line, column) = line_column(self.src, at);
+                Some(format!(
+                    "The '{open}' at line {line}, column {column} is never closed: add \
+                     {} where it should end",
+                    &expected[1..expected.len() - 1]
+                ))
+            }
+            _ => None,
         }
     }
 

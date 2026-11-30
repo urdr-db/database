@@ -960,7 +960,12 @@ impl<'s> Checker<'s> {
         }
         if e.attr("match").is_none() {
             if e.attr("name").is_none() {
-                return Err(self.err("XTSE0500", "xsl:template needs match or name", e.pos));
+                return Err(self.err(
+                    "XTSE0500",
+                    "xsl:template needs a match attribute (to apply it to nodes) or a name \
+                     attribute (to call it with xsl:call-template)",
+                    e.pos,
+                ));
             }
             for a in ["mode", "priority"] {
                 if e.attr(a).is_some() {
@@ -1071,7 +1076,19 @@ impl<'s> Checker<'s> {
         let Some(t) = self.templates.get(&n) else {
             return Err(self.err(
                 "XTSE0650",
-                format!("no template is named {}", display(&n)),
+                format!(
+                    "no template is named {}{}",
+                    display(&n),
+                    urdr_xq_syntax::suggest::closest(
+                        &n.1,
+                        self.templates
+                            .keys()
+                            .filter(|t| t.0 == n.0)
+                            .map(|t| t.1.as_str())
+                    )
+                    .map(|t| format!(". Did you mean {t}?"))
+                    .unwrap_or_default()
+                ),
                 e.pos,
             ));
         };

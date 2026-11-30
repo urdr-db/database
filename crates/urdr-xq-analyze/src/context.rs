@@ -47,6 +47,11 @@ pub struct StaticContext {
     /// besides the built-in types. This is how XPath gets a schema; an
     /// XQuery module adds those it imports (`import schema`).
     pub schema: Option<Arc<Schema>>,
+    /// The query is an XSLT stylesheet's, compiled to a query module:
+    /// messages then say how to fix a mistake in XSLT's terms
+    /// (`xsl:variable`, `xmlns:` on `xsl:stylesheet`) rather than
+    /// XQuery's. Off by default.
+    pub stylesheet: bool,
 }
 
 /// URIs of the collations every query can use.
@@ -98,6 +103,7 @@ impl StaticContext {
             decimal_formats: Vec::new(),
             xml11: false,
             update: false,
+            stylesheet: false,
             schema: None,
         }
     }

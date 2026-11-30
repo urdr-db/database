@@ -1002,7 +1002,10 @@ impl<'a, 'o> Compiler<'a, 'o> {
             return Err(self.at(
                 err(
                     "XTSE0010",
-                    format!("xsl:{} must have a version attribute", root.name.local),
+                    format!(
+                        "xsl:{} must have a version attribute: add version=\"3.0\"",
+                        root.name.local
+                    ),
                 ),
                 root.pos,
             ));
@@ -1810,13 +1813,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
                 // in forwards-compatible mode (section 3.10).
                 return Ok(());
             }
-            return Err(self.at(
-                err(
-                    "XTSE0010",
-                    format!("xsl:{local} is not allowed at the top level"),
-                ),
-                el.pos,
-            ));
+            return Err(self.at(err("XTSE0010", top_level_message(&local)), el.pos));
         }
         if local == "import-schema" {
             let import = crate::schema::SchemaImport::read(&el).map_err(|e| self.at(e, el.pos))?;
@@ -1888,7 +1885,16 @@ impl<'a, 'o> Compiler<'a, 'o> {
                 return Err(self.at(
                     err(
                         "XTSE0090",
-                        format!("xsl:{} cannot have the attribute {n}", syntax.name),
+                        format!(
+                            "xsl:{} cannot have the attribute {n}{}",
+                            syntax.name,
+                            urdr_xq_syntax::suggest::closest(
+                                n,
+                                syntax.required.iter().chain(syntax.optional).copied()
+                            )
+                            .map(|a| format!(". Did you mean {a}?"))
+                            .unwrap_or_default()
+                        ),
                     ),
                     a.pos,
                 ));
@@ -2205,18 +2211,18 @@ impl<'a, 'o> Compiler<'a, 'o> {
         let local = e.name.local.clone();
         let Some(syntax) = names::element(&local) else {
             return Err(self.at(
-                err("XTSE0010", format!("xsl:{local} is not an XSLT element")),
+                err(
+                    "XTSE0010",
+                    format!(
+                        "xsl:{local} is not an XSLT element{}",
+                        names::element_suggestion(&local, None)
+                    ),
+                ),
                 e.pos,
             ));
         };
         if place == Place::TopLevel && syntax.role != Role::Declaration {
-            return Err(self.at(
-                err(
-                    "XTSE0010",
-                    format!("xsl:{local} is not allowed at the top level"),
-                ),
-                e.pos,
-            ));
+            return Err(self.at(err("XTSE0010", top_level_message(&local)), e.pos));
         }
         self.check_attributes(&e, Some(syntax), settings)?;
         if place != Place::TopLevel {
@@ -2634,13 +2640,18 @@ impl<'a, 'o> Compiler<'a, 'o> {
                     out.push(self.unknown(el, &s)?);
                     continue;
                 }
-                return Err(self.at(
-                    err(
-                        "XTSE0010",
-                        format!("xsl:{l} is not allowed here, in xsl:{parent}"),
+                let message = match syntax {
+                    None => format!(
+                        "xsl:{l} is not an XSLT instruction{}",
+                        names::element_suggestion(l, Some(Role::Instruction))
                     ),
-                    el.pos,
-                ));
+                    Some(x) if x.role == Role::Declaration => format!(
+                        "xsl:{l} is not allowed here, in xsl:{parent}: it is a top-level \
+                         declaration, so it belongs directly in xsl:stylesheet"
+                    ),
+                    Some(_) => format!("xsl:{l} is not allowed here, in xsl:{parent}"),
+                };
+                return Err(self.at(err("XTSE0010", message), el.pos));
             }
             phase = 1;
             if let Some(x) = self.xsl_element(el, &s, Place::SequenceConstructor)? {
@@ -2967,4 +2978,21 @@ fn is_decimal(s: &str) -> bool {
     !(int.is_empty() && frac.is_empty())
         && int.bytes().all(|b| b.is_ascii_digit())
         && frac.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The message for `xsl:local` directly in `xsl:stylesheet` where it may
+/// not be: a misspelt declaration, or an instruction that belongs in a
+/// template.
+fn top_level_message(local: &str) -> String {
+    match names::element(local) {
+        None => format!(
+            "xsl:{local} is not an XSLT element{}",
+            names::element_suggestion(local, Some(Role::Declaration))
+        ),
+        Some(x) if x.role == Role::Instruction || names::also_instruction(local) => format!(
+            "xsl:{local} is not allowed at the top level: it is an instruction, so it \
+             belongs inside a template or function"
+        ),
+        Some(_) => format!("xsl:{local} is not allowed at the top level"),
+    }
 }
