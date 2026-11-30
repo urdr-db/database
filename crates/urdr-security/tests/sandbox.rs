@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use urdr_security::access::{AccessControl, AccessError, Grant, ServerPrivilege};
-use urdr_security::sandbox::{Sandbox, SandboxConfig};
+use urdr_security::sandbox::{FileError, Sandbox, SandboxConfig};
 use urdr_security::scram::ScramCredential;
 
 const PASSWORD: &str = "a long enough password";
@@ -175,4 +175,54 @@ fn bad_configurations_are_refused() {
         programs: vec![s.root.join("missing")],
         ..SandboxConfig::default()
     });
+}
+
+#[test]
+fn a_writable_folder_cannot_remove_the_servers_files_below_it() {
+    // `open` is writable and holds the server's own folder `open/data`.
+    // Writing inside `data` was always refused; naming `data` itself, or
+    // a folder holding it, must be refused too, or a query could delete or
+    // move the databases (security review, 30 Nov 2026).
+    let s = setup();
+    fs::create_dir_all(s.root.join("open/holder/data")).unwrap();
+    let open = s.root.join("open");
+    let held = s.root.join("open/holder/data");
+    let config = SandboxConfig {
+        write_folders: vec![open.clone()],
+        ..SandboxConfig::default()
+    };
+    let sandbox = Sandbox::new(&config, &[open.join("data").as_path(), held.as_path()]).unwrap();
+    let user = "files";
+    for path in [open.join("data"), open.join("holder"), held.clone()] {
+        let refused = sandbox.delete(&s.access, user, &path, true);
+        assert!(
+            matches!(refused, Err(FileError::Denied(_))),
+            "{}: {refused:?}",
+            path.display()
+        );
+        let moved = sandbox.rename(&s.access, user, &path, &open.join("moved"));
+        assert!(
+            matches!(moved, Err(FileError::Denied(_))),
+            "{}: {moved:?}",
+            path.display()
+        );
+    }
+    // Nothing can replace them: a move onto a folder lands inside it,
+    // and a move onto the protected folder itself is refused.
+    fs::write(open.join("x.xml"), "<x/>").unwrap();
+    let onto = sandbox.rename(&s.access, user, &open.join("x.xml"), &held);
+    assert!(matches!(onto, Err(FileError::Denied(_))), "{onto:?}");
+    sandbox
+        .rename(&s.access, user, &open.join("x.xml"), &open.join("holder"))
+        .unwrap();
+    assert!(s.root.join("open/holder/x.xml").is_file());
+    assert!(s.root.join("open/data/secret").is_file());
+    assert!(held.is_dir());
+    // The rest of the folder stays writable.
+    sandbox
+        .write_file(&s.access, user, &open.join("new.xml"), b"<y/>", false)
+        .unwrap();
+    sandbox
+        .delete(&s.access, user, &open.join("a.xml"), false)
+        .unwrap();
 }

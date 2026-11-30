@@ -852,6 +852,14 @@ impl Sandbox {
         let (root, inside) = self
             .writable_beneath(&resolved)
             .ok_or_else(|| self.not_writable(path))?;
+        // A folder opened for writing may hold the server's own files
+        // further down: they are not writable, and neither is any entry
+        // holding them, so a query cannot delete, move or replace the
+        // databases by naming a folder above them.
+        let target = resolved.join(name);
+        if self.protected.iter().any(|p| p.starts_with(&target)) {
+            return Err(self.not_writable(path));
+        }
         let io = |e: std::io::Error| FileError::Io(format!("{}: {e}", path.display()));
         let names = plain_names(inside).map_err(io)?;
         let dir = dir_beneath(root, &names).map_err(io)?;

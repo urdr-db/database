@@ -259,6 +259,11 @@ return file:write("/srv/urdr/export/" || $name, $letter)
 - A folder opened for writing can be read as well, and a file may be
   copied from a read-only folder into a writable one, but nothing in a
   read-only folder can be changed, moved or deleted.
+- The server's own folders (its data and security directories) are never
+  writable, even inside a folder opened for writing, and neither is any
+  folder holding them: a query cannot delete, move or replace one to
+  reach the databases. Everything else in the writable folder stays
+  writable.
 - `file:write` serializes its items as `fn:serialize` does, with the
   same parameters (`map { 'method': 'json' }`), in UTF-8 unless the map
   names an `encoding`.
