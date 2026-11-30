@@ -2020,17 +2020,7 @@ textarea.input.mono {
   color: var(--muted);
 }
 
-.cm-tooltip-lint {
-  padding: 4px;
-}
-
-.cm-diagnostic {
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-  font-family: var(--font-ui);
-  font-size: var(--sm);
-}
+/* Problem popups are drawn by src/editor/problemCard.ts. */
 
 /* ---------- find and replace (CodeMirror's search panel) ---------- */
 /* Drawn as a Studio toolbar: the fields are small inputs (.input.small),

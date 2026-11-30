@@ -12,13 +12,13 @@
 //
 // A problem the check marked on the attribute or element name shows in
 // the same card, above what the schema says, with its quick fixes as
-// buttons (design C of the hint popup): three at first, the rest behind
-// "+N more". What the schema says then folds behind a button, so the
+// buttons, drawn as everywhere else (`problemCard.ts`). What the schema says then folds behind a button, so the
 // fix comes first. The editor's own problem box is hidden while the card
 // shows, so nothing is said twice.
 import type { EditorState, Extension, Text } from "@codemirror/state";
 import { EditorView, hoverTooltip, type Tooltip, type TooltipView } from "@codemirror/view";
 import { forEachDiagnostic, type Diagnostic } from "@codemirror/lint";
+import { actButton, el, problemBlock, problemTheme, toggle } from "./problemCard";
 import { syntaxTree } from "@codemirror/language";
 import type { AttrSpec, ElementSpec } from "@codemirror/lang-xml";
 import type { SchemaOutline } from "@urdr/client";
@@ -183,13 +183,6 @@ const LABEL: Record<AttributeHint["kind"], string> = {
   any: "The schema allows any value",
 };
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
-  const e = document.createElement(tag);
-  e.className = className;
-  if (text !== undefined) e.textContent = text;
-  return e;
-}
-
 /** A problem the check marked in a card's range, where it is now. */
 interface Marked {
   diagnostic: Diagnostic;
@@ -206,104 +199,10 @@ function problemsIn(view: EditorView, from: number, to: number): Marked[] {
   return found;
 }
 
-/** How many quick fixes a problem shows before "+N more". */
-const FIXES = 3;
-
-/** A quick fix's button label: the new value or name in code, as
- * "Use <p>"; other fixes keep their title. */
-function fixLabel(name: string): (string | HTMLElement)[] {
-  const value = /^Change the value to "(.*)"$/.exec(name);
-  if (value) return ["Use ", el("code", "", value[1])];
-  const element = /^Change to (<[^>]+>)$/.exec(name);
-  if (element) return ["Use ", el("code", "", element[1])];
-  const attribute = /^Change to (\S+)$/.exec(name);
-  if (attribute) return ["Rename to ", el("code", "", attribute[1])];
-  return [name];
-}
-
-/** A button in a card that acts as the mouse goes down, before the
- * editor takes the press and moves the cursor, and also from the
- * keyboard. A click never reaches anything else: no form is sent and
- * no link is followed. */
-function actButton(className: string, label: (string | HTMLElement)[], title: string, act: () => void): HTMLButtonElement {
-  const b = el("button", className);
-  b.type = "button";
-  b.title = title;
-  b.append(...label);
-  b.addEventListener("mousedown", (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    act();
-  });
-  b.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    // A click from the keyboard (Enter or Space) has no mouse press before it.
-    if (e.detail === 0) act();
-  });
-  return b;
-}
-
-/** A link-like button that changes only the card. */
-function toggle(className: string, text: string, act: (b: HTMLButtonElement) => void): HTMLButtonElement {
-  const b = el("button", className, text);
-  b.type = "button";
-  b.addEventListener("mousedown", (e) => e.preventDefault());
-  b.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    act(b);
-  });
-  return b;
-}
-
-/** The card's problem blocks: each problem's message, cut after three
- * lines with a way to read the rest, and its quick fixes. */
+/** The card's problem blocks (`problemCard.ts`). */
 function problemBlocks(view: EditorView, problems: Marked[]): { dom: HTMLElement[]; mount: () => void } {
-  const clamps: { text: HTMLElement; more: HTMLButtonElement }[] = [];
-  const dom = problems.map(({ diagnostic: d, from, to }) => {
-    const block = el("div", `cm-attrHint-problem cm-attrHint-problem-${d.severity}`);
-    const line = el("div", "cm-attrHint-problemLine");
-    const body = el("div", "cm-attrHint-problemBody");
-    const text = el("div", "cm-attrHint-message", d.message);
-    const more = toggle("cm-attrHint-link", "Show the whole message", (b) => {
-      text.classList.remove("cm-attrHint-clamped");
-      b.remove();
-    });
-    more.hidden = true;
-    text.classList.add("cm-attrHint-clamped");
-    clamps.push({ text, more });
-    body.append(text, more);
-    line.append(el("span", "cm-attrHint-dot"), body);
-    block.append(line);
-    const actions = view.state.readOnly ? [] : (d.actions ?? []);
-    if (actions.length) {
-      const row = el("div", "cm-attrHint-fixes");
-      const buttons = actions.map((a) => actButton("cm-attrHint-fix", fixLabel(a.name), a.name, () => a.apply(view, from, to)));
-      buttons.forEach((b, i) => {
-        if (i >= FIXES) b.hidden = true;
-        row.append(b);
-      });
-      if (buttons.length > FIXES) {
-        row.append(
-          toggle("cm-attrHint-link", `+${buttons.length - FIXES} more`, (b) => {
-            for (const x of buttons) x.hidden = false;
-            b.remove();
-          }),
-        );
-      }
-      block.append(row);
-    }
-    return block;
-  });
-  return {
-    dom,
-    // Once shown: offer the rest only of a message that was cut.
-    mount: () => {
-      for (const { text, more } of clamps) more.hidden = text.scrollHeight <= text.clientHeight + 1;
-    },
-  };
+  const blocks = problems.map(({ diagnostic, from, to }) => problemBlock(view, diagnostic, () => ({ from, to })));
+  return { dom: blocks.map((b) => b.dom), mount: () => blocks.forEach((b) => b.mount()) };
 }
 
 /** Wraps `parts` behind a button when there are problems above them, so
@@ -509,49 +408,6 @@ const theme = EditorView.theme({
     cursor: "default",
   },
   ".cm-attrHint-fold:hover": { backgroundColor: "color-mix(in srgb, var(--text) 13%, transparent)" },
-  // A problem: its message and quick fixes on a tint of its severity.
-  ".cm-attrHint-problem": {
-    display: "grid",
-    gap: "8px",
-    padding: "8px 10px",
-    borderRadius: "7px",
-    "--problem": "var(--danger)",
-    backgroundColor: "color-mix(in srgb, var(--problem) 10%, transparent)",
-  },
-  ".cm-attrHint-problem-warning": { "--problem": "var(--accent-2)" },
-  ".cm-attrHint-problem-info, .cm-attrHint-problem-hint": { "--problem": "var(--accent)" },
-  ".cm-attrHint-problemLine": { display: "flex", gap: "8px", alignItems: "baseline" },
-  ".cm-attrHint-dot": { flex: "none", width: "8px", height: "8px", borderRadius: "50%", backgroundColor: "var(--problem)", transform: "translateY(-1px)" },
-  ".cm-attrHint-problemBody": { display: "grid", gap: "2px", minWidth: "0" },
-  ".cm-attrHint-message": { color: "var(--text)", lineHeight: "1.45", overflowWrap: "anywhere" },
-  ".cm-attrHint-clamped": { display: "-webkit-box", WebkitLineClamp: "3", WebkitBoxOrient: "vertical", overflow: "hidden" },
-  ".cm-attrHint-link": {
-    font: "inherit",
-    fontSize: "var(--xs)",
-    justifySelf: "start",
-    alignSelf: "center",
-    padding: "0",
-    border: "0",
-    background: "none",
-    // The accent that reads as text in both themes.
-    color: "var(--focus-border)",
-    cursor: "pointer",
-  },
-  ".cm-attrHint-link:hover": { textDecoration: "underline" },
-  ".cm-attrHint-link[hidden], .cm-attrHint-fix[hidden]": { display: "none" },
-  ".cm-attrHint-fixes": { display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" },
-  ".cm-attrHint-fix": {
-    font: "inherit",
-    lineHeight: "20px",
-    padding: "1px 8px",
-    border: "1px solid var(--border)",
-    borderRadius: "6px",
-    backgroundColor: "var(--surface)",
-    color: "var(--text)",
-    cursor: "default",
-  },
-  ".cm-attrHint-fix:hover": { borderColor: "var(--strong)", backgroundColor: "var(--hover)" },
-  ".cm-attrHint-fix code": { fontFamily: "var(--font-code)", fontSize: "12px", color: "var(--focus-border)", fontWeight: "500" },
 });
 
 /** The hover cards of document tabs, for attributes and element names;
@@ -581,5 +437,6 @@ export function attributeHover(outline: () => SchemaOutline | undefined, docs: (
       { hoverTime: 350, hideOnChange: true },
     ),
     theme,
+    problemTheme,
   ];
 }

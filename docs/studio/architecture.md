@@ -177,6 +177,14 @@ document tab shows the values the schema outline allows, the document's
 ids for a reference, or the values the document already uses, from the
 same data completion has. No server request of its own.
 
+**Problem popups** (`problemCard.ts`). Every popup that shows a problem
+draws it as one block: the attribute and element cards, CodeMirror's own
+popup for other marked text, and the gutter dot's list. For the last two,
+`problemPopups()` (used in place of `lintGutter()`) gives CodeMirror each
+problem with `renderMessage` set to the block and hides CodeMirror's own
+fix buttons and source line, so its tooltips, and the way they stay open,
+are kept.
+
 **Reaching a hover card** (`hoverCone.ts`). CodeMirror closes a hover
 card as soon as the pointer leaves the text it is about, so a card that
 opens a little away from that text closed on the way to it. Both editors
