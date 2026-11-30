@@ -333,7 +333,7 @@ Here `/etc/urdr/urdr.toml` holds the `listen`, `cert` and `key` lines
 above and the limits from the first half of this page. Leave `--hostname`
 and `--self-signed` in the `init` service as they are: they only matter
 when no certificate is given. Open the port in the firewall only to the
-networks that need it, and see [Running Urðr Studio](../studio/running.md#opening-it-to-a-network)
+networks that need it, and see [Running Urðr Studio](https://github.com/urdr-db/studio/blob/main/docs/running.md#opening-it-to-a-network)
 for the rest of the checklist before opening the server to a network.
 
 **An image without Studio.** Each release also has an image that holds
@@ -602,7 +602,7 @@ internet:
 
 The desktop app can do the rest itself: switch on **Connect through SSH**
 in its connect form, name the SSH host (`you@server`) and connect to
-`localhost:7878` ([Studio on the desktop](../studio/desktop.md#through-ssh)).
+`localhost:7878` ([Studio on the desktop](https://github.com/urdr-db/studio/blob/main/docs/desktop.md#through-ssh)).
 For the shell or Studio in the browser, keep this running on your
 computer while you work:
 
@@ -613,7 +613,7 @@ ssh -N -L 7878:localhost:7878 you@server
 Now `localhost:7878` on your computer is Urdr. The certificate names
 `localhost` (the second `--hostname` above), so it fits as it is:
 
-- **The desktop app** ([Studio on the desktop](../studio/desktop.md#certificates))
+- **The desktop app** ([Studio on the desktop](https://github.com/urdr-db/studio/blob/main/docs/desktop.md#certificates))
   connects to `localhost:7878`. The first time, it shows the
   certificate's fingerprint and asks whether to trust it; it remembers
   the answer, and warns if the certificate ever changes. Before you
@@ -638,7 +638,7 @@ are two other ways, each with a cost:
   Nobody needs a tunnel or has to trust anything by hand, and both the
   desktop app and the browser work. The port is then visible to those
   networks, so follow the checklist in
-  [Running Urðr Studio](../studio/running.md#opening-it-to-a-network).
+  [Running Urðr Studio](https://github.com/urdr-db/studio/blob/main/docs/running.md#opening-it-to-a-network).
 - **A second Caddy site for Studio**, which forwards to
   `https://urdr:7878` and trusts `certs/urdr.crt`, while Caddy gets the
   public certificate. Only the browser can use it: the desktop app and

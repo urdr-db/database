@@ -27,7 +27,7 @@ All six must pass before you open a pull request. CI runs them on Linux, macOS a
 - **Never weaken tests.** Do not edit, skip, filter or special-case conformance catalogs (QT3, XQUF, Full Text, XSLT 3.0 test suites) or the holdout tests. Do not add `#[ignore]` to make CI green. If a test looks wrong, report it.
 - **Every tool gets the feature.** A package that adds a protocol request also adds the `urdr shell` command (or `urdr` subcommand) and the `urdr-client` method, covered by its acceptance tests. The TypeScript client and Studio alone are not done (decision `tool-parity`). A new request, option or answer field also gets its line in `docs/parity/protocol-fields.txt`, saying for the shell, Rust, TypeScript, Studio and HTTP `yes`, `n/a` or `gap` (decision `tool-parity-check`). Before you open the pull request, check:
   - the shell, Rust client and TypeScript client send every new field, and show every new answer field;
-  - Studio offers it, or you filed the Studio part as follow-up work, in its own Studio-only pull request;
+  - Studio offers it, or you filed the Studio part as follow-up work in urdr-db/studio;
   - a feature that changes no protocol field but changes what tools show (a new kind of message, a new log or error detail) is shown by each tool too;
   - the HTTP API has it, unless decision `http-scope` leaves it out.
 - **No test-specific code paths.** Code must not detect that it is running a particular test.
@@ -38,9 +38,9 @@ All six must pass before you open a pull request. CI runs them on Linux, macOS a
 - **Docs move with code.** Update rustdoc and `docs/` in the same change, and add one changelog fragment in `changelog.d/` (see its README). Never edit `CHANGELOG.md` directly.
 - **Small pull requests.** One work package, or one coherent part of one, per pull request.
 
-## Studio and the core
+## Studio lives in its own repository
 
-Urðr Studio (`clients/studio`) stays separate from the database core. A pull request that changes Studio must not also change `crates/` or `spec/`; the `Studio boundary` check fails it. When Studio needs something from the server, engine, protocol or storage, propose it in its own pull request and wait for the maintainer's review. Only the maintainer's `studio: core approved` label lets a mixed pull request through; never add it yourself. The TypeScript client, docs and other files may change together with Studio.
+Urðr Studio (the web app, the offline app and the desktop app) is built and released in [urdr-db/studio](https://github.com/urdr-db/studio), which pins this repository as a git submodule (decision `studio-repository`). It builds the TypeScript client, the WebAssembly validator and the user guide from that pinned commit. Never add or change anything in the server, engine, protocol or storage just for Studio without the maintainer's approval. A change Studio needs goes here in its own pull request; once it merges, Studio moves its pin. The Studio part of "Every tool gets the feature" is a follow-up pull request in urdr-db/studio. The Docker image with Studio carries the Studio release named in `studio.lock`.
 
 ## Changes that need the maintainer's review
 

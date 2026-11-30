@@ -1,5 +1,7 @@
 # Track: Urðr Studio
 
+Since 30 Nov 2026 Studio is built in its own repository, [urdr-db/studio](https://github.com/urdr-db/studio) (decision `studio-repository`). The paths below are from before the move: `clients/studio` is now `studio/` there, `clients/desktop` is `desktop/`, and `docs/studio/` is `docs/`. New Studio work packages go there.
+
 Urðr Studio is a web client for administering Urdr and trying XQuery and XPath interactively. It runs in a browser, served from a container, and talks to the server over the Ratatoskr protocol's WebSocket transport (spec/protocol §1) through the TypeScript client `@urdr/client`. The desktop app (ST-15, `clients/desktop`) wraps the same UI.
 
 ## Design decisions

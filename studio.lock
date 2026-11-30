@@ -1,0 +1,8 @@
+# The Urðr Studio release the server's Docker image carries (decision
+# `studio-repository`). Studio is built and released in urdr-db/studio;
+# scripts/fetch-studio.sh downloads this zip, checks it against the
+# sha256 below (the line for it in that release's SHA256SUMS) and unpacks
+# it into dist/studio, which the Dockerfile copies into the image. To ship
+# a newer Studio, change both lines in a pull request.
+version=0.6.0
+sha256=TO_BE_FILLED_AFTER_STUDIO_RELEASE

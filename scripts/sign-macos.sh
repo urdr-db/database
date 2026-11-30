@@ -6,17 +6,11 @@
 #
 #   scripts/sign-macos.sh [options] TAG
 #
-# It handles two things:
-#
-#   - the server: urdr-VERSION-aarch64-apple-darwin.tar.gz and
-#     urdr-VERSION-x86_64-apple-darwin.tar.gz from the release. The `urdr`
-#     binary inside each is signed, notarized and packed again under the
-#     same name.
-#   - Urðr Studio, the desktop app: urdr-studio-VERSION-macos.app.tar.gz
-#     from the "Desktop app" workflow run for the tag's commit (it is a
-#     workflow artifact, not a release asset). It becomes the signed,
-#     notarized and stapled urdr-studio-VERSION-macos.dmg, made by
-#     clients/desktop/scripts/sign-macos.sh.
+# It signs urdr-VERSION-aarch64-apple-darwin.tar.gz and
+# urdr-VERSION-x86_64-apple-darwin.tar.gz from the release: the `urdr`
+# binary inside each is signed, notarized and packed again under the same
+# name. Urðr Studio's desktop app is signed from urdr-db/studio
+# (desktop/scripts/sign-macos.sh there; decision `studio-repository`).
 #
 # Then SHA256SUMS is updated for the new files and everything is uploaded
 # with `gh release upload --clobber`, replacing the unsigned archives.
@@ -26,11 +20,7 @@
 #                        first "Developer ID Application" in the keychain.
 #   -p, --profile NAME   notarytool keychain profile (or NOTARY_PROFILE).
 #                        Default: urdr-notary.
-#   -R, --repo O/N       Repository (default silencesys/dh--urdr).
-#   --studio FILE        Sign this urdr-studio-VERSION-macos.app.tar.gz
-#                        instead of downloading the workflow artifact.
-#   --no-studio          Sign only the server.
-#   --no-server          Sign only Studio.
+#   -R, --repo O/N       Repository (default urdr-db/database).
 #   --no-upload          Sign and notarize, but leave the release alone.
 #   -o, --out DIR        Where the signed files go (default ./signed-TAG).
 #   -h, --help           Show this help.
@@ -41,15 +31,9 @@
 # Written for the bash 3.2 that ships with macOS.
 set -euo pipefail
 
-here=$(cd "$(dirname "$0")" && pwd)
-app_signer="$here/../clients/desktop/scripts/sign-macos.sh"
-
-repo=silencesys/dh--urdr
+repo=urdr-db/database
 identity=${SIGN_IDENTITY:-}
 profile=${NOTARY_PROFILE:-urdr-notary}
-studio_file=
-do_server=true
-do_studio=true
 do_upload=true
 out=
 tag=
@@ -64,9 +48,6 @@ while [ $# -gt 0 ]; do
     -p|--profile) profile=${2:?"$1 needs a value"}; shift 2 ;;
     -R|--repo) repo=${2:?"$1 needs a value"}; shift 2 ;;
     -o|--out) out=${2:?"$1 needs a value"}; shift 2 ;;
-    --studio) studio_file=${2:?"$1 needs a value"}; shift 2 ;;
-    --no-studio) do_studio=false; shift ;;
-    --no-server) do_server=false; shift ;;
     --no-upload) do_upload=false; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) fail "unknown option $1 (see --help)" ;;
@@ -74,13 +55,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$tag" ] || { usage >&2; exit 2; }
-[ "$do_server" = true ] || [ "$do_studio" = true ] || fail "--no-server and --no-studio leave nothing to do"
 version=${tag#v}
 case "$version" in [0-9]*) ;; *) fail "expected a release tag such as v0.4.0, got $tag" ;; esac
-if [ -n "$studio_file" ]; then
-  [ -f "$studio_file" ] || fail "no such file: $studio_file"
-  studio_file=$(cd "$(dirname "$studio_file")" && pwd)/$(basename "$studio_file")
-fi
 out=${out:-$PWD/signed-$tag}
 
 # ---------------------------------------------------------------------------
@@ -93,7 +69,6 @@ done
 xcrun --find notarytool > /dev/null 2>&1 || fail "notarytool is missing: install Xcode 13 or later, or its command line tools"
 xcrun --find stapler > /dev/null 2>&1 || fail "stapler is missing: install Xcode's command line tools"
 gh auth status > /dev/null 2>&1 || fail "the GitHub CLI is not logged in: run gh auth login"
-[ "$do_studio" = false ] || [ -x "$app_signer" ] || fail "missing $app_signer: run this from a checkout of $repo"
 
 if [ -z "$identity" ]; then
   identity=$(security find-identity -v -p codesigning |
@@ -137,7 +112,7 @@ notarize() {
 }
 
 # ---------------------------------------------------------------------------
-if [ "$do_server" = true ]; then
+{
   step "Server: downloading the macOS archives"
   targets="aarch64-apple-darwin x86_64-apple-darwin"
   mkdir -p "$work/server-dl" "$work/server" "$work/notarize/urdr-$version"
@@ -177,41 +152,7 @@ if [ "$do_server" = true ]; then
     signed+=("$name.tar.gz")
     echo "$out/$name.tar.gz"
   done
-fi
-
-# ---------------------------------------------------------------------------
-if [ "$do_studio" = true ]; then
-  step "Studio: finding the desktop app"
-  if [ -z "$studio_file" ]; then
-    sha=$(gh api "repos/$repo/commits/$tag" --jq .sha) || fail "cannot find the commit of $tag"
-    run=$(gh run list --repo "$repo" --workflow desktop.yml --commit "$sha" --status success \
-      --limit 1 --json databaseId --jq '.[0].databaseId // empty') || fail "cannot list the Desktop app workflow runs"
-    [ -n "$run" ] || fail "no successful \"Desktop app\" run for $tag (commit ${sha:0:7}). Start one with
-  gh workflow run desktop.yml --repo $repo --ref $tag
-and run this again when it is green, or pass --studio FILE (or --no-studio)."
-    echo "Desktop app run $run"
-    gh run download "$run" --repo "$repo" --name urdr-studio-desktop-macOS --dir "$work/studio-dl" ||
-      fail "cannot download the macOS app from run $run. Artifacts are kept for 14 days; if it has expired, run the workflow again (see above)"
-    studio_file=$(find "$work/studio-dl" -name '*.app.tar.gz' | head -n 1)
-    [ -n "$studio_file" ] || fail "run $run has no .app.tar.gz in its urdr-studio-desktop-macOS artifact"
-  fi
-  case "$(basename "$studio_file")" in
-    "urdr-studio-$version-macos.app.tar.gz") ;;
-    *) fail "$(basename "$studio_file") is not urdr-studio-$version-macos.app.tar.gz: is it the right version?" ;;
-  esac
-  echo "$studio_file"
-
-  step "Studio: signing, notarizing and stapling"
-  mkdir -p "$work/studio"
-  (cd "$work/studio" && NOTARY_PROFILE=$profile "$app_signer" "$studio_file" "$identity") ||
-    fail "signing the desktop app failed (clients/desktop/scripts/sign-macos.sh, output above)"
-  dmg=$(find "$work/studio" -maxdepth 1 -name '*.dmg' | head -n 1)
-  [ -n "$dmg" ] || fail "clients/desktop/scripts/sign-macos.sh made no .dmg"
-  # A plain ASCII name: GitHub would turn the space in "Urðr Studio" into a dot.
-  mv "$dmg" "$out/urdr-studio-$version-macos.dmg"
-  signed+=("urdr-studio-$version-macos.dmg")
-  echo "$out/urdr-studio-$version-macos.dmg"
-fi
+}
 
 # ---------------------------------------------------------------------------
 step "Updating SHA256SUMS"

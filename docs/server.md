@@ -8,7 +8,7 @@ Browsers cannot open raw TLS connections, so the same port also accepts WebSocke
 
 A web page may open that WebSocket only from the server's own origin, `https://HOST:7878`, or from an origin listed with `--allow-origin` (decision `websocket-origin`); a page of any other site gets `403`. Clients that are not browser pages send no origin and are not affected.
 
-With `--studio DIR`, the server also serves Urðr Studio, the web app for trying queries and administering the server, at `https://HOST:7878/studio/` (decision `studio-serving`). See `docs/studio/running.md`.
+With `--studio DIR`, the server also serves Urðr Studio, the web app for trying queries and administering the server, at `https://HOST:7878/studio/` (decision `studio-serving`). See [running Studio](https://github.com/urdr-db/studio/blob/main/docs/running.md) in urdr-db/studio.
 
 > Pre-alpha. Data is stored on disk and survives restarts and crashes, but the file format may still change between builds. Queries run on the evaluator as far as it goes; unsupported constructs answer `urdr:NIMP0001`.
 
@@ -45,7 +45,7 @@ For tests and local use, `urdr init --self-signed` writes `urdr-data/tls/server.
 
 ## Docker
 
-Each release pushes an image to `ghcr.io/silencesys/urdr` (decision 73). It holds only the static `urdr` binary and a built Urðr Studio on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. The quickest start is the compose file in the repository, which does all of this and opens Studio on this machine only (`docs/studio/running.md`). By hand, initialise the volume once, then start the server:
+Each release pushes an image to `ghcr.io/silencesys/urdr` (decision 73). It holds only the static `urdr` binary and the Urðr Studio release named in `studio.lock` on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. The quickest start is the compose file in the repository, which does all of this and opens Studio on this machine only (`docs/studio/running.md`). By hand, initialise the volume once, then start the server:
 
 ```sh
 docker volume create urdr-data
@@ -60,15 +60,15 @@ Each release also pushes `ghcr.io/silencesys/urdr:VERSION-headless` (and `headle
 
 To bind-mount a host folder instead of a volume, create it owned by uid 65532 with mode `0700`, or run the container as the folder's owner with `--user`: the server refuses a data directory that other accounts can write.
 
-Building the image yourself takes the Linux binary and Studio's schema validator first (the image builds Studio, but not the server or the validator, which need Rust; `clients/studio/README.md` lists what the validator needs):
+Building the image yourself takes the Linux binary and the Urðr Studio release named in `studio.lock` first. `scripts/fetch-studio.sh` downloads that release's zip from urdr-db/studio, checks it against the SHA-256 in `studio.lock` and unpacks it into `dist/studio` (decision `studio-repository`):
 
 ```sh
 cargo build --release --locked -p urdr-server --target x86_64-unknown-linux-musl
-cargo xtask build-wasm clients/studio/src/validator/pkg
+scripts/fetch-studio.sh
 docker build -t urdr .
 ```
 
-The image installs Studio's npm packages in a layer of their own, with npm's cache kept between builds, so a rebuild after a change to Studio's code does not install them again. To put a Studio from the checkout on an image that is already built, without building the server, use `Dockerfile.studio` ("Studio on a built server image" in `docs/studio/running.md`).
+To put a Studio from a Studio checkout on an image that is already built, without building the server, use the `Dockerfile` in urdr-db/studio ([running Studio](https://github.com/urdr-db/studio/blob/main/docs/running.md)).
 
 ## Data directory
 

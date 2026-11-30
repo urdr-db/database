@@ -9,14 +9,14 @@ name: Release
 # It also packages a release (P1-26, decision 73): static `urdr` binaries,
 # the Docker image, with Studio and without it (`-headless` tags), both
 # tested with the slice 1 scenario, the npm package of
-# the TypeScript client and zips of the built Urðr Studio: one for
-# `urdr serve --studio DIR` (ST-05) and the offline app, which needs no
-# server (ST-13 part 4). A pushed `v*` tag attaches them to a draft GitHub
+# the TypeScript client. Urðr Studio is released from urdr-db/studio
+# (decision `studio-repository`); the image takes the Studio zip named in
+# studio.lock. A pushed `v*` tag attaches them to a draft GitHub
 # release and pushes the image to GHCR. A pushed `image-v*` tag is an
 # image-only release: it tests on Linux, builds the Linux binary and pushes
 # only the Docker image, with no macOS or Windows runners and no GitHub
 # release. Started by hand from the Actions tab, it builds the parts that are
-# ticked (Docker image, Studio zip, binaries, npm package); with `publish`
+# ticked (Docker image, binaries, npm package); with `publish`
 # ticked it also creates the tag `vVERSION` on the tested commit once
 # everything has passed and publishes those parts; without it, it is a dry
 # run that keeps them as workflow artifacts. With `bump` (or a `version`
@@ -41,10 +41,6 @@ on:
         description: "Docker images (with Urðr Studio, and -headless without it), pushed to GHCR"
         type: boolean
         default: true
-      studio:
-        description: "Urðr Studio zips: for urdr serve without Docker, and the offline app"
-        type: boolean
-        default: false
       binaries:
         description: "urdr binaries for Linux, macOS and Windows (also tests on macOS and Windows)"
         type: boolean
@@ -138,7 +134,6 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       publish: ${{ steps.version.outputs.publish }}
       docker: ${{ steps.version.outputs.docker }}
-      studio: ${{ steps.version.outputs.studio }}
       binaries: ${{ steps.version.outputs.binaries }}
       npm: ${{ steps.version.outputs.npm }}
       attach: ${{ steps.version.outputs.attach }}
@@ -202,7 +197,6 @@ jobs:
           PUBLISH: ${{ inputs.publish }}
           INPUT_VERSION: ${{ env.VERSION || inputs.version }}
           DOCKER: ${{ inputs.docker }}
-          STUDIO: ${{ inputs.studio }}
           BINARIES: ${{ inputs.binaries }}
           NPM: ${{ inputs.npm }}
           REBUILD: ${{ inputs.rebuild }}
@@ -224,7 +218,7 @@ jobs:
               echo "::error::tag $REBUILD does not exist"
               exit 1
             fi
-            if [[ "$STUDIO$BINARIES$NPM" == *true* ]] && ! gh release view "$REBUILD" --repo "$GITHUB_REPOSITORY" > /dev/null; then
+            if [[ "$BINARIES$NPM" == *true* ]] && ! gh release view "$REBUILD" --repo "$GITHUB_REPOSITORY" > /dev/null; then
               echo "::error::there is no GitHub release for $REBUILD to replace files on"
               exit 1
             fi
@@ -235,8 +229,8 @@ jobs:
             # A pushed tag: `v*` makes every part, `image-v*` only the image.
             tag=$GITHUB_REF_NAME
             publish=true
-            DOCKER=true STUDIO=true BINARIES=true NPM=true
-            [[ "$tag" == image-v* ]] && STUDIO=false BINARIES=false NPM=false
+            DOCKER=true BINARIES=true NPM=true
+            [[ "$tag" == image-v* ]] && BINARIES=false NPM=false
           elif [ "$PUBLISH" = true ]; then
             # Started by hand: the release job makes the tag itself.
             if [ "$GITHUB_REF" != refs/heads/main ]; then
@@ -256,7 +250,7 @@ jobs:
             done
             publish=true
           fi
-          if [[ "$DOCKER$STUDIO$BINARIES$NPM" != *true* ]]; then
+          if [[ "$DOCKER$BINARIES$NPM" != *true* ]]; then
             echo "::error::tick at least one part to build"
             exit 1
           fi
@@ -275,13 +269,12 @@ jobs:
           fi
           # Parts that go on a GitHub release rather than to GHCR.
           attach=false
-          [[ "$STUDIO$BINARIES$NPM" == *true* ]] && attach=true
+          [[ "$BINARIES$NPM" == *true* ]] && attach=true
           {
             echo "version=$version"
             echo "tag=$tag"
             echo "publish=$publish"
             echo "docker=$DOCKER"
-            echo "studio=$STUDIO"
             echo "binaries=$BINARIES"
             echo "npm=$NPM"
             echo "attach=$attach"
@@ -406,13 +399,9 @@ jobs:
         with:
           name: binary-x86_64-unknown-linux-musl
           path: dist
-      # Urðr Studio's schema validator (decision `offline-validation`),
-      # which Studio's build takes from clients/studio/src/validator/pkg.
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: validator
-      - uses: ./.github/actions/validator
+      # The Urðr Studio release named in studio.lock, checked against its
+      # sha256, into dist/studio (decision `studio-repository`).
+      - run: scripts/fetch-studio.sh
       # Two images from the same binary: with Urðr Studio (the Dockerfile's
       # default target) and without it (`--target headless`).
       - name: Build the images from the release binary
@@ -480,55 +469,12 @@ jobs:
           path: dist/*.tgz
           if-no-files-found: error
 
-  studio:
-    name: Urðr Studio
-    needs: version
-    if: needs.version.outputs.studio == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.version.outputs.sha }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-      # Urðr Studio's schema validator (decision `offline-validation`),
-      # which Studio's build takes from clients/studio/src/validator/pkg.
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: validator
-      - uses: ./.github/actions/validator
-      - run: npm ci && npm run build
-        working-directory: clients/typescript
-      - run: npm ci && npm run build
-        working-directory: clients/studio
-      # One folder, urdr-studio-VERSION, to name with --studio; and the
-      # offline app (ST-13 part 4), urdr-studio-app-VERSION, which needs
-      # no server: put it on any HTTPS site and list that site on each
-      # server with --allow-origin.
-      - name: Zip the built app
-        run: |
-          version=${{ needs.version.outputs.version }}
-          mkdir -p dist
-          cp -r clients/studio/dist "urdr-studio-$version"
-          cp -r clients/studio/dist-app "urdr-studio-app-$version"
-          zip -qr "dist/urdr-studio-$version.zip" "urdr-studio-$version"
-          zip -qr "dist/urdr-studio-app-$version.zip" "urdr-studio-app-$version"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: studio
-          retention-days: 1
-          path: dist/*.zip
-          if-no-files-found: error
-
   # Software bills of materials (decision `release-sboms`): every
   # component, with its version and licence, of the server (for every
-  # platform it is built for), the npm package and Urðr Studio, as
-  # CycloneDX JSON. They go on the release beside the files they describe
-  # and into SHA256SUMS. The Docker image holds the server and Studio, so
-  # those two SBOMs describe it too, apart from its distroless base.
+  # platform it is built for) and the npm package, as CycloneDX JSON. They
+  # go on the release beside the files they describe and into SHA256SUMS.
+  # The Docker image holds the server and Studio; Studio's SBOM is on its
+  # own release in urdr-db/studio.
   sbom:
     name: SBOMs
     needs: version
@@ -556,15 +502,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: The npm package's and Studio's SBOMs
+      - name: The npm package's SBOM
         run: |
-          for dir in typescript studio; do
-            (cd "clients/$dir" && npm ci --ignore-scripts)
-          done
+          (cd clients/typescript && npm ci --ignore-scripts)
           (cd clients/typescript && npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --omit dev \
             --spec-version 1.5 --output-file "../../dist/urdr-client-$VERSION.cdx.json")
-          (cd clients/studio && npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --omit dev \
-            --spec-version 1.5 --output-file "../../dist/urdr-studio-$VERSION.cdx.json")
           ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -586,16 +528,13 @@ jobs:
       && contains(fromJSON('["success","skipped"]'), needs.binaries.result)
       && contains(fromJSON('["success","skipped"]'), needs.docker.result)
       && contains(fromJSON('["success","skipped"]'), needs.npm.result)
-      && contains(fromJSON('["success","skipped"]'), needs.studio.result)
       && contains(fromJSON('["success","skipped"]'), needs.sbom.result)
-    needs: [version, test, binaries, macos, windows, docker, npm, studio, sbom]
+    needs: [version, test, binaries, macos, windows, docker, npm, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
       packages: write
-      # To start the desktop app's workflow for the new tag.
-      actions: write
     env:
       WINDOWS: ${{ needs.windows.result }}
       MACOS: ${{ needs.macos.result }}
@@ -653,7 +592,7 @@ jobs:
         if: env.ATTACH == 'true'
         with:
           path: dist
-          pattern: "{binary-*,npm-package,studio,sbom}"
+          pattern: "{binary-*,npm-package,sbom}"
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: env.DOCKER == 'true'
@@ -691,8 +630,8 @@ jobs:
             docker push "$image:headless"
           fi
       # A rebuild replaces the files it made on the existing release and
-      # their lines in SHA256SUMS, and keeps the rest (the desktop
-      # installers, and any part not ticked). The notes stay as they are.
+      # their lines in SHA256SUMS, and keeps the rest (any part not
+      # ticked). The notes stay as they are.
       - name: Replace the files on the release
         if: env.ATTACH == 'true' && env.REBUILD == 'true'
         env:
@@ -719,8 +658,9 @@ jobs:
           notes=()
           [ "$DOCKER" = true ] && notes+=("Docker image, with Urðr Studio: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION\`; without Studio: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION-headless\`.")
           ls dist/urdr-client-*.tgz > /dev/null 2>&1 && notes+=("The npm package is attached; publish it with \`npm publish\` (docs/releasing.md).")
-          ls dist/urdr-studio-*.zip > /dev/null 2>&1 && notes+=("\`urdr-studio-$VERSION.zip\` is Urðr Studio for \`urdr serve --studio DIR\`.")
-          ls dist/urdr-studio-app-*.zip > /dev/null 2>&1 && notes+=("\`urdr-studio-app-$VERSION.zip\` is the offline Studio, which needs no server: publish it on an HTTPS site (docs/studio/running.md).")
+          studio=$(gh api "repos/$GITHUB_REPOSITORY/contents/studio.lock?ref=$SHA" \
+            -H "Accept: application/vnd.github.raw" | sed -n 's/^version=//p')
+          notes+=("Urðr Studio, its zips and the desktop app are released from [urdr-db/studio](https://github.com/urdr-db/studio/releases); the image with Studio carries Studio $studio.")
           if [ "$BINARIES" = true ] && [ "$WINDOWS" != success ]; then
             notes+=("**Windows binary pending:** the Windows tests or build did not pass in this run. It will be added to this release with the *Release (Windows)* workflow (docs/releasing.md).")
             echo "::warning::Windows did not pass; the release has no Windows binary yet. Add it later with the Release (Windows) workflow."
@@ -739,19 +679,9 @@ jobs:
             printf '\n\n## Downloads\n\n' >> "$body"
           fi
           printf '%s\n\n' "${notes[@]}" >> "$body"
-          echo "The Urðr Studio desktop app (macOS, Windows, Linux) is added to this release by the *Desktop app* workflow when its build finishes." >> "$body"
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
             --draft "${prerelease[@]}" --verify-tag --title "Urdr $VERSION" \
             --notes-file "$body"
-      # The desktop app's installers, built from the tag for signing on a
-      # Mac (scripts/sign-macos.sh). The tag above was made with the
-      # workflow's token, which starts no `push` workflows, so the run is
-      # started here; a tag pushed by hand starts desktop.yml by itself.
-      - name: Start the desktop app build
-        if: github.ref_type != 'tag' && env.ATTACH == 'true' && env.REBUILD != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run desktop.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
 
   cleanup:
     name: Remove the release branch

@@ -33,8 +33,6 @@ jobs:
               ['ci: typescript', 'Run the TypeScript client checks even if nothing they cover changed'],
               ['ci: deny', 'Run cargo deny even if no manifest or lock file changed'],
               ['ci: everything', 'Run every check, everyday and extra'],
-              // Read by studio-boundary.yml; counts only when the maintainer adds it.
-              ['studio: core approved', 'Maintainer approves this PR changing Studio and the core together'],
             ];
             const color = '1d76db';
             const { owner, repo } = context.repo;

@@ -1,13 +1,6 @@
-# Only the prebuilt binary and the sources Studio is built from go into
-# the image (see Dockerfile).
+# Only the prebuilt binary and the downloaded Studio go into the image
+# (see Dockerfile).
 *
 !target/x86_64-unknown-linux-musl/release/urdr
 !dist/urdr
-!clients/typescript
-!clients/studio
-!docs/guide
-clients/*/node_modules
-clients/*/dist
-clients/*/build-test
-clients/studio/test-results
-clients/studio/playwright-report
+!dist/studio

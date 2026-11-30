@@ -32,14 +32,12 @@ jobs:
   # Decides which jobs the change needs (scripts/ci-select.py, decisions
   # `ci-labels` and `ci-split`): the Rust jobs (lint, cross-check, test,
   # MSRV) run only when something besides documentation, the TypeScript
-  # client, Studio and the Docker files changes; the QT3 report, TypeScript
+  # client and the Docker files changes; the QT3 report, TypeScript
   # client and cargo deny jobs run only when files they cover change, or
   # when a `ci: qt3`, `ci: typescript`, `ci: deny` or `ci: everything`
   # label asks for them; the XSLT 3.0 report likewise, with `ci: xslt30`.
-  # Inside the TypeScript job, Studio's browser tests run only on pushes to
-  # main or with a label, never on ordinary pull request pushes (decision
-  # `studio-e2e-scope`; studio-e2e.yml runs them on demand). Pushes to
-  # main run everything.
+  # Urðr Studio's build and browser tests run in urdr-db/studio (decision
+  # `studio-repository`). Pushes to main run everything.
   # On pull requests it also skips what already passed with the same inputs
   # (decision `ci-skip-passed`): the tests of each crate, the QT3 and XSLT
   # 3.0 reports and the TypeScript job run only if their code changed since
@@ -56,7 +54,6 @@ jobs:
       qt3: ${{ steps.select.outputs.qt3 }}
       xslt30: ${{ steps.select.outputs.xslt30 }}
       typescript: ${{ steps.select.outputs.typescript }}
-      studio: ${{ steps.select.outputs.studio }}
       deny: ${{ steps.select.outputs.deny }}
       test: ${{ steps.select.outputs.test }}
       test_args: ${{ steps.select.outputs.test_args }}
@@ -92,7 +89,7 @@ jobs:
           {
             echo "### What this run tests"
             echo
-            for job in rust qt3 xslt30 typescript studio test; do
+            for job in rust qt3 xslt30 typescript test; do
               echo "- \`$job\`: $(sed -n "s/^$job=//p" select.txt)"
             done
             args=$(sed -n 's/^test_args=//p' select.txt)
@@ -176,7 +173,7 @@ jobs:
       # Linux runner lacks; release.yml builds and tests them natively.
       - run: cargo clippy --workspace --exclude urdr-server --exclude urdr-client --exclude urdr-shell --exclude urdr-compare --all-targets --target ${{ matrix.target }} -- -D warnings
 
-  # Urðr Studio's offline validator (decision `offline-validation`): builds
+  # The offline validator Urðr Studio embeds (decision `offline-validation`): builds
   # urdr-validate-wasm for the browser and checks one document with it in
   # Node, within its size budget.
   wasm:
@@ -196,7 +193,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - run: node crates/urdr-validate-wasm/smoke.mjs clients/studio/src/validator/pkg
+      - run: node crates/urdr-validate-wasm/smoke.mjs target/validator-pkg
 
   # The Rust tests run in four jobs side by side (decision `ci-test-parts`).
   # `test-build` compiles every test program once and packs them into one
@@ -509,8 +506,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Shared with extras.yml.
       - uses: ./.github/actions/typescript
-        with:
-          studio: ${{ needs.changes.outputs.studio }}
 
   # Saves what passed with this run's code (decision `ci-skip-passed`): the
   # units the jobs above passed, plus those that had passed before with the
@@ -541,7 +536,6 @@ jobs:
           QT3: ${{ needs.qt3-report.result == 'success' }}
           XSLT30: ${{ needs.xslt30-report.result == 'success' }}
           TYPESCRIPT: ${{ needs.typescript.result == 'success' }}
-          STUDIO: ${{ needs.typescript.result == 'success' && needs.changes.outputs.studio == 'true' }}
           SCOPE: ${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
         run: |
           python3 - <<'PY' > .ci-pass/run/results.json
@@ -552,7 +546,6 @@ jobs:
               "qt3": os.environ["QT3"] == "true",
               "xslt30": os.environ["XSLT30"] == "true",
               "typescript": os.environ["TYPESCRIPT"] == "true",
-              "studio": os.environ["STUDIO"] == "true",
           }))
           PY
           mkdir -p ".ci-pass/$SCOPE"
