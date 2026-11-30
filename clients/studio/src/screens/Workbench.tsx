@@ -34,7 +34,7 @@ import { outputSchemas } from "../editor/xslComplete";
 import { readDocs, type SchemaDocs } from "../editor/schemaDocs";
 import { onOddCompile } from "../editor/odd";
 import { OfflineTransformError, projectUri, transformOffline } from "../editor/offlineTransform";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { HtmlPreview } from "../components/HtmlPreview";
 import type { EditorState } from "@codemirror/state";
@@ -58,7 +58,7 @@ import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
 import { applyFix, caretPath, documentExtensions, editableSwitch, elementCommands, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
 import { checkWellFormed, formatXml, locateAll, type Problem } from "../editor/xmlcheck";
-import { highlighted, type CodeKind } from "../editor/highlight";
+import { highlighted, highlightedBlocks, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { editorSize, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
@@ -106,6 +106,15 @@ export function guessLanguage(text: string): TabLanguage | undefined {
 
 /** Items shown before the user asks for all of them. */
 export const FIRST_ITEMS = 100;
+/** How much of a long result item is shown, and coloured, until the user
+ * asks for all of it: a whole document can be megabytes, and colouring it
+ * makes a page element for every tag, which would freeze Studio. */
+export const ITEM_PREVIEW_CHARS = 5_000;
+/** How long a coloured block of an item shown in full may be, also inside
+ * one long line (see `highlightedBlocks`). */
+const ITEM_BLOCK_CHARS = 4_000;
+/** Above this, an item shown in full is plain text, not coloured. */
+export const ITEM_COLOUR_LIMIT = 1_000_000;
 /** How long after the last change a preview runs its stylesheet again. */
 const REFRESH_DELAY = 600;
 
@@ -2813,10 +2822,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               ) : (
                 <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>
                   {shown.map((item, i) => (
-                    <li key={i} className="result" onContextMenu={(e) => resultMenu(e, item, i)}>
-                      <span className="n">{i + 1}</span>
-                      <pre>{highlighted(item.text, item.kind)}</pre>
-                    </li>
+                    <ResultRow key={i} item={item} n={i + 1} onMenu={resultMenu} />
                   ))}
                 </ol>
               ))}
@@ -3756,3 +3762,62 @@ function OutlineList({ entries, onGo }: { entries: Array<OutlineEntry & { line: 
     </div>
   );
 }
+
+/** The first `ITEM_PREVIEW_CHARS` of `text`, ending at a line break when
+ * there is one in its second half, so the cut does not split a line. */
+export function itemPreview(text: string): string {
+  if (text.length <= ITEM_PREVIEW_CHARS) return text;
+  const nl = text.lastIndexOf("\n", ITEM_PREVIEW_CHARS);
+  return text.slice(0, nl > ITEM_PREVIEW_CHARS / 2 ? nl : ITEM_PREVIEW_CHARS);
+}
+
+/**
+ * One result item. It is coloured once, not on every redraw of the list
+ * (items stream in and the list redraws once a frame), and a long item
+ * shows only its start until the user asks for the rest: in full, it is
+ * coloured in blocks the browser lays out only when in sight, or, past
+ * `ITEM_COLOUR_LIMIT`, shown as plain text. Copy and Download always take
+ * the whole item.
+ */
+const ResultRow = memo(function ResultRow({ item, n, onMenu }: { item: Item; n: number; onMenu: (e: MouseEvent, item: Item, i: number) => void }) {
+  // The item shown in full, so a new run's item at this place starts short.
+  const [whole, setWhole] = useState<Item>();
+  const full = whole === item;
+  const long = item.text.length > ITEM_PREVIEW_CHARS;
+  // The same element on every redraw, so React does not compare its spans.
+  const body = useMemo(() => {
+    if (!long) return <pre>{highlighted(item.text, item.kind)}</pre>;
+    if (!full) return <pre>{highlighted(itemPreview(item.text), item.kind)}</pre>;
+    return <pre>{item.text.length > ITEM_COLOUR_LIMIT ? item.text : highlightedBlocks(item.text, item.kind, ITEM_BLOCK_CHARS)}</pre>;
+  }, [item, long, full]);
+  const shownChars = full ? item.text.length : itemPreview(item.text).length;
+  return (
+    <li className="result" onContextMenu={(e) => onMenu(e, item, n - 1)}>
+      <span className="n">{n}</span>
+      <div className="item">
+        {body}
+        {long && (
+          <div className="cut">
+            {full ? (
+              <>
+                {item.text.length > ITEM_COLOUR_LIMIT && <span>Shown without colours, as it is long.</span>}
+                <button type="button" className="btn ghost" onClick={() => setWhole(undefined)}>
+                  Show less
+                </button>
+              </>
+            ) : (
+              <>
+                <span>
+                  Showing the first {shownChars.toLocaleString()} of {item.text.length.toLocaleString()} characters.
+                </span>
+                <button type="button" className="btn ghost" onClick={() => setWhole(item)}>
+                  Show all
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </li>
+  );
+});

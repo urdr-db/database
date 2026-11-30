@@ -63,6 +63,23 @@ test("shows the first items and loads the rest on request", async ({ page }) => 
   await expect(page.locator(".result")).toHaveCount(250);
 });
 
+test("shows the start of a long item and the rest on request", async ({ page }) => {
+  await login(page);
+  // Whole documents as results, as a full-text search over a collection
+  // returns them: each far longer than Studio colours at first.
+  await type(page, 'for $d in 1 to 3 return <doc n="{$d}">{(1 to 2000) ! <p n="{.}">voda vodní {.}</p>}</doc>');
+  await page.keyboard.press("ControlOrMeta+Enter");
+  const items = page.locator(".result");
+  await expect(items).toHaveCount(3);
+  await expect(items.first().getByText(/^Showing the first [\d,.\s]+ of [\d,.\s]+ characters\.$/)).toBeVisible();
+  await expect(items.first().locator("pre")).not.toContainText('<p n="2000">');
+  await items.first().getByRole("button", { name: "Show all" }).click();
+  await expect(items.first().locator("pre")).toContainText('<p n="2000">voda vodní 2000</p>');
+  await expect(items.nth(1).locator("pre")).not.toContainText('<p n="2000">');
+  await items.first().getByRole("button", { name: "Show less" }).click();
+  await expect(items.first().locator("pre")).not.toContainText('<p n="2000">');
+});
+
 test("cancels a long query", async ({ page }) => {
   await login(page);
   await type(page, "sum(for $i in 1 to 2000000000 return $i * $i)");
