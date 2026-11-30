@@ -1,1 +1,0 @@
-- CI: **Remove old artifacts** says how many artifacts it will remove and reports every hundred, and may run for 90 minutes; a first run over some 2,000 artifacts hit its 30-minute limit.

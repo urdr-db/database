@@ -1,1 +1,0 @@
-- `urdr-xq-exec`, `urdr-xslt`: the tests that check a loop's turns reach other threads give a helper thread a moment to start, so they pass on a busy Windows runner (#864).

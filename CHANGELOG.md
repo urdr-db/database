@@ -4,6 +4,95 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.5.1
+
+- CI: remove the 1.6 GB test archive once every test part has passed, and add a Remove old artifacts workflow, run by hand, for when Actions storage is full.
+- CI: **Remove old artifacts** says how many artifacts it will remove and reports every hundred, and may run for 90 minutes; a first run over some 2,000 artifacts hit its 30-minute limit.
+- CI: an existing release can be rebuilt from `main` without a new version. **Release** with `rebuild` set to its tag replaces the ticked parts on the release and on GHCR and moves the tag; **Desktop app** run by hand with a `tag` replaces the installers.
+- `urdr-engine`: the file and folder tests build Windows paths and `file:` URIs without the `\\?\` prefix, so they pass on Windows.
+- `urdr-xq-exec`: on Windows a folder collection's URIs no longer get a fourth `/` for a path without a drive letter. The macOS and Windows release tests now report every failing test, not only the first failing crate.
+- `urdr-engine`: the idle-transaction test leaves its steps a wider margin under the timeout, so a loaded macOS runner no longer fails it.
+- `urdr-server`: the startup test waits for the metrics line before it reads the server log, which Windows sometimes had not written yet.
+- `urdr-xq-exec`, `urdr-xslt`: the tests that check a loop's turns reach other threads give a helper thread a moment to start, so they pass on a busy Windows runner (#864).
+- `urdr-compare`: `urdr-xslt-run` reads a `file:` URI such as
+  `file:///C:/x/d.xml` as the Windows path `C:/x/d.xml`, with
+  `urdr_qt3_runner::urdr::uri_path`, now public. It took it as `/C:/x/d.xml`,
+  which Windows cannot open, so every document failed with `FODC0002` and three
+  `xslt_run` tests failed in the 0.5.0 release run on Windows.
+- Studio: the attribute and element hover card shows a problem marked
+  there at its top, with its quick fixes as buttons, and folds the schema's
+  values or contents below until asked for; values are sorted in even
+  columns. Applying a quick fix no longer scrolls the editor to the cursor.
+- `urdr-xml-validate`: Schematron skips a rule whose context names elements or attributes the document does not use, instead of walking the whole document for it. A `tei_all.rng` check of a 5 MB TEI document takes 1.3 s instead of 2.05 s natively, and 2.7 s instead of 4.0 s in Studio's browser validator; the report is unchanged.
+- `studio`: large documents no longer freeze the editor after each pause in typing. Schema problems are placed in one pass over the text, quick fixes read the text once per check instead of once per problem, and suggestions in texts over 256 kB reuse the names read in the last 3 seconds instead of rereading the whole text on every key. At 5 MB with 31 schema problems, the freeze after a pause drops from 4.3 s to about 0.4 s. The well-formedness and reference checks after each pause now run in a worker with Urdr's own XML parser, so a valid 5 MB document no longer freezes the editor at all; a well-formedness message now reads as the server's parser words it.
+- `urdr-xml-validate`: Schematron works out a node's location only when a rule reports on it, so checking grows with a document's size rather than its square: tei_all on 5 MB of TEI with thousands of sibling elements takes 0.84 s instead of 2.7 s natively (SA-12).
+- `urdr-validate-wasm`: the crates a check spends its time in are built for speed in Studio's validator module: with the change above, tei_all on 5 MB of TEI takes 1.4 s instead of 10.6 s in the browser. The module is 3.3 MiB compressed instead of 2.8 MiB; its budget is now 3.5 MiB.
+- `urdr-server`: Studio served by the server may compile its own WebAssembly
+  module again: its content security policy now allows `'wasm-unsafe-eval'`
+  (WebAssembly only, not `eval`), so Evaluate XPath in the Found panel, offline
+  checks and offline transforms no longer fail in the browser.
+- `urdr-security`: a folder opened for writing that holds the server's own
+  data or security directory no longer lets a query delete, move or replace
+  that directory or a folder holding it (weekly security review, 30 Nov).
+- `studio`: the start screen matches its design boards more closely. The
+  projects and saved servers show as filled cards, the picked server
+  tinted, with a dot for whether each answers; the folded projects and
+  login are filled bars with a summary; and the offline app's column starts
+  at the top, with the folded login at its foot. A right-click forgets a
+  listed server, as on the tabs.
+- `ci`: every release carries CycloneDX SBOMs of the server, the npm package
+  and Urðr Studio, and the workflows name other repositories' actions by
+  commit hash instead of a movable tag (decision `release-sboms`).
+- `docs`: add `SECURITY.md`, the coordinated disclosure policy: private reports
+  through GitHub, a reply within 7 days, disclosure with the fix or after 90
+  days, security patch releases for the latest 0.x line, and GitHub Security
+  Advisories for fixed flaws that reached a release (decision `security-policy`).
+- `docs`: the production guide says Urdr does not encrypt stored files and
+  explains keeping the data directory, backups and exports on encrypted
+  storage, and removing a server's data for good (decision `data-at-rest`).
+- `clients/desktop`: the desktop app downloads schemas a document names on
+  the web, such as TEI's `tei_all.xsd`, itself; its window may not, so they
+  were never found there.
+- `clients/studio`: say once why a schema could not be read, instead of
+  repeating "was not found" for each place a document names it.
+- `urdr-studio`: a click in an editor places the cursor where the mouse is
+  let go again. In the desktop app on a Mac, a click just after scrolling a
+  newly opened file could select from a line higher up to the clicked one.
+- `docs`: plain-words release notes for 0.5.1 in `docs/releases/0.5.1.md`.
+- Studio: a hover card no longer jumps to the other side of the line
+  and closes when "Show all allowed values" or "+N more" makes it
+  taller; it stays where it is, under the pointer, and scrolls if it
+  must.
+- Studio: a hover card in the query or document editor stays open while
+  the pointer moves towards it (a cone from the pointer to the card, with
+  a 300 ms grace when the pointer stops short), so a card that opens away
+  from the pointer can be reached.
+- `urdr-studio-desktop`: connect through SSH (ST-15 part 3): a "Connect through SSH"
+  switch in the connect form runs the system's `ssh -W` with the user's own config,
+  agent and `known_hosts`, asks about unknown host keys in a system dialog, and never
+  asks for or keeps an SSH passphrase or password.
+- `urdr-studio`: the offline and desktop start screen drops New query and New stylesheet
+  and keeps Start without a server, centred under the projects.
+- `docs`: refresh the user guide to `main` at `381a044`: the 29 Nov nightly and weekly 1 GB
+  dictionary benchmarks (1 GB at 3.02×, loaded in 3.1 minutes instead of 68, peak memory under
+  the 2 GB target), the 29 Nov QT3 pass rates, `urdr:LIMT0005` with `is_server_busy` and
+  `isServerBusy` in the error pages, the `-headless` Docker image, the desktop app's installers
+  on each release, and that XInclude is not processed.
+- `urdr-studio`: resizing the document preview in Browse no longer lags on a
+  large document. The coloured source is made once, not on every move of
+  the splitter, and the browser lays out only the part in sight (ST-04).
+- `docs`: refresh the user guide to `main` at `4ea8c0a`: the 30 Nov nightly dictionary
+  benchmark (3.24×, same sizes; lookups slower and compaction and storing a file faster,
+  both from the runner's CPU), the 29 Nov QT3 pass rates, security fixes, advisories,
+  reporting a flaw and the release SBOMs in the production guide, and the larger, faster
+  validator in Studio.
+- Release: each release also pushes a Docker image without Urðr Studio, tagged `VERSION-headless` (and `headless`), beside the image with Studio; the Dockerfile builds it with `--target headless`.
+- `studio`: the query editor now takes 70% of the page's height by default, leaving the rest to results, problems and the other views below, and follows the window until its splitter is dragged. A dragged height is still kept between visits; a double-click on the splitter goes back to the default.
+- Studio: the end-to-end test of Studio served by the server now runs
+  Evaluate XPath, so a content security policy that blocks Studio's
+  WebAssembly fails it.
+
+
 ## 0.5.0
 
 - Highlights of 0.5.0, in plain words (the full notes are in `docs/releases/0.5.0.md`):

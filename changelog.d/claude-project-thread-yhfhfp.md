@@ -1,1 +1,0 @@
-- Release: each release also pushes a Docker image without Urðr Studio, tagged `VERSION-headless` (and `headless`), beside the image with Studio; the Dockerfile builds it with `--target headless`.

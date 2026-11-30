@@ -1,1 +1,0 @@
-- `urdr-xml-validate`: Schematron skips a rule whose context names elements or attributes the document does not use, instead of walking the whole document for it. A `tei_all.rng` check of a 5 MB TEI document takes 1.3 s instead of 2.05 s natively, and 2.7 s instead of 4.0 s in Studio's browser validator; the report is unchanged.

@@ -1,1 +1,0 @@
-- `urdr-server`: the startup test waits for the metrics line before it reads the server log, which Windows sometimes had not written yet.
