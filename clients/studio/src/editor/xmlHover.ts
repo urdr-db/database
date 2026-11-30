@@ -344,6 +344,9 @@ const theme = EditorView.theme({
   ".cm-tooltip.cm-tooltip-hover:has(> .cm-attrHint)": { padding: "10px 12px", maxWidth: "400px" },
   // The card shows the problems under the pointer itself.
   ".cm-tooltip.cm-tooltip-hover:has(> .cm-attrHint) > .cm-tooltip-lint": { display: "none" },
+  // CodeMirror rules a line above each section after the first; the
+  // hidden problem list comes first, so the card would start with a line.
+  ".cm-tooltip.cm-tooltip-hover > .cm-attrHint.cm-tooltip-section": { borderTop: "0" },
   ".cm-attrHint": { fontFamily: "var(--font-ui)", fontSize: "var(--sm)", display: "grid", gap: "8px" },
   ".cm-attrHint-head": { display: "flex", alignItems: "baseline", gap: "2px", flexWrap: "wrap" },
   ".cm-attrHint-name, .cm-attrHint-element": { fontFamily: "var(--font-code)", fontSize: "12.5px" },

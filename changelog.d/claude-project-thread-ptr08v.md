@@ -1,0 +1,1 @@
+- `clients/studio`: an attribute or element hover card that shows a problem no longer starts with a grey line above its head.

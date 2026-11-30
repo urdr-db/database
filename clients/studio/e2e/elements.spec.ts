@@ -446,6 +446,8 @@ test("hover card: a problem on an attribute with its quick fixes, the values fol
   // problem box hidden; the allowed values fold behind a button.
   await expect(card.locator(".cm-attrHint-problem")).toContainText("cze");
   await expect(page.locator(".cm-tooltip-lint")).toBeHidden();
+  // No line above the card's head, where the hidden problem list sits.
+  expect(await card.evaluate((c) => getComputedStyle(c).borderTopWidth)).toBe("0px");
   await expect(card.getByRole("button", { name: "cs-x-middle" })).toBeHidden();
   await card.getByRole("button", { name: /^Show all 5 allowed values/ }).click();
   // Sorted, in even columns; the long value spans two.
