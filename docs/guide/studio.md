@@ -99,7 +99,10 @@ the name, or right-click the tab and pick **Rename**. The tabs and their
 text stay in your browser between visits.
 
 - **Run** (Ctrl+Enter, or ⌘+Enter on a Mac) streams the results. The
-  first 100 items show; **Load all** shows the rest. **Cancel** (Esc)
+  first 100 items show; **Load all** shows the rest. A long item, such
+  as a whole document, shows its first 5,000 characters; **Show all**
+  under it shows the rest (without colours past a million characters).
+  Copy and Download always take every item in full. **Cancel** (Esc)
   stops a long query.
 - **Explain** (Shift+Ctrl+Enter) shows the plan the query would run with,
   without running it.

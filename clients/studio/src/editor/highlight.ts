@@ -105,18 +105,28 @@ const BLOCK_LINES = 100;
  * skip laying out the blocks out of sight (`content-visibility: auto`), so
  * a long text costs little to lay out again when its box changes width, as
  * while a panel is resized. The text, its selection and copying stay the same.
+ *
+ * With `blockChars`, a block also ends after about that many characters,
+ * between two pieces, even inside a line. A browser lays out one long line
+ * of many spans very slowly (a 270 kB document serialized on one line
+ * takes it some 20 s), so a long line is cut into blocks too; the cut then
+ * shows as a line break, much like the wrapping it replaces, and a copied
+ * selection gets a line break there.
  */
-export function highlightedBlocks(code: string, kind: CodeKind): ReactNode[] {
+export function highlightedBlocks(code: string, kind: CodeKind, blockChars = Infinity): ReactNode[] {
   const blocks: ReactNode[] = [];
   let nodes: ReactNode[] = [];
   let lines = 0;
+  let chars = 0;
   const close = () => {
     if (nodes.length) blocks.push(createElement("span", { key: blocks.length, className: "code-block" }, nodes));
     nodes = [];
     lines = 0;
+    chars = 0;
   };
   const add = (text: string, className?: string) => {
     if (text) nodes.push(className ? createElement("span", { key: nodes.length, className }, text) : text);
+    chars += text.length;
   };
   for (const p of pieces(code, kind)) {
     let from = 0;
@@ -127,6 +137,7 @@ export function highlightedBlocks(code: string, kind: CodeKind): ReactNode[] {
       close();
     }
     add(p.text.slice(from), p.className);
+    if (chars >= blockChars) close();
   }
   close();
   return blocks;

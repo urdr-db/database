@@ -1769,6 +1769,29 @@ textarea.input.mono {
   padding: 3px 20px;
 }
 
+.result .item {
+  min-width: 0;
+  flex: 1;
+}
+
+/* A long item, shown in full, comes in blocks of 100 lines that the
+   browser lays out only when in sight. */
+.result .code-block {
+  display: block;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 2100px;
+}
+
+/* Under a long item: how much of it is shown, and Show all. */
+.result .cut {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
 .result .n {
   width: 24px;
   flex: none;
