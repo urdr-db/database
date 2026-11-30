@@ -11,11 +11,6 @@
 | `urdr-VERSION-x86_64-apple-darwin.tar.gz` | macOS | Intel, macOS 11 or later; cross-built, so not run in CI |
 | `urdr-VERSION-x86_64-pc-windows-msvc.zip` | Windows | C runtime linked in; no redistributable needed |
 | `urdr-client-VERSION.tgz` | Linux | The npm package of the TypeScript client, as `npm pack` makes it |
-| `urdr-studio-VERSION.zip` | Linux | The built Urðr Studio, for `urdr serve --studio DIR` (`docs/studio/running.md`) |
-| `urdr-studio-app-VERSION.zip` | Linux | The offline Urðr Studio, which runs without a server; put it on any HTTPS site (`docs/studio/running.md`, "The offline app") |
-| `urdr-studio-VERSION-macos.dmg`, `urdr-studio-VERSION-macos.app.tar.gz` | macOS | The Urðr Studio desktop app, one universal app for Apple silicon and Intel; added by the **Desktop app** workflow (`docs/studio/desktop.md`) |
-| `urdr-studio-VERSION-windows-x64-setup.exe`, `urdr-studio-VERSION-windows-x64.msi` | Windows | The desktop app's installers; added by the **Desktop app** workflow |
-| `urdr-studio-VERSION-linux-x86_64.AppImage`, `urdr-studio-VERSION-linux-amd64.deb`, `urdr-studio-VERSION-linux-x86_64.rpm` | Linux | The desktop app's packages; added by the **Desktop app** workflow |
 | `urdr-VERSION.cdx.json`, `urdr-client-VERSION.cdx.json`, `urdr-studio-VERSION.cdx.json` | Linux | Software bills of materials (SBOMs) in CycloneDX 1.5 JSON: every component, with its version and licence, of the server (all platforms), the npm package and Studio (decision `release-sboms`). The Docker image holds the server and Studio, so those two describe it too, apart from its distroless base |
 | `SHA256SUMS` | | Checksums of the files above |
 | `ghcr.io/silencesys/urdr:VERSION` | Linux | Docker image of the Linux binary and Studio (see "Docker" in `docs/server.md`) |
@@ -66,13 +61,13 @@ The quickest way is one run from the Actions tab that also sets the version:
 
 Or set the version yourself first:
 
-1. Run `cargo xtask set-version VERSION` (or `patch`, `minor` or `major`). It sets the version in `Cargo.toml` (`[workspace.package] version`) and the workspace's crates in `Cargo.lock`, `clients/typescript/package.json`, its `package-lock.json` and `CLIENT_VERSION` in `clients/typescript/src/client.ts` (which the client reports to the server), and `clients/studio/package.json` and its `package-lock.json`. Then run `cargo xtask changelog-release VERSION`. Merge that.
+1. Run `cargo xtask set-version VERSION` (or `patch`, `minor` or `major`). It sets the version in `Cargo.toml` (`[workspace.package] version`) and the workspace's crates in `Cargo.lock`, `clients/typescript/package.json`, its `package-lock.json` and `CLIENT_VERSION` in `clients/typescript/src/client.ts` (which the client reports to the server). Studio has its own versions in urdr-db/studio. Then run `cargo xtask changelog-release VERSION`. Merge that.
 2. Start the release, either way:
    - **From the Actions tab:** open **Release**, choose **Run workflow** on `main`, tick the parts to release, tick **publish**, leave **bump** at `none` and set **version** to `0.1.0`. The parts are:
 
      | Part | What it makes |
      | --- | --- |
-     | **docker** (ticked by default) | The Docker image, with Urðr Studio inside, pushed to GHCR. Enough for `docker compose up` (`docs/studio/running.md`) |
+     | **docker** (ticked by default) | The Docker image, with the Urðr Studio release named in `studio.lock` inside, pushed to GHCR. Enough for `docker compose up` |
      | **studio** | `urdr-studio-VERSION.zip`, for running Studio from `urdr serve --studio DIR` without Docker, and `urdr-studio-app-VERSION.zip`, the offline app |
      | **binaries** | The four `urdr` archives. Also runs the tests on macOS and Windows, which cost more runner minutes. A macOS or Windows failure does not stop the release (see "When macOS or Windows fails") |
      | **npm** | `urdr-client-VERSION.tgz`, to publish to npm by hand |
@@ -119,8 +114,8 @@ While the project has no users to tell, a fix can go into an existing release in
 
 1. Open **Release** in the Actions tab and choose **Run workflow** on `main`.
 2. Give **rebuild** the release's tag, such as `v0.5.0`, and tick the parts to rebuild. Leave **bump** at `none` and **version** empty; **publish** is ignored.
-3. The run tests and builds `main` as for a release. When everything has passed it moves the tag to that commit, replaces the rebuilt files on the GitHub release (draft or published) and their lines in `SHA256SUMS`, and pushes the image again under the same tags. It makes no bump, changelog entry or release notes; files that were not rebuilt, such as the desktop installers, stay.
-4. Rebuild the desktop app as well with **Desktop app** run on `main` with the same **tag** (`docs/studio/desktop.md`), and macOS or Windows binaries that failed with **Release (macOS)** or **Release (Windows)** as above.
+3. The run tests and builds `main` as for a release. When everything has passed it moves the tag to that commit, replaces the rebuilt files on the GitHub release (draft or published) and their lines in `SHA256SUMS`, and pushes the image again under the same tags. It makes no bump, changelog entry or release notes; files that were not rebuilt stay.
+4. Rebuild macOS or Windows binaries that failed with **Release (macOS)** or **Release (Windows)** as above.
 
 What a rebuild cannot change:
 
@@ -144,9 +139,8 @@ The release workflow does neither, and CI holds no Apple secrets. Instead, sign 
 | File | Where it comes from | What the script does |
 | --- | --- | --- |
 | `urdr-VERSION-aarch64-apple-darwin.tar.gz`, `urdr-VERSION-x86_64-apple-darwin.tar.gz` | The release | Signs the `urdr` binary inside each, notarizes both in one submission, packs them again under the same names |
-| `urdr-studio-VERSION-macos.dmg` | Made from `urdr-studio-VERSION-macos.app.tar.gz`, the artifact of the **Desktop app** workflow run for the tag's commit | Signs the app, makes a `.dmg`, signs, notarizes and staples it (with `clients/desktop/scripts/sign-macos.sh`) |
 
-Then it updates `SHA256SUMS` and uploads the files to the release with `gh release upload --clobber`, replacing the unsigned archives. The `.dmg` is new on the release: the desktop app is otherwise only a workflow artifact (`docs/studio/desktop.md`).
+Then it updates `SHA256SUMS` and uploads the files to the release with `gh release upload --clobber`, replacing the unsigned archives. Urðr Studio's desktop app is released and signed from urdr-db/studio ([docs/desktop.md](https://github.com/urdr-db/studio/blob/main/docs/desktop.md)).
 
 ### One-time setup
 
@@ -178,15 +172,14 @@ Then it updates `SHA256SUMS` and uploads the files to the release with `gh relea
 ### Each release
 
 1. Make the release as above, with **binaries** ticked, and leave it as a draft.
-2. Make sure the **Desktop app** workflow has run on the tag's commit. A pushed `v*` tag starts it, and so does a release made from the Actions tab, at its end (a tag the workflow makes starts no other workflow by itself, so **Release** starts it with `gh workflow run`). For an older release, start it by hand: `gh workflow run desktop.yml --ref vVERSION`. Its artifact is kept for 14 days.
-3. From a checkout of the repository on your Mac:
+2. From a checkout of the repository on your Mac:
 
    ```sh
    scripts/sign-macos.sh v0.4.0
    ```
 
    It checks the certificate, the notarization login and the release first, and stops with a clear message at the first step that fails. If Apple rejects a file, it prints Apple's log. Notarization usually takes a few minutes per submission. The signed files are kept in `./signed-v0.4.0`.
-4. Publish the draft.
+3. Publish the draft.
 
 Options: `--identity NAME` picks a certificate when there are several (the default is the first Developer ID Application one), `--profile NAME` another keychain profile, `--studio FILE` signs a local `urdr-studio-VERSION-macos.app.tar.gz` instead of downloading the artifact, `--no-server` or `--no-studio` signs only one of them, and `--no-upload` leaves the release alone. `scripts/sign-macos.sh --help` lists them all.
 

@@ -1,0 +1,1 @@
+- `release`: Urðr Studio, its offline app and its desktop app moved to their own repository, urdr-db/studio, with their own version numbers (decision `studio-repository`). Releases here no longer carry Studio zips or desktop installers; the Docker image with Studio carries the Studio release named in `studio.lock`, downloaded and checked by `scripts/fetch-studio.sh`.

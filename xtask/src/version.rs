@@ -1,10 +1,9 @@
 //! `cargo xtask set-version <VERSION | patch | minor | major>`: sets the
 //! release version everywhere a release checks it (docs/releasing.md):
 //! the workspace `Cargo.toml` and `Cargo.lock`, the TypeScript client's
-//! `package.json`, `package-lock.json` and `CLIENT_VERSION`, Urðr
-//! Studio's `package.json` and `package-lock.json`, and the desktop app's
-//! (`clients/desktop`) `package.json`, `package-lock.json`, `Cargo.toml`
-//! and `Cargo.lock`.
+//! `package.json`, `package-lock.json` and `CLIENT_VERSION`. Urðr Studio
+//! and its desktop app have their own versions in urdr-db/studio
+//! (decision `studio-repository`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -33,52 +32,6 @@ const PLACES: &[(&str, &str, usize)] = &[
     (
         "clients/typescript/src/client.ts",
         "export const CLIENT_VERSION = \"{}\";",
-        1,
-    ),
-    (
-        "clients/studio/package.json",
-        "\n  \"version\": \"{}\",\n",
-        1,
-    ),
-    (
-        "clients/studio/package-lock.json",
-        "\"name\": \"@urdr/studio\",\n  \"version\": \"{}\",",
-        1,
-    ),
-    (
-        "clients/studio/package-lock.json",
-        "\"name\": \"@urdr/studio\",\n      \"version\": \"{}\",",
-        1,
-    ),
-    (
-        "clients/studio/package-lock.json",
-        "\"../typescript\": {\n      \"name\": \"@urdr/client\",\n      \"version\": \"{}\",",
-        1,
-    ),
-    // The desktop app (ST-15) has its own Cargo workspace and lock file.
-    (
-        "clients/desktop/package.json",
-        "\n  \"version\": \"{}\",\n",
-        1,
-    ),
-    (
-        "clients/desktop/package-lock.json",
-        "\"name\": \"@urdr/studio-desktop\",\n  \"version\": \"{}\",",
-        1,
-    ),
-    (
-        "clients/desktop/package-lock.json",
-        "\"name\": \"@urdr/studio-desktop\",\n      \"version\": \"{}\",",
-        1,
-    ),
-    (
-        "clients/desktop/src-tauri/Cargo.toml",
-        "\nversion = \"{}\"\n",
-        1,
-    ),
-    (
-        "clients/desktop/src-tauri/Cargo.lock",
-        "\nname = \"urdr-studio-desktop\"\nversion = \"{}\"\n",
         1,
     ),
 ];

@@ -135,7 +135,7 @@ struct File {
     body: Vec<u8>,
 }
 
-/// Studio's files, loaded from a built Studio (`clients/studio/dist`).
+/// Studio's files, loaded from a built Studio (a `urdr-studio-VERSION.zip` release, unpacked).
 pub struct Studio {
     files: HashMap<String, File>,
 }
@@ -160,7 +160,7 @@ impl Studio {
         read_dir(dir, "", &mut files, &mut total)?;
         if !files.contains_key("index.html") {
             return Err(ServerError::Config(format!(
-                "studio: {} has no index.html; name the folder of a built Studio (clients/studio/dist)",
+                "studio: {} has no index.html; name the folder of a built Studio (an unpacked urdr-studio-VERSION.zip)",
                 dir.display()
             )));
         }
@@ -256,7 +256,7 @@ fn read_dir(
             *total += meta.len();
             if *total > MAX_STUDIO_BYTES {
                 return Err(ServerError::Config(format!(
-                    "studio: {} holds more than 64 MiB; name the folder of a built Studio (clients/studio/dist)",
+                    "studio: {} holds more than 64 MiB; name the folder of a built Studio (an unpacked urdr-studio-VERSION.zip)",
                     dir.display()
                 )));
             }

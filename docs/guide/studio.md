@@ -3,7 +3,7 @@
 Urðr Studio is the web app for trying queries and looking after a server.
 The server serves it at `https://HOST:7878/studio/` when it is started
 with `--studio` (the Docker image does this by default); see
-[`docs/studio/running.md`](../studio/running.md) for how.
+[running Studio](https://github.com/urdr-db/studio/blob/main/docs/running.md) for how.
 
 The examples below use the made-up `library` database of
 [Your first database](first-database.md).
@@ -456,7 +456,7 @@ a copy of itself, so it opens with no network at all.
 - **Each server must allow the app's address.** A server lets web pages
   from other addresses log in only when it lists them, so add the
   address the app was installed from with `--allow-origin`
-  (`docs/studio/running.md`, "Origins").
+  ([running Studio](https://github.com/urdr-db/studio/blob/main/docs/running.md), "Origins").
 - **Updates** arrive the next time the app starts after a new version is
   published.
 
@@ -481,7 +481,7 @@ the offline app does, with three differences:
 - **Folders on every system.** **Open folder…** on the Projects page works
   on macOS and Linux too, not only in Chrome and Edge.
 
-How it is built, signed and released: `docs/studio/desktop.md`.
+How it is built, signed and released: [docs/desktop.md](https://github.com/urdr-db/studio/blob/main/docs/desktop.md) in urdr-db/studio.
 
 ### Project files and their schemas
 

@@ -3,22 +3,16 @@
 
 Prints `key=true|false` lines for GitHub Actions outputs:
 
-  rust        something besides documentation, the TypeScript client, Urðr
-              Studio and the Docker files changed: the Rust build, lint,
+  rust        something besides documentation, the TypeScript client and
+              the Docker files changed: the Rust build, lint,
               test, MSRV and cross-check jobs
   qt3         a crate the QT3 runner uses changed: the QT3 report
   xslt30      a crate the XSLT 3.0 runner uses changed: the XSLT 3.0
               report (the runner is a binary of the same crate, so for
               now this follows qt3)
-  typescript  the TypeScript client, Studio, the user guide Studio shows, the
+  typescript  the TypeScript client, the user guide Urðr Studio shows, the
               protocol spec, the server or a crate it depends on changed:
               the client's unit and live tests and the slice 1 scenarios
-  studio      build Urðr Studio and run its browser (end-to-end) tests
-              inside the TypeScript job: on a push to main only when
-              something Studio is built from or talks to changed
-              (STUDIO_PATHS, STUDIO_CRATES); on a pull request only with
-              the `ci: typescript` or `ci: everything` label, never for an
-              ordinary push (decision `studio-e2e-scope`)
   deny        a Cargo manifest, Cargo.lock or deny.toml changed: cargo deny
   test        the test job has crates left to test (see "Skipping what
               already passed" below)
@@ -33,7 +27,7 @@ Usage: scripts/ci-select.py <event> <base> <head> [ledger file ...]
 
 Skipping what already passed (decision `ci-skip-passed`). A "unit" is one
 thing CI checks: the tests of one crate (`test:<crate>`), the QT3 report,
-the XSLT 3.0 report, the TypeScript client tests and Studio's browser tests.
+the XSLT 3.0 report and the TypeScript client tests.
 Each unit's input hash covers every file it can read: its crates and the
 workspace crates they depend on (normal, dev and build dependencies), plus
 the files outside `crates/` that any build or test reads (GLOBAL). The
@@ -45,7 +39,7 @@ and the `ci: everything` label skip nothing.
 <event> is the GitHub event name. Pushes (to main) and any change to shared
 build files run everything. Labels on the pull request, as a JSON list in
 the LABELS environment variable, force a job on: `ci: qt3`, `ci: xslt30`,
-`ci: typescript` (which also runs the Studio browser tests), `ci: deny`, or
+`ci: typescript`, `ci: deny`, or
 `ci: everything` for all of them, the Rust
 jobs included.
 
@@ -70,33 +64,22 @@ from pathlib import Path
 # reads docs/http-api.openapi.json.
 DOCS = re.compile(r"^changelog\.d/|\.md$|(^|/)LICENSE[^/]*$|^docs/.*\.(png|svg|jpe?g|gif|webp)$")
 # Files no Rust build or test of the workspace reads: the TypeScript client,
-# Studio, the desktop app (its own Cargo workspace, checked by desktop.yml),
-# the slice 1 scenarios (Node scripts) and the Docker files.
+# the slice 1 scenarios (Node scripts), the Docker files and the Studio
+# release they take (studio.lock).
 NOT_RUST = re.compile(
-    r"^(clients/typescript/|clients/studio/|clients/desktop/|tests/slice1/|Dockerfile(\.studio)?$|\.dockerignore$|docker-compose\.yml$)"
+    r"^(clients/typescript/|tests/slice1/|Dockerfile$|\.dockerignore$|docker-compose\.yml$|studio\.lock$)"
 )
 # Files every build reads: a change to one of them runs every job.
 SHARED = re.compile(
     r"^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/|\.config/|\.github/|scripts/)"
 )
-# The desktop app's manifests are checked by desktop.yml.
-DENY = re.compile(r"^(?!clients/desktop/)(.*/)?Cargo\.(toml|lock)$|^deny\.toml$")
-# Studio builds the user guide (docs/guide) into its Guides page, so a guide
-# change runs the TypeScript job even though it is Markdown.
-TYPESCRIPT_PATHS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/|tests/slice1/|docs/guide/)")
+DENY = re.compile(r"^(.*/)?Cargo\.(toml|lock)$|^deny\.toml$")
+# Urðr Studio (urdr-db/studio) builds the user guide (docs/guide) into its
+# Guides page, so a guide change runs the TypeScript job even though it is
+# Markdown.
+TYPESCRIPT_PATHS = re.compile(r"^(clients/typescript/|spec/protocol/|tests/slice1/|docs/guide/)")
 
-# What Studio is built from, and the CI files that run its tests.
-STUDIO_PATHS = re.compile(
-    r"^(clients/typescript/|clients/studio/|spec/protocol/|docs/guide/"
-    r"|\.github/actions/typescript/|\.github/workflows/studio-e2e\.yml$)"
-)
-# The crates Studio talks to directly: the protocol and the servers that
-# speak it, and the validator Studio embeds. A change only inside the engine,
-# the XQuery or XSLT processors or storage does not run the browser tests;
-# releases always do.
-STUDIO_CRATES = {"urdr-http-api", "urdr-protocol", "urdr-server", "urdr-validate-wasm"}
-
-JOBS = ("rust", "qt3", "xslt30", "typescript", "studio", "deny")
+JOBS = ("rust", "qt3", "xslt30", "typescript", "deny")
 
 # Files outside the crates that every unit's hash covers: what the build and
 # the CI test steps read. Cargo.lock and the root Cargo.toml are not here;
@@ -122,7 +105,7 @@ CRATE_EXTRA = {
     "urdr-xq-functions": re.compile(r"^clients/typescript/src/functions\.ts$"),
 }
 # What the TypeScript job reads besides the server and its crates.
-TYPESCRIPT_INPUTS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/|tests/slice1/|docs/guide/)")
+TYPESCRIPT_INPUTS = re.compile(r"^(clients/typescript/|spec/protocol/|tests/slice1/|docs/guide/)")
 
 
 def changed_files(base, head):
@@ -295,7 +278,6 @@ def unit_hashes(blobs, dirs, deps, dev):
     units["xslt30"] = of(closure("urdr-qt3-runner", deps), "xslt30")
     server = closure("urdr-server", deps)
     units["typescript"] = of(server, "typescript", digest(typescript_lines))
-    units["studio"] = of(server, "studio", digest(typescript_lines))
     return units
 
 
@@ -321,9 +303,8 @@ def skip_passed(result, units, passed, dirs, libs):
     for job in ("qt3", "xslt30"):
         if job in done:
             result[job] = False
-    if "typescript" in done and (not result["studio"] or "studio" in done):
+    if "typescript" in done:
         result["typescript"] = False
-        result["studio"] = False
     crates = sorted(n for n in dirs.values() if f"test:{n}" not in done)
     result["test"] = result["rust"] and bool(crates)
     result["test_args"] = " ".join(f"-p {c}" for c in crates)
@@ -331,25 +312,10 @@ def skip_passed(result, units, passed, dirs, libs):
     return result
 
 
-def studio_changed(files, dirs):
-    """Whether something Studio is built from or talks to changed."""
-    if files is None:
-        return True
-    return any(STUDIO_PATHS.search(f) or crate_of(f, dirs) in STUDIO_CRATES for f in files)
-
-
 def select(event, files, labels, dirs, deps):
-    # Studio's browser tests take about 10 minutes and run inside the
-    # TypeScript job (decision `studio-e2e-scope`): on main only after a
-    # change Studio can see, on pull requests only when a label asks.
     if event != "pull_request":
-        result = {job: True for job in JOBS}
-        result["studio"] = studio_changed(files, dirs)
-        return result
-    result = select_pull_request(files, labels, dirs, deps)
-    asked = "ci: typescript" in labels or "ci: everything" in labels
-    result["studio"] = asked and result["typescript"]
-    return result
+        return {job: True for job in JOBS}
+    return select_pull_request(files, labels, dirs, deps)
 
 
 def select_pull_request(files, labels, dirs, deps):
@@ -381,7 +347,7 @@ def record(units, results, passed):
     earlier run already recorded, and those this run passed.
 
     `results` maps "test" to the crates whose tests passed, and "qt3",
-    "xslt30", "typescript", "studio" to true when that job ran and passed.
+    "xslt30", "typescript" to true when that job ran and passed.
     """
     tested = set(results.get("test", []))
     lines = []
@@ -452,7 +418,7 @@ def main():
     # A `ci: <job>` label forces that job even when it already passed.
     for job in ("qt3", "xslt30", "typescript"):
         if f"ci: {job}" in labels:
-            passed = {(u, h) for u, h in passed if u != job and not (job == "typescript" and u == "studio")}
+            passed = {(u, h) for u, h in passed if u != job}
     result = skip_passed(result, units, passed, dirs, libs)
     for job, value in result.items():
         if isinstance(value, bool):

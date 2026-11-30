@@ -31,19 +31,6 @@ updates:
     commit-message:
       prefix: deps
 
-  - package-ecosystem: cargo
-    directory: /clients/desktop/src-tauri
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 2
-    groups:
-      desktop-cargo:
-        update-types: [minor, patch]
-      desktop-cargo-major:
-        update-types: [major]
-    commit-message:
-      prefix: "clients/desktop"
-
   - package-ecosystem: npm
     directory: /clients/typescript
     schedule:
@@ -61,42 +48,6 @@ updates:
         update-types: [major]
     commit-message:
       prefix: "clients/typescript"
-
-  - package-ecosystem: npm
-    directory: /clients/studio
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 2
-    ignore:
-      - dependency-name: "@types/node"
-        update-types: [version-update:semver-major]
-      - dependency-name: typescript
-        update-types: [version-update:semver-major]
-    groups:
-      studio:
-        update-types: [minor, patch]
-      studio-major:
-        update-types: [major]
-    commit-message:
-      prefix: "clients/studio"
-
-  - package-ecosystem: npm
-    directory: /clients/desktop
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 2
-    ignore:
-      - dependency-name: "@types/node"
-        update-types: [version-update:semver-major]
-      - dependency-name: typescript
-        update-types: [version-update:semver-major]
-    groups:
-      desktop-npm:
-        update-types: [minor, patch]
-      desktop-npm-major:
-        update-types: [major]
-    commit-message:
-      prefix: "clients/desktop"
 
   - package-ecosystem: github-actions
     directory: /

@@ -25,12 +25,12 @@ layer, and `cargo xtask check-layers` enforces it.
 | 5 | **Languages**: XQuery and XPath from text to results, updates, XSLT | `urdr-xq-syntax`, `urdr-xq-analyze`, `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xq-functions`, `urdr-xq-update`, `urdr-xslt` | [query/static-analysis](../query/static-analysis.md), [query/evaluation](../query/evaluation.md), [query/update](../query/update.md), [query/full-text](../query/full-text.md), [query/validation](../query/validation.md), [xslt](../xslt.md) |
 | 6 | **Engine and security**: databases, sessions and permissions as one embeddable library | `urdr-engine`, `urdr-security` | [engine](../engine.md), [security/authentication](../security/authentication.md), [security/permissions](../security/permissions.md) |
 | 7 | **Network and tools**: the protocol, the server, the HTTP API, the Rust client, the shell | `urdr-protocol`, `urdr-server`, `urdr-http-api`, `urdr-client`, `urdr-shell` | [spec/protocol](../../spec/protocol/README.md), [server internals](../server-internals.md), [HTTP API internals](../http-api-internals.md), [server](../server.md), [http-api](../http-api.md), [shell](../shell.md) |
-| 8 | **Editor support**: placeholders for a language server and a formatter, and test helpers | `urdr-xq-lsp`, `urdr-xq-fmt`, `urdr-xq-test` | Studio's completions run in the browser today: [studio/architecture](../studio/architecture.md) |
+| 8 | **Editor support**: placeholders for a language server and a formatter, and test helpers | `urdr-xq-lsp`, `urdr-xq-fmt`, `urdr-xq-test` | Studio's completions run in the browser today: [Studio's architecture](https://github.com/urdr-db/studio/blob/main/docs/architecture.md) |
 | test | **Test harnesses**: conformance runners, crash tests, the simulator, benchmarks | `urdr-qt3-runner`, `urdr-crashtest`, `urdr-sim`, `urdr-difftest`, `urdr-bench`, `urdr-compare` | [testing/](../testing/qt3.md), [benchmarks](../benchmarks.md) |
 
 Outside the Rust workspace, `clients/typescript` is the TypeScript client
-and `clients/studio` is Urðr Studio, the web app
-([studio/architecture](../studio/architecture.md), [studio/design](../studio/design.md), [studio/running](../studio/running.md)).
+and Urðr Studio, the web app, lives in urdr-db/studio
+([architecture](https://github.com/urdr-db/studio/blob/main/docs/architecture.md), [design](https://github.com/urdr-db/studio/blob/main/docs/design.md), [running](https://github.com/urdr-db/studio/blob/main/docs/running.md)).
 
 ## The path of one query
 

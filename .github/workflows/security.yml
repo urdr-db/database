@@ -31,11 +31,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-      # What ships: the TypeScript client and Studio's bundle, not their
-      # build tools.
+      # What ships: the TypeScript client, not its build tools. Studio's
+      # bundle is audited in urdr-db/studio.
       - name: npm audit (TypeScript client)
         working-directory: clients/typescript
-        run: npm audit --omit=dev --audit-level=high
-      - name: npm audit (Studio)
-        working-directory: clients/studio
         run: npm audit --omit=dev --audit-level=high

@@ -215,7 +215,7 @@ enum Command {
         #[arg(long, value_name = "OFFSET", value_parser = urdr_engine::parse_timezone, allow_hyphen_values = true)]
         timezone: Option<i16>,
         /// Serve Urðr Studio under /studio/ from this folder of a built
-        /// Studio (clients/studio/dist, or studio.zip of a release). Off by
+        /// Studio (the folder of a urdr-studio-VERSION.zip release). Off by
         /// default. The files are read once, at start.
         #[arg(long, value_name = "DIR")]
         studio: Option<PathBuf>,

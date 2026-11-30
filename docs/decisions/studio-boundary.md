@@ -1,6 +1,7 @@
 # Studio stays out of the core, and moves to its own repository later
 
-Taken on 24 Nov 2026.
+Taken on 24 Nov 2026. Replaced on 30 Nov 2026 by decision
+`studio-repository`: Studio now lives in urdr-db/studio.
 
 Urðr Studio stays in this repository for now, in `clients/studio`, but a
 pull request that changes it must not also change the database core
