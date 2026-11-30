@@ -78,6 +78,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`listing-requests`](listing-requests.md) | 2026-11-21 | Clients list databases and collections with `ListDatabases` and `ListCollection` protocol requests |
 | [`live-query-check`](live-query-check.md) | 2026-11-23 | Studio marks a query's syntax and static errors as the user types by asking the server to explain it, behind an interface a WebAssembly parser can take over later |
 | [`login-tokens`](login-tokens.md) | 2026-11-23 | Clients ask for a login token with `CreateToken` (protocol 1.9) and log in again with the `TOKEN` login, sharing the HTTP API's tokens; Studio keeps one per tab so a reload stays logged in |
+| [`macos-apple-silicon-only`](macos-apple-silicon-only.md) | 2026-11-30 | Releases build one macOS binary, for Apple silicon; the Intel build is dropped, here and for Studio's desktop app |
 | [`medieval-latin-rules`](medieval-latin-rules.md) | 2026-11-20 | Medieval Latin spelling rules are on for Latin text by default, switchable per collection |
 | [`memory-allocator`](memory-allocator.md) | 2026-11-21 | The `urdr` server binary uses mimalloc instead of the system allocator |
 | [`module-imports`](module-imports.md) | 2026-11-25 | A stored library module loads only if everyone who may change it holds all of the caller's privileges; relative locations in a query use its `declare base-uri`, then its context document; plans that import modules are kept, checked against module stamps |

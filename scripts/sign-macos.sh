@@ -6,10 +6,9 @@
 #
 #   scripts/sign-macos.sh [options] TAG
 #
-# It signs urdr-VERSION-aarch64-apple-darwin.tar.gz and
-# urdr-VERSION-x86_64-apple-darwin.tar.gz from the release: the `urdr`
-# binary inside each is signed, notarized and packed again under the same
-# name. Urðr Studio's desktop app is signed from urdr-db/studio
+# It signs urdr-VERSION-aarch64-apple-darwin.tar.gz from the release
+# (Apple silicon only, decision `macos-apple-silicon-only`): the `urdr`
+# binary inside is signed, notarized and packed again under the same name. Urðr Studio's desktop app is signed from urdr-db/studio
 # (desktop/scripts/sign-macos.sh there; decision `studio-repository`).
 #
 # Then SHA256SUMS is updated for the new files and everything is uploaded
@@ -114,7 +113,7 @@ notarize() {
 # ---------------------------------------------------------------------------
 {
   step "Server: downloading the macOS archives"
-  targets="aarch64-apple-darwin x86_64-apple-darwin"
+  targets="aarch64-apple-darwin"
   mkdir -p "$work/server-dl" "$work/server" "$work/notarize/urdr-$version"
   for t in $targets; do
     name=urdr-$version-$t

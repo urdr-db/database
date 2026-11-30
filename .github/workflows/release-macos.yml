@@ -1,8 +1,8 @@
 name: Release (macOS)
 
-# Tests and builds the two macOS binaries of a release (Apple silicon and
-# Intel), as release-windows.yml does for Windows (decision
-# `release-windows-later`, extended to macOS).
+# Tests and builds the macOS binary of a release, for Apple silicon only
+# (decision `macos-apple-silicon-only`), as release-windows.yml does for
+# Windows (decision `release-windows-later`, extended to macOS).
 #
 # release.yml calls it for every release with the binaries. A failure here
 # does not stop that release: Linux, Windows, Docker, npm and Studio are
@@ -139,9 +139,6 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-          # Built on an Apple silicon runner, so it cannot run there.
-          - target: x86_64-apple-darwin
-            cross: true
     runs-on: macos-latest
     timeout-minutes: 40
     env:
@@ -166,7 +163,7 @@ jobs:
         run: |
           name=urdr-$VERSION-${{ matrix.target }}
           exe=target/${{ matrix.target }}/release/urdr
-          if [ "${{ matrix.cross }}" != true ]; then "$exe" --version; fi
+          "$exe" --version
           mkdir -p "dist/$name"
           cp "$exe" LICENSE README.md "dist/$name/"
           cd dist

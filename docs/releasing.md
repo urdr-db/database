@@ -8,7 +8,6 @@
 | --- | --- | --- |
 | `urdr-VERSION-x86_64-unknown-linux-musl.tar.gz` | Linux | Fully static (musl); runs on any x86-64 Linux |
 | `urdr-VERSION-aarch64-apple-darwin.tar.gz` | macOS | Apple silicon, macOS 11 or later |
-| `urdr-VERSION-x86_64-apple-darwin.tar.gz` | macOS | Intel, macOS 11 or later; cross-built, so not run in CI |
 | `urdr-VERSION-x86_64-pc-windows-msvc.zip` | Windows | C runtime linked in; no redistributable needed |
 | `urdr-client-VERSION.tgz` | Linux | The npm package of the TypeScript client, as `npm pack` makes it |
 | `urdr-VERSION.cdx.json`, `urdr-client-VERSION.cdx.json`, `urdr-studio-VERSION.cdx.json` | Linux | Software bills of materials (SBOMs) in CycloneDX 1.5 JSON: every component, with its version and licence, of the server (all platforms), the npm package and Studio (decision `release-sboms`). The Docker image holds the server and Studio, so those two describe it too, apart from its distroless base |
@@ -102,7 +101,7 @@ To add them later, once the cause is fixed:
 
 1. Open **Release (macOS)** or **Release (Windows)** in the Actions tab, choose **Run workflow**, and give the release's tag, such as `v0.4.0`.
 2. If the tag itself cannot pass on that platform (the fix is in the code), also give **ref**: a branch or commit with the fix. It must carry the same version as the tag, so normally a commit on `main` before the next version bump. The binaries then include that commit's other changes too; say so in the release notes.
-3. The run tests that commit, builds `urdr-VERSION-aarch64-apple-darwin.tar.gz` and `urdr-VERSION-x86_64-apple-darwin.tar.gz` (macOS) or `urdr-VERSION-x86_64-pc-windows-msvc.zip` (Windows), adds them to the release only if the tests passed, and updates `SHA256SUMS`. Then remove the "pending" line from the release notes.
+3. The run tests that commit, builds `urdr-VERSION-aarch64-apple-darwin.tar.gz` (macOS, Apple silicon only) or `urdr-VERSION-x86_64-pc-windows-msvc.zip` (Windows), adds them to the release only if the tests passed, and updates `SHA256SUMS`. Then remove the "pending" line from the release notes.
 
 The release can be published before or after this; the binaries are added either way.
 
@@ -138,7 +137,7 @@ The release workflow does neither, and CI holds no Apple secrets. Instead, sign 
 
 | File | Where it comes from | What the script does |
 | --- | --- | --- |
-| `urdr-VERSION-aarch64-apple-darwin.tar.gz`, `urdr-VERSION-x86_64-apple-darwin.tar.gz` | The release | Signs the `urdr` binary inside each, notarizes both in one submission, packs them again under the same names |
+| `urdr-VERSION-aarch64-apple-darwin.tar.gz` | The release | Signs the `urdr` binary inside, notarizes it, packs it again under the same name |
 
 Then it updates `SHA256SUMS` and uploads the files to the release with `gh release upload --clobber`, replacing the unsigned archives. Urðr Studio's desktop app is released and signed from urdr-db/studio ([docs/desktop.md](https://github.com/urdr-db/studio/blob/main/docs/desktop.md)).
 
