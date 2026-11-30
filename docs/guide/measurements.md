@@ -148,8 +148,9 @@ reading of each document for all its indexes and compaction's smaller
 page cache (at most 128 MiB for the copy; see [Compaction](compaction.md))
 are the work behind it.
 
-**How it runs:** `urdr-dictbench` every night at 100 MB and every Sunday
-at 1 GB, plus parse benchmarks on XMark data. Shared CI runners are
+**How it runs:** `urdr-dictbench`, started by hand at 100 MB or 1 GB
+(until 30 Nov 2026 it ran every night at 100 MB and every Sunday at
+1 GB), plus parse benchmarks on XMark data. Shared CI runners are
 noisy, so changes under about 5% are treated as noise. Once a row meets
 its target, a regression of more than 5% blocks merging.
 

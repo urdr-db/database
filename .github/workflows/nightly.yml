@@ -1,11 +1,11 @@
 name: Nightly
 
 # Long-running jobs that are too slow or costly for every pull request.
-# Linux only; macOS and Windows run in release.yml.
+# Linux only; macOS and Windows run in release.yml. Run by hand from the
+# Actions tab; the daily schedule was stopped on 30 Nov 2026 (security
+# advisories moved to security.yml).
 
 on:
-  schedule:
-    - cron: "41 1 * * *" # nightly, 01:41 UTC
   workflow_dispatch:
 
 permissions:
@@ -19,30 +19,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # New advisories appear for dependencies that have not changed, which
-  # the pull-request check (run only when a manifest or lock file changes)
-  # cannot see.
-  advisories:
-    name: Security advisories
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          command: check advisories
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-      # What ships: the TypeScript client and Studio's bundle, not their
-      # build tools.
-      - name: npm audit (TypeScript client)
-        working-directory: clients/typescript
-        run: npm audit --omit=dev --audit-level=high
-      - name: npm audit (Studio)
-        working-directory: clients/studio
-        run: npm audit --omit=dev --audit-level=high
-
   fuzz:
     name: Fuzz (${{ matrix.target }}, 10 min)
     runs-on: ubuntu-latest
