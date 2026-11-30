@@ -3,7 +3,7 @@ name: Nightly
 # Long-running jobs that are too slow or costly for every pull request.
 # Linux only; macOS and Windows run in release.yml. Run by hand from the
 # Actions tab; the daily schedule was stopped on 30 Nov 2026 (security
-# advisories moved to security.yml, which still runs daily).
+# advisories moved to security.yml).
 
 on:
   workflow_dispatch:

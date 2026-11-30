@@ -5,7 +5,7 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 | Workflow | When | Runners | Jobs |
 |---|---|---|---|
 | `ci.yml` | Every pull request and push to `main` | Linux | Format, clippy, layers; tests; QT3 report, XSLT 3.0 report, `cargo deny` and TypeScript client when the change needs them (see below); MSRV; clippy cross-checks for Windows and macOS; changelog fragment (pull requests only) |
-| `security.yml` | Daily at 01:41 UTC, or on demand | Linux | Security advisories for the Rust dependencies (`cargo deny check advisories`) and for what the TypeScript client and Studio ship (`npm audit`), which the pull-request check sees only when a manifest or lock file changes |
+| `security.yml` | On demand | Linux | Security advisories for the Rust dependencies (`cargo deny check advisories`) and for what the TypeScript client and Studio ship (`npm audit`). Between pull requests, new advisories for unchanged dependencies reach the maintainer as Dependabot security alerts (Security tab) instead |
 | `nightly.yml` | On demand | Linux | Fuzzing (`xq_lexer`, `xq_parser`, `xml_parser`, `frame_decoder`, `login_messages`, 10 minutes each); test coverage of the Rust workspace and the TypeScript client, charted (`docs/testing/coverage.md`) |
 | `simulation.yml` | On demand | Linux | Storage crash simulations, 10,000 seeds each (`docs/testing/simulation.md`) |
 | `bench.yml` | On demand | Linux | Benchmarks, archived to the `bench-results` branch; `dictionary_size` picks the dictionary size (100 MB by default, 1GB for the large run) |

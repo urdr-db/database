@@ -33,16 +33,18 @@ Start **Release** by hand from the Actions tab with **publish** left unticked. T
 
 ### Long runs first
 
-The long test and benchmark runs no longer run on a schedule (only the security advisories in `security.yml` still run daily, see `docs/ci.md`). Before each release, start them by hand on `main` from the Actions tab, or with `gh workflow run`, and check that they pass and that the numbers have not slipped:
+The long test, benchmark and security advisory runs no longer run on a schedule (`docs/ci.md`). Before each release, check the repository's Security tab for open Dependabot alerts, then start them by hand on `main` from the Actions tab, or with `gh workflow run`, and check that they pass and that the numbers have not slipped:
 
 | Workflow | What to check |
 |---|---|
+| **Security** (`security.yml`) | `cargo deny check advisories` and `npm audit` pass |
 | **Nightly** (`nightly.yml`) | Fuzzing found no crash; the coverage point went to the chart |
 | **Nightly simulation** (`simulation.yml`) | All crash simulations pass |
 | **Benchmarks** (`bench.yml`), once with **dictionary_size** `100MB` and once with `1GB` | No benchmark is more than 5% slower than at the last release on the same kind of machine (`docs/testing/benchmarks.md`) |
 | **Comparison** (`compare.yml`) | The databases agree; speed and size against BaseX and eXist-db are as expected |
 
 ```sh
+gh workflow run security.yml --ref main
 gh workflow run nightly.yml --ref main
 gh workflow run simulation.yml --ref main
 gh workflow run bench.yml --ref main -f dictionary_size=100MB

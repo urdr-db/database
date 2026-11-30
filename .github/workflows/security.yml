@@ -1,11 +1,11 @@
 name: Security
 
-# Daily security checks. Split out of nightly.yml so they keep their
-# schedule while the long test and benchmark runs are started by hand.
+# Security advisory checks, split out of nightly.yml. Run by hand from the
+# Actions tab. Day to day, Dependabot security alerts cover new advisories
+# for unchanged dependencies, and ci.yml runs cargo deny when a manifest or
+# lock file changes; the daily schedule was stopped on 30 Nov 2026.
 
 on:
-  schedule:
-    - cron: "41 1 * * *" # daily, 01:41 UTC
   workflow_dispatch:
 
 permissions:
