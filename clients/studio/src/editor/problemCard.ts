@@ -198,11 +198,14 @@ export const problemTheme = EditorView.theme({
   ".cm-attrHint-fix:hover": { borderColor: "var(--strong)", backgroundColor: "var(--hover)" },
   ".cm-attrHint-fix code": { fontFamily: "var(--font-code)", fontSize: "12px", color: "var(--focus-border)", fontWeight: "500" },
 
-  // CodeMirror's problem list, from the gutter or marked text, as a card
-  // of blocks: the same width and padding as the hover cards.
-  ".cm-tooltip:has(> .cm-tooltip-lint)": { padding: "10px 12px", maxWidth: "400px" },
-  ".cm-tooltip-lint": { display: "grid", gap: "8px", margin: "0", padding: "0" },
+  // CodeMirror's problem list, from the gutter or marked text: the blocks
+  // are the card, edge to edge with no glass around them, as wide as the
+  // hover cards at most; a hairline parts the problems of one line.
+  ".cm-tooltip:has(> .cm-tooltip-lint)": { padding: "0", maxWidth: "400px", overflow: "hidden" },
+  ".cm-tooltip-lint": { display: "grid", margin: "0", padding: "0" },
+  ".cm-tooltip-lint .cm-attrHint-problem": { padding: "10px 12px", borderRadius: "0" },
   ".cm-tooltip-lint .cm-diagnostic": { padding: "0", margin: "0", border: "0", background: "none" },
+  ".cm-tooltip-lint .cm-diagnostic + .cm-diagnostic": { borderTop: "1px solid var(--border)" },
   ".cm-tooltip-lint .cm-diagnosticText": { display: "block" },
   // The block has the fixes and the source; CodeMirror's copies go.
   ".cm-tooltip-lint .cm-diagnosticAction, .cm-tooltip-lint .cm-diagnosticSource": { display: "none" },
