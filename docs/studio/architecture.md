@@ -186,6 +186,10 @@ the moves and the card stays. When the pointer rests short of the card
 for 300 ms, or leaves the cone, the editor hears where it is and decides
 as before. This covers problem cards, attribute and element cards and the
 lint gutter's problem lists.
+Once the pointer is on a card, the card keeps its side of the line:
+CodeMirror would otherwise move a card that grows (more fixes, all
+allowed values) to the other side when it no longer fits, out from
+under the pointer. A card too tall for its side scrolls.
 
 **Checking XML** (`xmlcheck.ts`, `quickCheck.ts`). After each pause in
 typing, Urdr's own XML parser, compiled to WebAssembly, checks
