@@ -178,23 +178,38 @@ fn queries_running_at_once_share_the_budget() {
     let e = Arc::new(e);
     // The query holds its tree while it waits, so all eight overlap.
     let text = "count($d//r) + count((1 to 3000000) ! .) * 0";
+    let start = std::sync::Barrier::new(8);
     let results: Vec<_> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..8)
             .map(|_| {
-                let (e, xml) = (Arc::clone(&e), xml.clone());
-                scope.spawn(move || run(&e.session("admin"), &with_xml(text, xml)))
+                let (e, xml, start) = (Arc::clone(&e), xml.clone(), &start);
+                scope.spawn(move || {
+                    start.wait();
+                    run(&e.session("admin"), &with_xml(text, xml))
+                })
             })
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    let ok = results.iter().filter(|r| r.is_ok()).count();
+    let refused = results.iter().filter(|r| r.is_err()).count();
     for r in &results {
         match r {
             Ok(n) => assert_eq!(n, "20000"),
             Err(err) => assert_eq!(err.code.to_string(), "urdr:LIMT0005", "{}", err.message),
         }
     }
-    assert!(ok >= 1, "{results:?}");
-    assert!(ok < 8, "{results:?}");
+    // Eight at once do not fit, so some are refused. Queries fail rather
+    // than wait for memory (decision `query-memory-budget`), so when each
+    // holds a part of the budget as they ask for more, all of them can be
+    // refused: the test does not count on any one finishing.
+    assert!(refused >= 1, "{results:?}");
+    let (_, used, refused_count) = e.query_memory_budget().unwrap();
+    assert_eq!(used, 0);
+    assert!(refused_count >= refused as u64);
+    // A refused query may be sent again: alone, it runs.
+    assert_eq!(
+        run(&e.session("admin"), &with_xml(text, xml)).unwrap(),
+        "20000"
+    );
     assert_eq!(e.query_memory_budget().unwrap().1, 0);
 }
