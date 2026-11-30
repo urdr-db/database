@@ -1,1 +1,0 @@
-- `docs`: release notes for 0.5.2.

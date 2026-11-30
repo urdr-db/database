@@ -4,6 +4,25 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.5.2
+
+- `urdr-engine`: the test of queries sharing the memory budget no longer counts on one of eight queries running at once to finish; under decision `query-memory-budget` all of them may be refused, and the test now checks that a refused query runs when sent again.
+- `docs`: release notes for 0.5.2.
+- Studio: the query editor shows the engine's error messages as they are, now that they say how to fix the problem; Studio no longer appends its own older sentence for `=` instead of `:=`, an undeclared variable or an unknown function, which repeated the advice.
+- `urdr-xq-analyze`, `urdr-xq-syntax`, `urdr-xslt`: clearer static error messages for queries and stylesheets. They name functions and types as written (`concat()`, not `Q{http://www.w3.org/2005/xpath-functions}concat`), say how many arguments a function takes, suggest the likely name for a misspelt function, type, variable, prefix or keyword ("Did you mean substring-before()?"), say where to declare an undeclared prefix (with the usual URI for `tei`, `xlink`, `mods` and others), point to the bracket that is never closed, and add a fix for `=` instead of `:=`, a missing `else` and a trailing comma. In a stylesheet the advice names XSLT's declarations, a misspelt XSLT element, attribute or template name gets a "did you mean", an instruction at the top level or a declaration inside a template says where it belongs, an XPath expression's error no longer speaks of a "query", and a module that is not well-formed XML has a line and column. The codes are unchanged.
+- Studio: a long query result, such as whole documents from a full-text
+  search over a collection, no longer freezes the workbench. Each item is
+  coloured once instead of on every redraw, and a long item shows its first
+  5,000 characters until you pick **Show all**.
+- `clients/studio`: problem popups in the editors (a lint dot in the gutter, or any marked text) now use the same card as the hover hints: a tinted block with the message, its kind, and up to three quick fixes as "Use `cs`" buttons with "+N more", in place of a full-width bar of dark buttons.
+- `ci`: the nightly and weekly runs (fuzzing, coverage, crash simulations,
+  benchmarks, the 1 GB dictionary run and the BaseX/eXist-db comparison) no
+  longer run on a schedule; start them by hand from the Actions tab. The
+  security advisories check moved to its own `security.yml`, also on
+  demand; Dependabot security alerts cover new advisories in between. `docs/releasing.md` now lists the long runs to start
+  by hand before each release.
+
+
 ## 0.5.1
 
 - CI: remove the 1.6 GB test archive once every test part has passed, and add a Remove old artifacts workflow, run by hand, for when Actions storage is full.

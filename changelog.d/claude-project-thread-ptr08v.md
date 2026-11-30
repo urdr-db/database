@@ -1,1 +1,0 @@
-- `clients/studio`: problem popups in the editors (a lint dot in the gutter, or any marked text) now use the same card as the hover hints: a tinted block with the message, its kind, and up to three quick fixes as "Use `cs`" buttons with "+N more", in place of a full-width bar of dark buttons.
