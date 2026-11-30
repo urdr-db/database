@@ -1,6 +1,6 @@
 {
   "name": "@urdr/client",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "TypeScript client for the Urdr XML database",
   "license": "Apache-2.0",
   "repository": {
