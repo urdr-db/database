@@ -1,0 +1,1 @@
+- `Cargo.lock`: move `sha2` from the yanked 0.11.2 to 0.11.3, so the licenses and advisories check passes again.
