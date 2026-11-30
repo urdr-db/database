@@ -177,6 +177,16 @@ document tab shows the values the schema outline allows, the document's
 ids for a reference, or the values the document already uses, from the
 same data completion has. No server request of its own.
 
+**Reaching a hover card** (`hoverCone.ts`). CodeMirror closes a hover
+card as soon as the pointer leaves the text it is about, so a card that
+opens a little away from that text closed on the way to it. Both editors
+draw an invisible cone from the last point the editor saw to the card's
+corners: while the pointer moves inside it, the editor does not hear of
+the moves and the card stays. When the pointer rests short of the card
+for 300 ms, or leaves the cone, the editor hears where it is and decides
+as before. This covers problem cards, attribute and element cards and the
+lint gutter's problem lists.
+
 **Checking XML** (`xmlcheck.ts`, `quickCheck.ts`). After each pause in
 typing, Urdr's own XML parser, compiled to WebAssembly, checks
 well-formedness in a worker of its own, and the server's `Validate`

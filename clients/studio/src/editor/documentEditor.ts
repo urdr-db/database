@@ -4,6 +4,7 @@
 // It shares the workbench's one CodeMirror view; a document tab's
 // EditorState carries these extensions instead of the query ones.
 import { Compartment, EditorState, StateEffect, type Extension, type Text } from "@codemirror/state";
+import { hoverCone } from "./hoverCone";
 import { fixesAt, type Fix } from "./fixes";
 import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, tooltips } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
@@ -187,6 +188,8 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     syntaxHighlighting(highlighter),
     editorTheme,
     tooltips({ parent: document.body }),
+    // A hover card stays open while the pointer heads for it.
+    hoverCone(),
     editable.of(EditorState.readOnly.of(false)),
     EditorView.contentAttributes.of({ "aria-label": "Document" }),
     ...editingKeys(),

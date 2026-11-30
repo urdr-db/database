@@ -15,6 +15,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import type { SourceSpan } from "@urdr/client";
+import { hoverCone } from "./hoverCone";
 import { highlighter, xqueryLanguage } from "./highlight";
 import { completion } from "./complete";
 import { commonActions, editingKeys } from "./keys";
@@ -149,6 +150,8 @@ export function editorExtensions(handlers: { current: EditorHandlers }): Extensi
     syntaxHighlighting(highlighter),
     editorTheme,
     tooltips({ parent: document.body }),
+    // A hover card stays open while the pointer heads for it.
+    hoverCone(),
     EditorView.contentAttributes.of({ "aria-label": "Query" }),
     ...editingKeys(),
     presetKeys({
