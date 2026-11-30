@@ -458,6 +458,40 @@ test("hover card: a problem on an attribute with its quick fixes, the values fol
   expect(await scroller.evaluate((s) => s.scrollTop)).toBe(top);
 });
 
+test("problem popups: a gutter dot shows its line's problems as the hover card's blocks", async ({ page }) => {
+  await openDoc(page);
+  const doc = `<p xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="v.xsd" lang="cze">Dear</p>`;
+  await setDoc(page, doc, "Dear");
+  const dot = page.locator(".cm-gutter-lint .cm-lint-marker-error").first();
+  const popup = page.locator(".cm-tooltip-lint");
+
+  // The outline, and so the fixes, come after the first check.
+  await expect
+    .poll(
+      async () => {
+        await page.mouse.move(0, 0);
+        await dot.hover({ timeout: 1_000 }).catch(() => undefined);
+        await popup.waitFor({ timeout: 1_000 }).catch(() => undefined);
+        return (await popup.isVisible()) && (await popup.locator(".cm-attrHint-fix").count()) > 0;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+
+  // The same block as in the hover card: the message, its kind, three
+  // fixes and the rest behind "+N more"; none of CodeMirror's own buttons.
+  const block = popup.locator(".cm-attrHint-problem");
+  await expect(block).toContainText("cze");
+  await expect(block.locator(".cm-attrHint-source")).toHaveText("schema");
+  await expect(block.locator(".cm-attrHint-fix:visible")).toHaveCount(3);
+  await expect(block.getByRole("button", { name: "+2 more" })).toBeVisible();
+  await expect(popup.locator(".cm-diagnosticAction:visible")).toHaveCount(0);
+
+  // A fix changes the value on the dot's line.
+  await block.locator(".cm-attrHint-fix").filter({ hasText: /^Use / }).first().click();
+  await expect.poll(() => text(page)).toMatch(/ lang="(cs|de|en|la)">Dear/);
+});
+
 test("hover card: stays open while the pointer heads for it, closes when it stops short or turns away", async ({ page }) => {
   await openDoc(page);
   const filler = Array.from({ length: 40 }, (_, i) => `<!-- line ${i} -->`).join("\n");

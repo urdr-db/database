@@ -13,7 +13,8 @@ import {
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
-import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import { problemPopups } from "./problemCard";
 import type { SourceSpan } from "@urdr/client";
 import { hoverCone } from "./hoverCone";
 import { highlighter, xqueryLanguage } from "./highlight";
@@ -64,10 +65,6 @@ export const editorTheme = EditorView.theme({
   // A problem in a tooltip is marked by a tinted fill, not CodeMirror's
   // coloured bar along its edge.
   ".cm-diagnostic, .cm-diagnostic-error, .cm-diagnostic-warning, .cm-diagnostic-info, .cm-diagnostic-hint": { borderLeft: "none" },
-  // The kind of problem under its message (well-formedness, references,
-  // schema, or a query's error code): CodeMirror draws it at 70 %, under
-  // 9 px here, which was too small to read.
-  ".cm-diagnosticSource": { marginTop: "2px", fontSize: "var(--xs)", opacity: "1", color: "var(--muted)" },
   ".cm-lintRange-error": {
     backgroundImage: "none",
     textDecoration: "underline wavy var(--danger)",
@@ -136,7 +133,8 @@ export function editorExtensions(handlers: { current: EditorHandlers }): Extensi
     drawSelection(),
     indentOnInput(),
     bracketMatching(),
-    lintGutter(),
+    // Problem dots, and every problem popup drawn as one card (problemCard.ts).
+    problemPopups(),
     xqueryLanguage,
     completion([xqueryCompletions(() => handlers.current.lister)]),
     liveCheck({

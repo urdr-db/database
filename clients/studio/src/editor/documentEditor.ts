@@ -9,7 +9,8 @@ import { fixesAt, type Fix } from "./fixes";
 import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, tooltips } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from "@codemirror/language";
-import { forceLinting, lintGutter, linter, type Diagnostic } from "@codemirror/lint";
+import { forceLinting, linter, type Diagnostic } from "@codemirror/lint";
+import { problemPopups } from "./problemCard";
 import { xmlWithXPath } from "./xpathColours";
 import { pathAt } from "./elements";
 import { SCAN_LIMIT } from "./xmlComplete";
@@ -174,7 +175,8 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     drawSelection(),
     indentOnInput(),
     bracketMatching(),
-    lintGutter(),
+    // Problem dots, and every problem popup drawn as one card (problemCard.ts).
+    problemPopups(),
     // XML, with the XPath in XSLT and Schematron attributes coloured.
     xmlWithXPath(),
     // Overrides the XML support's own source, which knows no names. In a
