@@ -508,9 +508,11 @@ still checked by the server.
 - **When a download fails**, because the site has no https or does not
   allow browsers to download from it, the state above the editor says so;
   save a copy of the schema in the project and point the hint at it.
-- **The first check** loads the validator, about 2 MB, and a large schema
-  such as `tei_all.rng` takes a moment to read the first time; after that
-  checks are quick.
+- **The first check** loads the validator, about 3.3 MB compressed, and
+  a large schema such as `tei_all.rng` takes a moment to read the first
+  time; after that checks are quick: checking a 5 MB TEI document
+  against `tei_all.rng`, its Schematron rules included, takes about
+  1.4 s in the browser (29 Nov 2026).
 - **Suggestions, quick fixes and hover cards** come from the same schema,
   worked out in the browser: the elements, attributes and values it
   allows, the fixes Ctrl+. offers for a problem, and the schema's
