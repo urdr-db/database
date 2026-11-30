@@ -1,0 +1,1 @@
+- `urdr-engine`: the test of queries sharing the memory budget no longer counts on one of eight queries running at once to finish; under decision `query-memory-budget` all of them may be refused, and the test now checks that a refused query runs when sent again.
