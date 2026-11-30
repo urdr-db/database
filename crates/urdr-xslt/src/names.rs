@@ -487,6 +487,38 @@ pub fn element(local: &str) -> Option<&'static ElementSyntax> {
     ELEMENTS.iter().find(|e| e.name == local)
 }
 
+/// The XSLT element a misspelt `xsl:local` likely meant, among those of
+/// `role` (any role when `None`), for "did you mean" in messages.
+#[must_use]
+pub fn closest_element(local: &str, role: Option<Role>) -> Option<&'static str> {
+    let names = ELEMENTS
+        .iter()
+        .filter(|e| {
+            role.is_none_or(|r| e.role == r || (r == Role::Instruction && also_instruction(e.name)))
+        })
+        .map(|e| e.name);
+    urdr_xq_syntax::suggest::closest(local, names)
+}
+
+/// " Did you mean xsl:…?" for a misspelt XSLT element, or nothing.
+#[must_use]
+pub fn element_suggestion(local: &str, role: Option<Role>) -> String {
+    closest_element(local, role)
+        .map(|n| format!(". Did you mean xsl:{n}?"))
+        .unwrap_or_default()
+}
+
+/// How to declare an undeclared namespace prefix in a stylesheet, for
+/// the message of `XPST0081`: `xmlns:` on `xsl:stylesheet`, with the
+/// prefix's usual URI when it has one.
+#[must_use]
+pub fn declare_prefix_advice(prefix: &str) -> String {
+    let uri = urdr_xq_analyze::well_known_namespace(prefix).unwrap_or("…its namespace URI…");
+    format!(
+        ". Declare it on xsl:stylesheet, or on an element around this one: xmlns:{prefix}=\"{uri}\""
+    )
+}
+
 /// `xsl:variable` is an instruction too.
 #[must_use]
 pub fn also_instruction(local: &str) -> bool {

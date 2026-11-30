@@ -8,14 +8,14 @@ use std::sync::Arc;
 use urdr_xml_validate::xsd;
 
 use urdr_xq_syntax::ast::*;
-use urdr_xq_syntax::{Language, ParseOptions, Span, Version, parse};
+use urdr_xq_syntax::{Language, ParseOptions, Span, Version, parse, suggest};
 
 use crate::context::{
     BUILTIN_COLLATIONS, LibrarySource, ModuleResolver, SchemaImportError, StaticContext,
     UCA_COLLATION,
 };
 use crate::error::StaticError;
-use crate::names::{ExpandedName, collapse, ns};
+use crate::names::{ExpandedName, collapse, ns, well_known_namespace};
 use crate::types::{TypeKind, ZERO_DIGITS, xs_type};
 
 type R<T = ()> = Result<T, StaticError>;
@@ -398,19 +398,50 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         } else if let Some(prefix) = &name.prefix {
             match self.lookup_prefix(prefix) {
                 Some(u) if !u.is_empty() => u.to_owned(),
-                _ => {
-                    return err(
-                        "XPST0081",
-                        name.span,
-                        format!("namespace prefix '{prefix}' is not declared"),
-                    );
-                }
+                _ => return Err(self.undeclared_prefix(prefix, name.span)),
             }
         } else {
             default.to_owned()
         };
         name.uri = Some(uri.clone());
         Ok(ExpandedName::new(uri, name.local.clone()))
+    }
+
+    /// `XPST0081` for `prefix`, with where and how to declare it, and the
+    /// declared prefix it is likely a slip for.
+    fn undeclared_prefix(&self, prefix: &str, span: Span) -> StaticError {
+        let mut message = format!("namespace prefix '{prefix}' is not declared");
+        let declared: Vec<&str> = self
+            .ns_frames
+            .iter()
+            .flatten()
+            .filter(|(p, u)| !p.is_empty() && !u.is_empty())
+            .map(|(p, _)| p.as_str())
+            .collect();
+        if let Some(p) = suggest::closest(prefix, declared) {
+            message.push_str(&format!(". Did you mean '{p}'?"));
+        } else {
+            // A usual URI is given whole; for another prefix the person
+            // fills in their own.
+            let uri = well_known_namespace(prefix).unwrap_or("…its namespace URI…");
+            let uri = format!("\"{uri}\"");
+            if self.ctx().stylesheet {
+                message.push_str(&format!(
+                    ". Declare it on xsl:stylesheet, or on an element around this one: \
+                     xmlns:{prefix}={uri}"
+                ));
+            } else if self.xquery {
+                message.push_str(&format!(
+                    ". Declare it at the top of the query: declare namespace {prefix} = {uri};"
+                ));
+            } else {
+                message.push_str(&format!(
+                    ". Declare it where the expression is used, such as \
+                     xmlns:{prefix}={uri} on the stylesheet's root element"
+                ));
+            }
+        }
+        StaticError::new("XPST0081", message, span)
     }
 
     fn element_name(&self, name: &mut Name) -> R<ExpandedName> {
@@ -932,11 +963,22 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                         );
                     }
                     if RESERVED_NAMESPACES.contains(&n.ns.as_str()) {
-                        return err(
-                            "XQST0045",
-                            name.span,
-                            format!("the function {n} is in a reserved namespace"),
-                        );
+                        let message = if name.prefix.is_none() && n.ns == ns::FN {
+                            format!(
+                                "the function {} has no prefix, so it is in the namespace \
+                                 reserved for built-in functions. A function you declare needs \
+                                 a prefix: name it local:{} or give it your own namespace",
+                                n.local, n.local
+                            )
+                        } else {
+                            format!(
+                                "the function {} is in a namespace reserved for built-in \
+                                 functions: name it local:{} or give it your own namespace",
+                                readable_function(&n, &written(name)),
+                                n.local
+                            )
+                        };
+                        return err("XQST0045", name.span, message);
                     }
                     if self.library.as_ref().is_some_and(|lib| &n.ns != lib) {
                         return err(
@@ -1215,7 +1257,11 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             err(
                 "XPST0051",
                 name.span,
-                format!("{n} is not a known atomic type"),
+                format!(
+                    "{} is not a known atomic type{}",
+                    written(name),
+                    type_suggestion(&n)
+                ),
             )
         }
     }
@@ -1252,7 +1298,15 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         if self.type_kind(&n).is_some() {
             Ok(())
         } else {
-            err("XPST0008", name.span, format!("{n} is not a known type"))
+            err(
+                "XPST0008",
+                name.span,
+                format!(
+                    "{} is not a known type{}",
+                    written(name),
+                    type_suggestion(&n)
+                ),
+            )
         }
     }
 
@@ -1267,11 +1321,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             }
             NameTest::Prefix(p) => {
                 let Some(uri) = self.lookup_prefix(p).filter(|u| !u.is_empty()) else {
-                    return err(
-                        "XPST0081",
-                        Span::default(),
-                        format!("namespace prefix '{p}' is not declared"),
-                    );
+                    return Err(self.undeclared_prefix(p, Span::default()));
                 };
                 // Resolved like every other name: `p:*` becomes `Q{uri}*`.
                 *test = NameTest::Uri(uri.to_owned());
@@ -1354,14 +1404,18 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                     "XPST0051"
                 },
                 t.name.span,
-                format!("{n} is not a known simple type"),
+                format!(
+                    "{} is not a known simple type{}",
+                    written(&t.name),
+                    type_suggestion(&n)
+                ),
             ),
         }
     }
 
     // ---- functions and variables ----
 
-    fn check_function(&self, n: &ExpandedName, arity: usize, span: Span) -> R {
+    fn check_function(&self, n: &ExpandedName, shown: &str, arity: usize, span: Span) -> R {
         // The constructor function of a simple type of the in-scope schema
         // definitions.
         if n.ns != ns::XS
@@ -1393,7 +1447,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             // only with the feature.
             return Ok(());
         }
-        let mut message = format!("no function {n} with {arity} argument(s)");
+        let mut message = self.no_function(n, shown, arity);
         if n.ns == ns::FT {
             message.push_str(&fulltext_hint(&n.local));
         }
@@ -1413,12 +1467,82 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             }
             Ok(())
         } else {
-            err(
-                "XPST0008",
-                name.span,
-                format!("the variable ${} is not declared", written(name)),
-            )
+            let mut message = format!("the variable ${} is not declared", written(name));
+            let known = self
+                .locals
+                .iter()
+                .chain(self.globals.iter())
+                .filter(|v| v.ns == n.ns && n.ns.is_empty())
+                .map(|v| v.local.as_str());
+            if let Some(v) = suggest::closest(&n.local, known) {
+                message.push_str(&format!(". Did you mean ${v}?"));
+            } else if self.ctx().stylesheet {
+                message.push_str(
+                    ". Declare it with xsl:variable or xsl:param before it is used, \
+                     or bind it with let or for in the expression",
+                );
+            } else if self.xquery {
+                message.push_str(
+                    ". Bind it with let or for, or declare it with declare variable, \
+                     before it is used",
+                );
+            } else {
+                message.push_str(
+                    ". Bind it with let or for before it is used, or declare it outside \
+                     the expression (in XSLT, with xsl:variable or xsl:param)",
+                );
+            }
+            err("XPST0008", name.span, message)
         }
+    }
+
+    /// The message of `XPST0017` for a call of `n`, written `shown`, with
+    /// `arity` arguments: how many it does take, or that it does not
+    /// exist and what was likely meant.
+    fn no_function(&self, n: &ExpandedName, shown: &str, arity: usize) -> String {
+        let shown = readable_function(n, shown);
+        let version = self.ctx().version;
+        let builtin = urdr_xq_functions::lookup(&n.ns, &n.local, version);
+        let takes = if let Some(f) = builtin {
+            Some(arity_phrase(&f.arities_in(version), f.variadic_from()))
+        } else {
+            self.functions.get(n).map(|a| arity_phrase(a, None))
+        };
+        if let Some(takes) = takes {
+            return format!("{shown}() takes {takes}, not {arity}");
+        }
+        // Not a function at all: the closest name in its namespace.
+        let mut names: Vec<String> = urdr_xq_functions::signatures::FUNCTIONS
+            .iter()
+            .filter(|f| f.namespace.uri() == n.ns && f.available_in(version))
+            .map(|f| f.local.to_owned())
+            .collect();
+        names.extend(
+            self.functions
+                .keys()
+                .filter(|f| f.ns == n.ns)
+                .map(|f| f.local.clone()),
+        );
+        let prefix = shown.strip_suffix(n.local.as_str()).unwrap_or_default();
+        if n.ns == ns::XS {
+            let types = crate::types::xs_type_names();
+            let guess = suggest::closest(&n.local, types)
+                .map(|t| format!(". Did you mean {prefix}{t}?"))
+                .unwrap_or_default();
+            return format!("there is no type {shown}, so no function {shown}() either{guess}");
+        }
+        let guess = suggest::closest(&n.local, names.iter().map(String::as_str))
+            .map(|f| format!(". Did you mean {prefix}{f}()?"));
+        // A function of the query called without its prefix.
+        let local = ExpandedName::new(ns::LOCAL, n.local.clone());
+        let guess = guess.or_else(|| {
+            (n.ns == ns::FN && self.functions.contains_key(&local))
+                .then(|| format!(". Did you mean local:{}()?", n.local))
+        });
+        format!(
+            "there is no function {shown}(){}",
+            guess.unwrap_or_default()
+        )
     }
 
     fn bind(&mut self, name: &mut Name) -> R<ExpandedName> {
@@ -1598,7 +1722,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
     #[inline(never)]
     fn function_call(&mut self, name: &mut Name, args: &mut [Argument]) -> R {
         let n = self.function_name(name)?;
-        self.check_function(&n, args.len(), name.span)?;
+        self.check_function(&n, &written(name), args.len(), name.span)?;
         self.args(args)
     }
 
@@ -1606,7 +1730,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
     fn named_function_ref(&mut self, name: &mut Name, arity: &str) -> R {
         let n = self.function_name(name)?;
         let arity = arity.parse::<usize>().unwrap_or(usize::MAX);
-        self.check_function(&n, arity, name.span)
+        self.check_function(&n, &written(name), arity, name.span)
     }
 
     #[inline(never)]
@@ -1695,7 +1819,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         match target {
             ArrowTarget::Name(name) => {
                 let n = self.function_name(name)?;
-                self.check_function(&n, args.len() + 1, name.span)?;
+                self.check_function(&n, &written(name), args.len() + 1, name.span)?;
             }
             ArrowTarget::Expr(e) => self.expr(e)?,
         }
@@ -2520,10 +2644,15 @@ fn load_library(
         }
     };
     if sources.is_empty() {
+        let advice = if locations.is_empty() {
+            ". Add at and the module's file to the import, such as at \"file.xqm\""
+        } else {
+            ". Check that the file named after at exists and declares this module namespace"
+        };
         return err(
             "XQST0059",
             span,
-            format!("no module with namespace '{namespace}' was found"),
+            format!("no module with namespace '{namespace}' was found{advice}"),
         );
     }
     g.modules.insert(namespace.to_owned(), Exports::default());
@@ -2721,6 +2850,67 @@ fn check_decimal_format(properties: &[(String, String)], span: Span) -> R {
 /// What to write instead of an unknown full-text function: Urdr's own
 /// are `ft:search`, `ft:score`, `ft:snippet` and `ft:locate`. eXist-db's `ft:query`
 /// filters one node at a time; `ft:search` takes all the nodes at once.
+/// A function's name for a message: as written, but a URI-qualified
+/// name of a built-in function with its usual prefix, and a function in
+/// the default namespace without one (`concat`, `map:get`).
+fn readable_function(n: &ExpandedName, shown: &str) -> String {
+    if !shown.starts_with("Q{") {
+        return shown.to_owned();
+    }
+    match urdr_xq_functions::Namespace::from_uri(&n.ns) {
+        Some(urdr_xq_functions::Namespace::Fn) => n.local.clone(),
+        Some(space) => format!("{}:{}", space.prefix(), n.local),
+        None => shown.to_owned(),
+    }
+}
+
+/// How many arguments a function takes, in words: "1 argument", "1 or 2
+/// arguments", "0, 1 or 2 arguments", "at least 2 arguments".
+fn arity_phrase(fixed: &[usize], variadic_from: Option<usize>) -> String {
+    let mut fixed: Vec<usize> = fixed
+        .iter()
+        .copied()
+        .filter(|&a| variadic_from.is_none_or(|v| a < v))
+        .collect();
+    fixed.sort_unstable();
+    fixed.dedup();
+    let list = match fixed.as_slice() {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!(
+            "{} or {last}",
+            rest.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    match (list.is_empty(), variadic_from) {
+        (true, Some(v)) => format!("at least {v} argument{}", plural(v)),
+        (false, Some(v)) => format!("{list} or at least {v} arguments"),
+        (_, None) if fixed == [1] => "1 argument".to_owned(),
+        (_, None) => format!("{list} arguments"),
+    }
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// What a misspelt or unprefixed type name likely meant: `integer` is
+/// `xs:integer`, `xs:intger` is `xs:integer`. Empty when nothing is close.
+fn type_suggestion(n: &ExpandedName) -> String {
+    if n.ns != ns::XS && xs_type(&n.local).is_some() {
+        return format!(". Did you mean xs:{}?", n.local);
+    }
+    if n.ns == ns::XS {
+        if let Some(t) = suggest::closest(&n.local, crate::types::xs_type_names()) {
+            return format!(". Did you mean xs:{t}?");
+        }
+    }
+    String::new()
+}
+
 fn fulltext_hint(local: &str) -> String {
     let functions = "Urdr's full-text functions are ft:search($nodes, $query), \
                      ft:score($node), ft:snippet($node, $query) and ft:locate($node, $query)";

@@ -42,6 +42,23 @@ wrong type, and `FO…` inside a function.
 | `err:FOER0000` | The query called `fn:error()` itself. | Read the message the query gave. |
 | `err:XQST0059` | `import schema` or `import module` found nothing to load: no `at` location, nothing stored there, no `read` permission on it, another target namespace, a refused download; for a module also a location outside the server, an XML document instead of text, or a writer of its collection without all of your privileges. | Name it with `at "/database/collection/file"`; the message says which case it is (see [XML Schema in queries](validation.md#xml-schema-in-queries) and [Library modules](modules.md)). |
 
+For the mistakes people make most while writing a query or stylesheet,
+the message also says how to fix it, the same in every tool:
+
+```text
+err:XPST0017: count() takes 1 argument, not 2
+err:XPST0017: there is no function substring-befor(). Did you mean substring-before()?
+err:XPST0008: the variable $titel is not declared. Did you mean $title?
+err:XPST0081: namespace prefix 'tei' is not declared. Declare it at the top of the query: declare namespace tei = "http://www.tei-c.org/ns/1.0";
+err:XPST0003: expected ':=', found '='. Use := to give a variable its value in let and declare variable; a single = compares two values
+err:XPST0003: expected ')', found end of query. The '(' at line 3, column 9 is never closed: add ) where it should end
+```
+
+"Did you mean" picks the known name a letter or two away from the one
+written; when nothing is that close, the message says how to declare or
+bind the name instead. In a stylesheet the advice names XSLT's own
+declarations, such as `xsl:variable` and `xmlns:` on `xsl:stylesheet`.
+
 The W3C lists every code in the
 [XQuery 3.1 specification](https://www.w3.org/TR/xquery-31/#id-errors)
 and the [functions specification](https://www.w3.org/TR/xpath-functions-31/#error-summary).

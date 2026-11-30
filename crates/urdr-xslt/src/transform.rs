@@ -421,6 +421,7 @@ pub(crate) fn prepare_with(
         )
     };
     let mut sc = StaticContext::new(Language::XQuery, Version::V3_1);
+    sc.stylesheet = true;
     sc.base_uri = Some(stylesheet.settings.base_uri.clone());
     // The imported schema is the in-scope schema definitions (section
     // 3.15).

@@ -66,6 +66,41 @@ impl fmt::Display for ExpandedName {
     }
 }
 
+/// The namespace URI a prefix usually stands for in digital humanities and
+/// web data, for a message that tells how to declare a prefix the query
+/// uses but does not declare. `None` for a prefix with no usual URI.
+#[must_use]
+pub fn well_known_namespace(prefix: &str) -> Option<&'static str> {
+    Some(match prefix {
+        "tei" => "http://www.tei-c.org/ns/1.0",
+        "xhtml" | "html" | "h" => "http://www.w3.org/1999/xhtml",
+        "xlink" => "http://www.w3.org/1999/xlink",
+        "svg" => "http://www.w3.org/2000/svg",
+        "mml" | "mathml" => "http://www.w3.org/1998/Math/MathML",
+        "xi" => "http://www.w3.org/2001/XInclude",
+        "mods" => "http://www.loc.gov/mods/v3",
+        "mets" => "http://www.loc.gov/METS/",
+        "marc" => "http://www.loc.gov/MARC21/slim",
+        "ead" => "urn:isbn:1-931666-22-9",
+        "dc" => "http://purl.org/dc/elements/1.1/",
+        "dcterms" => "http://purl.org/dc/terms/",
+        "rdf" => "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+        "rdfs" => "http://www.w3.org/2000/01/rdf-schema#",
+        "skos" => "http://www.w3.org/2004/02/skos/core#",
+        "owl" => "http://www.w3.org/2002/07/owl#",
+        "foaf" => "http://xmlns.com/foaf/0.1/",
+        "oai" => "http://www.openarchives.org/OAI/2.0/",
+        "atom" => "http://www.w3.org/2005/Atom",
+        "xsl" => "http://www.w3.org/1999/XSL/Transform",
+        "xs" | "xsd" => ns::XS,
+        "fn" => ns::FN,
+        "map" => ns::MAP,
+        "array" => ns::ARRAY,
+        "math" => ns::MATH,
+        _ => return None,
+    })
+}
+
 /// Collapses whitespace in a URI literal the way `xs:anyURI` does.
 pub(crate) fn collapse(uri: &str) -> String {
     uri.split([' ', '\t', '\n', '\r'])

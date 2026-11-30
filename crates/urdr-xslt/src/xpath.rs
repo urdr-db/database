@@ -384,7 +384,10 @@ impl Resolver<'_> {
                     return Err((
                         XsltError::new(
                             "XPST0081",
-                            format!("namespace prefix '{p}' is not declared"),
+                            format!(
+                                "namespace prefix '{p}' is not declared{}",
+                                crate::names::declare_prefix_advice(p)
+                            ),
                         ),
                         n.span,
                     ));
@@ -413,7 +416,10 @@ impl Resolver<'_> {
                         return Err((
                             XsltError::new(
                                 "XPST0081",
-                                format!("namespace prefix '{p}' is not declared"),
+                                format!(
+                                    "namespace prefix '{p}' is not declared{}",
+                                    crate::names::declare_prefix_advice(p)
+                                ),
                             ),
                             span,
                         ));
@@ -1010,7 +1016,10 @@ pub fn resolve_qname(
                 None => {
                     return Err(XsltError::new(
                         "XTSE0280",
-                        format!("namespace prefix '{p}' is not declared"),
+                        format!(
+                            "namespace prefix '{p}' is not declared{}",
+                            crate::names::declare_prefix_advice(p)
+                        ),
                     ));
                 }
             };
