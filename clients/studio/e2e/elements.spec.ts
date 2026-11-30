@@ -359,6 +359,7 @@ async function hoverAt(page: Page, needle: string, k: number) {
   );
   if (!box) throw new Error(`${needle} is not in the editor`);
   await page.mouse.move(box.x, box.y);
+  return box;
 }
 
 test("hovers: an element's documentation, attributes and content; an attribute's documentation", async ({ page }) => {
@@ -455,4 +456,58 @@ test("hover card: a problem on an attribute with its quick fixes, the values fol
   await card.locator(".cm-attrHint-fix").filter({ hasText: /^Use / }).first().click();
   await expect.poll(() => text(page)).toMatch(/ lang="(cs|de|en|la)">Dear/);
   expect(await scroller.evaluate((s) => s.scrollTop)).toBe(top);
+});
+
+test("hover card: stays open while the pointer heads for it, closes when it stops short or turns away", async ({ page }) => {
+  await openDoc(page);
+  const filler = Array.from({ length: 40 }, (_, i) => `<!-- line ${i} -->`).join("\n");
+  const doc = `<p xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="v.xsd" lang="cs"/>\n${filler}`;
+  await setDoc(page, doc, filler);
+  const scroller = page.locator(".cm-scroller");
+  const card = page.locator(".cm-tooltip-hover");
+
+  /** Points at the lang attribute until its card opens; where the pointer is. */
+  const open = async () => {
+    let at = { x: 0, y: 0 };
+    await expect
+      .poll(
+        async () => {
+          await scroller.evaluate((s) => (s.scrollTop = 0));
+          await page.mouse.move(0, 0);
+          at = await hoverAt(page, 'lang="cs"', 1);
+          await card.waitFor({ timeout: 1_000 }).catch(() => undefined);
+          return (await card.isVisible()) && ((await card.textContent()) ?? "").includes("lang");
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true);
+    const box = (await card.boundingBox())!;
+    // The card's edge facing the pointer, above or below the line.
+    const above = box.y + box.height < at.y;
+    const near = above ? box.y + box.height : box.y;
+    // Its far left corner: the card reaches out to the left of the
+    // attribute, so the way there leaves the attribute before it reaches
+    // the card, the bug this test is for.
+    expect(box.x).toBeLessThan(at.x - 40);
+    return { at, box, near, gap: above ? 5 : -5, to: { x: box.x + 8, y: near + (above ? -8 : 8) } };
+  };
+
+  // Heading straight for the card keeps it open, past the grace.
+  const { at, to } = await open();
+  await page.mouse.move(to.x, to.y, { steps: 40 });
+  await expect(card).toBeVisible();
+  await page.waitForTimeout(600);
+  await expect(card).toBeVisible();
+
+  // Stopping on the way, between the line and the card but past the end
+  // of the line, closes it after the grace.
+  const { box, near, gap } = await open();
+  await page.mouse.move(at.x + (box.x + box.width - at.x) * 0.7, near + gap, { steps: 4 });
+  await expect(card).toBeVisible();
+  await expect(card).toBeHidden({ timeout: 2_000 });
+
+  // Turning away closes it as before.
+  await open();
+  await page.mouse.move(at.x, at.y - 40, { steps: 4 });
+  await expect(card).toBeHidden({ timeout: 1_000 });
 });
