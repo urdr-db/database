@@ -31,6 +31,29 @@ Start **Release** by hand from the Actions tab with **publish** left unticked. T
 
 ## Making a release
 
+### Long runs first
+
+The long test and benchmark runs no longer run on a schedule (only the security advisories in `security.yml` still run daily, see `docs/ci.md`). Before each release, start them by hand on `main` from the Actions tab, or with `gh workflow run`, and check that they pass and that the numbers have not slipped:
+
+| Workflow | What to check |
+|---|---|
+| **Nightly** (`nightly.yml`) | Fuzzing found no crash; the coverage point went to the chart |
+| **Nightly simulation** (`simulation.yml`) | All crash simulations pass |
+| **Benchmarks** (`bench.yml`), once with **dictionary_size** `100MB` and once with `1GB` | No benchmark is more than 5% slower than at the last release on the same kind of machine (`docs/testing/benchmarks.md`) |
+| **Comparison** (`compare.yml`) | The databases agree; speed and size against BaseX and eXist-db are as expected |
+
+```sh
+gh workflow run nightly.yml --ref main
+gh workflow run simulation.yml --ref main
+gh workflow run bench.yml --ref main -f dictionary_size=100MB
+gh workflow run bench.yml --ref main -f dictionary_size=1GB
+gh workflow run compare.yml --ref main
+```
+
+They take a few hours together. A failure blocks the release until it is fixed or understood.
+
+### Notes and version
+
 First write the release's notes in plain words in `docs/releases/VERSION.md` (see `docs/releases/0.5.0.md`) and merge them. When the release fixes a security flaw that reached an earlier release, the notes get a **Security** heading that names each advisory, its severity and the versions it affects, and the advisory is published on the repository's Security tab when the release is (decision `security-policy`, see `SECURITY.md`). The draft release starts with that file's text, followed by the list of downloads.
 
 The quickest way is one run from the Actions tab that also sets the version:
