@@ -50,13 +50,13 @@ return $sorted
 test("marks a syntax error as the user stops typing, and clears it when fixed", async ({ page }) => {
   await login(page);
   await setQuery(page, HALLER);
-  // The server's error, at its place, with plain words added.
+  // The server's error, at its place, with how to fix it.
   await expect(errors(page)).toHaveCount(1);
   await expect(errors(page)).toHaveText("=");
   await errors(page).hover();
   const tip = page.locator(".cm-tooltip-lint");
   await expect(tip).toContainText("expected ':=', found '='");
-  await expect(tip).toContainText("binds with :=");
+  await expect(tip).toContainText("a single = compares two values");
   await expect(page.locator(".cm-gutter-lint .cm-lint-marker-error")).toHaveCount(1);
   // Studio's hint: an element is no query for ft:search.
   await expect(warnings(page)).toHaveText("$wildcard-query");
@@ -71,6 +71,7 @@ test("marks a syntax error as the user stops typing, and clears it when fixed", 
   await expect(errors(page)).toHaveText("b");
   await errors(page).hover();
   await expect(page.locator(".cm-tooltip-lint")).toContainText("not declared");
+  await expect(page.locator(".cm-tooltip-lint")).toContainText("Bind it with let or for");
 
   // An element constructor straight in the call is flagged as well; a
   // string query is not.
