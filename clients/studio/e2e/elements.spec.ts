@@ -511,3 +511,55 @@ test("hover card: stays open while the pointer heads for it, closes when it stop
   await page.mouse.move(at.x, at.y - 40, { steps: 4 });
   await expect(card).toBeHidden({ timeout: 1_000 });
 });
+
+test("hover card: unfolding more of it keeps it on its side, under the pointer", async ({ page }) => {
+  await openDoc(page);
+  const before = Array.from({ length: 60 }, (_, i) => `<!-- above ${i} -->`).join("\n");
+  const after = Array.from({ length: 60 }, (_, i) => `<!-- below ${i} -->`).join("\n");
+  const doc = `${before}\n<p xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="v.xsd" lang="cze">Dear</p>\n${after}`;
+  await setDoc(page, doc, after);
+  const scroller = page.locator(".cm-scroller");
+  const card = page.locator(".cm-tooltip-hover");
+  const fold = card.getByRole("button", { name: /^Show all 5 allowed values/ });
+
+  /** Scrolls the attribute's line to `y` in the window (cards may use
+   * all of it) and points at it until its card, with its fold, opens. */
+  const open = (y: number) =>
+    expect
+      .poll(
+        async () => {
+          await page.mouse.move(0, 0);
+          await scroller.evaluate((s, y) => {
+            const line = [...s.querySelectorAll(".cm-line")].find((l) => l.textContent?.includes('lang="cze"'));
+            if (!line) s.scrollTop = s.scrollHeight / 2 - s.clientHeight / 2;
+            else s.scrollTop += line.getBoundingClientRect().top - y;
+          }, y);
+          await hoverAt(page, 'lang="cze"', 1);
+          await card.waitFor({ timeout: 1_000 }).catch(() => undefined);
+          return (await card.isVisible()) && (await fold.isVisible());
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true);
+
+  // Folded, the card fits above the line; unfolded, it would not.
+  await open(300);
+  const folded = (await card.boundingBox())!;
+  await page.mouse.move(0, 0);
+  await expect(card).toBeHidden();
+  await open(folded.height + 12);
+  expect(await card.evaluate((c) => c.classList.contains("cm-tooltip-above"))).toBe(true);
+
+  // On the card and unfolding it, the card stays above, under the pointer.
+  const b = (await fold.boundingBox())!;
+  await page.mouse.move(b.x + 10, b.y + b.height / 2, { steps: 10 });
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(card.locator(".cm-attrHint-value")).toHaveCount(5);
+  await page.waitForTimeout(100);
+  expect(await card.evaluate((c) => c.classList.contains("cm-tooltip-above"))).toBe(true);
+  await page.mouse.move(b.x + 12, b.y + b.height / 2 + 2);
+  await page.waitForTimeout(500);
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("button", { name: "cs-x-middle" })).toBeVisible();
+});

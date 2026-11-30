@@ -9,11 +9,17 @@
 // When the pointer stops short of the card for GRACE ms, or leaves the
 // triangle, the editor hears where it is and decides as it always has.
 //
+// Once the pointer is on a card, the card keeps its side of the line.
+// CodeMirror otherwise moves a card that grows (more fixes, all allowed
+// values) to the other side when it no longer fits, out from under the
+// pointer, and the next move closes it. A card too tall for its side
+// scrolls instead.
+//
 // It covers every hover card of the view: CodeMirror's hover tooltips
 // (problems, attribute and element cards) and the problem list of the
 // lint gutter's markers.
 
-import { getTooltip, showTooltip, ViewPlugin, type EditorView } from "@codemirror/view";
+import { EditorView, getTooltip, showTooltip, ViewPlugin, type Tooltip } from "@codemirror/view";
 
 /** How long the pointer may rest inside the cone before the editor hears of it. */
 export const GRACE = 300;
@@ -91,13 +97,17 @@ class Cone {
 
   /** The open hover cards of this view. */
   cards(): Box[] {
-    const out: Box[] = [];
+    return this.open().map(([, r]) => r);
+  }
+
+  open(): [Tooltip, Box][] {
+    const out: [Tooltip, Box][] = [];
     for (const t of this.view.state.facet(showTooltip)) {
       if (!t) continue;
       const dom = getTooltip(this.view, t)?.dom;
       if (!dom || !(dom.classList.contains("cm-tooltip-hover") || dom.classList.contains("cm-tooltip-lint"))) continue;
       const r = dom.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) out.push(r);
+      if (r.width > 0 && r.height > 0) out.push([t, r]);
     }
     return out;
   }
@@ -106,13 +116,19 @@ class Cone {
     if (replayed.has(e)) return;
     const p = { x: e.clientX, y: e.clientY };
     if (this.view.dom.contains(e.target as Node | null)) this.leftHeld = false;
-    const cards = e.buttons ? [] : this.cards();
+    const open = e.buttons ? [] : this.open();
+    const cards = open.map(([, r]) => r);
     if (!cards.length) {
       this.reset();
       this.apex = p;
       return;
     }
-    if (cards.some((r) => inBox(p, r, MARGIN))) {
+    const on = open.find(([, r]) => inBox(p, r, MARGIN));
+    if (on) {
+      // CodeMirror reads the side rule from the tooltip at each placing,
+      // and keeps the side it last chose; the tooltip lives as long as
+      // the card does.
+      (on[0] as { strictSide?: boolean }).strictSide = true;
       // On the card: the editor, told the pointer left for the card,
       // closes it when the pointer leaves the card again.
       if (this.leftHeld) this.replayLeave(e.target);
@@ -203,7 +219,12 @@ class Cone {
   }
 }
 
-/** Keeps a hover card open while the pointer moves towards it. */
+/** Keeps a hover card open while the pointer moves towards it, and
+ * on its side of the line while the pointer is on it. */
 export function hoverCone() {
-  return ViewPlugin.define((view) => new Cone(view));
+  return [
+    ViewPlugin.define((view) => new Cone(view)),
+    // A card kept on its side may be shortened to fit; it scrolls then.
+    EditorView.baseTheme({ ".cm-tooltip.cm-tooltip-hover, .cm-tooltip.cm-tooltip-lint": { overflowY: "auto" } }),
+  ];
 }
