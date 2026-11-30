@@ -4,6 +4,11 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.5.3
+
+- `release`: Urðr Studio, its offline app and its desktop app moved to their own repository, urdr-db/studio, with their own version numbers (decision `studio-repository`). Releases here no longer carry Studio zips or desktop installers; the Docker image with Studio carries the Studio release named in `studio.lock`, downloaded and checked by `scripts/fetch-studio.sh`.
+
+
 ## 0.5.2
 
 - `urdr-engine`: the test of queries sharing the memory budget no longer counts on one of eight queries running at once to finish; under decision `query-memory-budget` all of them may be refused, and the test now checks that a refused query runs when sent again.

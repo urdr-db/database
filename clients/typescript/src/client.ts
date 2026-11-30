@@ -37,7 +37,7 @@ import { importEntries, type ImportEntry, type ImportOptions, type ImportReport 
 import { variableName } from "./names.js";
 
 export const CLIENT_NAME = "@urdr/client";
-export const CLIENT_VERSION = "0.5.2";
+export const CLIENT_VERSION = "0.5.3";
 
 /** A byte stream to the server. */
 export interface Transport {
