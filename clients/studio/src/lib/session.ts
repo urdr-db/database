@@ -206,7 +206,7 @@ export function describeError(e: unknown): string {
  * screen asks this of the saved servers, to show the login only when one
  * can be reached.
  */
-export function probeServer(address: string, ms = 1500): Promise<boolean> {
+export function probeServer(address: string, ms = 3000): Promise<boolean> {
   if (DESIGN) return Promise.resolve(false);
   return new Promise((resolve) => {
     let socket: { close(): void; onopen: unknown; onerror: unknown; onclose: unknown } | undefined;
