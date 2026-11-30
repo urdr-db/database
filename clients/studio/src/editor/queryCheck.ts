@@ -166,15 +166,6 @@ export function queryHints(text: string): QueryProblem[] {
   return out;
 }
 
-/** Plain words added to a server message for common slips. */
-export function explain(problem: QueryProblem): string | undefined {
-  const m = problem.message;
-  if (problem.code === "XPST0003" && /expected ':=', found '='/.test(m)) return "A let or declare variable binds with := ; a single = compares two values.";
-  if (problem.code === "XPST0008") return "Bind the variable with let, for or declare variable before it is used, or check its spelling.";
-  if (problem.code === "XPST0017") return "The function does not exist with this many arguments. Type its name to see the ones Urdr has.";
-  return undefined;
-}
-
 // ---------- the editor extension ----------
 
 /** Character offsets of a server span (lines and columns count from 1). */
@@ -197,13 +188,14 @@ export function spanRange(state: EditorState, span: SourceSpan): { from: number;
 
 export function toDiagnostic(state: EditorState, p: QueryProblem): Diagnostic {
   const { from, to } = p.range ?? (p.span ? spanRange(state, p.span) : { from: 0, to: Math.min(1, state.doc.length) });
-  const plain = explain(p);
   return {
     from: Math.min(from, state.doc.length),
     to: Math.min(to, state.doc.length),
     severity: p.severity,
     source: p.code,
-    message: plain ? `${p.message}. ${plain}` : p.message,
+    // The engine's message already says how to fix the problem
+    // (`=` for `:=`, a misspelt name, an undeclared prefix).
+    message: p.message,
   };
 }
 

@@ -1,0 +1,1 @@
+- Studio: the query editor shows the engine's error messages as they are, now that they say how to fix the problem; Studio no longer appends its own older sentence for `=` instead of `:=`, an undeclared variable or an unknown function, which repeated the advice.
