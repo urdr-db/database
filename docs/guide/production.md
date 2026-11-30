@@ -387,6 +387,51 @@ every copy unreadable at once, including bytes an SSD kept after the
 files were deleted. Without disk encryption, deleting files does not
 reliably remove them from an SSD.
 
+## Security fixes and reporting a flaw
+
+A server you run is only as safe as the version on it, so it helps to
+know which versions get fixes, where fixes are announced, and what to do
+if you find a hole yourself. The rules are in
+[`SECURITY.md`](../../SECURITY.md) (decision `security-policy`); in short:
+
+- **Which versions get fixes.** Only the latest 0.x minor line, such as
+  0.5, gets security fixes, as a patch release without new features
+  (0.5.1, 0.5.2 and so on). Earlier lines and pre-releases (`-rc`,
+  `-alpha`) do not: update to the latest release. 1.0 will say how long
+  each line is supported.
+- **Where fixes are announced.** Every fixed flaw that reached a release
+  gets a [GitHub Security Advisory](https://github.com/silencesys/dh--urdr/security/advisories)
+  with the affected and fixed versions, the severity (High, Medium or
+  Low), and how to fix or work around it, and the release notes list it
+  under a **Security** heading. To hear about them, choose **Watch** >
+  **Custom** > **Security alerts** on the repository's GitHub page.
+- **Reporting a flaw.** Do not open a public issue. Use **Report a
+  vulnerability** on the repository's
+  [Security tab](https://github.com/silencesys/dh--urdr/security), which
+  only the maintainers see. You get an answer within 7 days and an
+  assessment within 14; the flaw is made public when the fix is out, or
+  after 90 days at most.
+
+### Checking what a release is built from
+
+Urdr is built from hundreds of other libraries, and a flaw announced in
+one of them may or may not affect you. Each release therefore carries a
+**software bill of materials** (SBOM): a list of every component, with
+its version and licence, like the ingredients label on food (decision
+`release-sboms`). There are three, in CycloneDX JSON, a format that
+scanners such as Dependency-Track, Trivy or Grype read:
+
+| File | Describes |
+| --- | --- |
+| `urdr-VERSION.cdx.json` | the `urdr` program, for every platform |
+| `urdr-client-VERSION.cdx.json` | the TypeScript client, `@urdr/client` |
+| `urdr-studio-VERSION.cdx.json` | Urðr Studio |
+
+They sit on the release page beside the downloads, with their lines in
+`SHA256SUMS`. The Docker image is the server and Studio on a minimal
+base, so the first and the last describe it too; its base image and the
+desktop app have no SBOM yet.
+
 ## Urdr behind your own application
 
 A common setup is a web application that keeps its data in Urdr, with a
