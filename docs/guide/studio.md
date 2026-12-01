@@ -5,6 +5,13 @@ The server serves it at `https://HOST:7878/studio/` when it is started
 with `--studio` (the Docker image does this by default); see
 [running Studio](https://github.com/urdr-db/studio/blob/main/docs/running.md) for how.
 
+Studio is made and released on its own, in
+[urdr-db/studio](https://github.com/urdr-db/studio), with its own
+version numbers (from 0.6.0), so a new Studio can come out without a new
+server. Each Studio release says which server versions it works with.
+The Docker image with Studio carries one Studio release, chosen when the
+image is built (Studio 0.6.0 as of 30 Nov 2026).
+
 The examples below use the made-up `library` database of
 [Your first database](first-database.md).
 
@@ -466,10 +473,12 @@ login first.
 ### The desktop app
 
 The desktop app is the offline app as a program you install, for macOS,
-Windows and Linux. Its installers are attached to each Urdr release on
-GitHub, beside the server's binaries: `.dmg` for macOS, `.exe` and `.msi`
-for Windows, `.AppImage`, `.deb` and `.rpm` for Linux, each with its line
-in the release's `SHA256SUMS` so you can check the download. It works as
+Windows and Linux. Its installers are attached to each
+[Urðr Studio release](https://github.com/urdr-db/studio/releases) on
+GitHub (no longer to the server's releases): `.dmg` for Macs with Apple
+silicon (there is no build for Intel Macs), `.exe` and `.msi` for
+Windows, `.AppImage`, `.deb` and `.rpm` for Linux, each with its line in
+the release's `SHA256SUMS` so you can check the download. It works as
 the offline app does, with three differences:
 
 - **Any server, unchanged.** The app connects the way `urdr shell` does,

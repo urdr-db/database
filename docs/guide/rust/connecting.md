@@ -46,12 +46,12 @@ older one):
 
 ```toml
 [dependencies]
-urdr-client = { git = "https://github.com/silencesys/dh--urdr", tag = "v0.4.0" }
+urdr-client = { git = "https://github.com/urdr-db/database", tag = "v0.4.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 With a checkout of the repository next to your project, a path works
-too: `urdr-client = { path = "../dh--urdr/crates/urdr-client" }`. The
+too: `urdr-client = { path = "../database/crates/urdr-client" }`. The
 crate needs Rust 1.95 or newer.
 
 The client is `async` and runs on [Tokio](https://tokio.rs), the most

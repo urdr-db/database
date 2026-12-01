@@ -21,8 +21,8 @@ That needs two things:
 Then fetch the code and build the `urdr` program:
 
 ```sh
-git clone https://github.com/silencesys/dh--urdr.git
-cd dh--urdr
+git clone https://github.com/urdr-db/database.git
+cd database
 cargo install --locked --path crates/urdr-server
 ```
 
@@ -33,7 +33,10 @@ The first build takes a few minutes. `cargo install` puts `urdr` in
 `target/release/urdr`.)
 
 Once releases start, they will also come as ready-made archives and as a
-Docker image; see [`docs/server.md`](../server.md#docker).
+Docker image; see [`docs/server.md`](../server.md#docker). The archives
+are for Linux (x86_64), Windows (x64) and Macs with Apple silicon; there
+is none for Macs with an Intel processor, which can run the Docker image
+or build `urdr` as above (decision `macos-apple-silicon-only`).
 
 ## The `urdr` program
 
