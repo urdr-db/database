@@ -44,7 +44,7 @@ Set up a project:
 ```sh
 cargo new catalog && cd catalog
 cargo add tokio --features macros,rt-multi-thread
-cargo add urdr-client --git https://github.com/silencesys/dh--urdr --tag v0.4.0
+cargo add urdr-client --git https://github.com/urdr-db/database --tag v0.4.0
 ```
 
 ## The program

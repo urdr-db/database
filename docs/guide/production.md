@@ -318,7 +318,7 @@ so give all of it:
 
 ```yaml
   urdr:
-    image: ghcr.io/silencesys/urdr:VERSION
+    image: ghcr.io/urdr-db/urdr:VERSION
     command: ["serve", "--data-dir", "/data", "--config", "/etc/urdr/urdr.toml",
               "--studio", "/usr/share/urdr/studio"]
     ports:
@@ -338,7 +338,7 @@ for the rest of the checklist before opening the server to a network.
 
 **An image without Studio.** Each release also has an image that holds
 only the server, without Urðr Studio, tagged `VERSION-headless` (and
-`headless` for the newest release that is not a pre-release): `ghcr.io/silencesys/urdr:VERSION-headless`.
+`headless` for the newest release that is not a pre-release): `ghcr.io/urdr-db/urdr:VERSION-headless`.
 It is smaller and serves nothing under `/studio/`, which suits a server
 only your own application and scripts talk to. It has no Studio folder,
 so leave `--studio /usr/share/urdr/studio` out of its `command`; people
@@ -400,14 +400,14 @@ if you find a hole yourself. The rules are in
   `-alpha`) do not: update to the latest release. 1.0 will say how long
   each line is supported.
 - **Where fixes are announced.** Every fixed flaw that reached a release
-  gets a [GitHub Security Advisory](https://github.com/silencesys/dh--urdr/security/advisories)
+  gets a [GitHub Security Advisory](https://github.com/urdr-db/database/security/advisories)
   with the affected and fixed versions, the severity (High, Medium or
   Low), and how to fix or work around it, and the release notes list it
   under a **Security** heading. To hear about them, choose **Watch** >
   **Custom** > **Security alerts** on the repository's GitHub page.
 - **Reporting a flaw.** Do not open a public issue. Use **Report a
   vulnerability** on the repository's
-  [Security tab](https://github.com/silencesys/dh--urdr/security), which
+  [Security tab](https://github.com/urdr-db/database/security), which
   only the maintainers see. You get an answer within 7 days and an
   assessment within 14; the flaw is made public when the fix is out, or
   after 90 days at most.
@@ -418,19 +418,20 @@ Urdr is built from hundreds of other libraries, and a flaw announced in
 one of them may or may not affect you. Each release therefore carries a
 **software bill of materials** (SBOM): a list of every component, with
 its version and licence, like the ingredients label on food (decision
-`release-sboms`). There are three, in CycloneDX JSON, a format that
+`release-sboms`). There are two, in CycloneDX JSON, a format that
 scanners such as Dependency-Track, Trivy or Grype read:
 
 | File | Describes |
 | --- | --- |
 | `urdr-VERSION.cdx.json` | the `urdr` program, for every platform |
 | `urdr-client-VERSION.cdx.json` | the TypeScript client, `@urdr/client` |
-| `urdr-studio-VERSION.cdx.json` | Urðr Studio |
 
 They sit on the release page beside the downloads, with their lines in
 `SHA256SUMS`. The Docker image is the server and Studio on a minimal
-base, so the first and the last describe it too; its base image and the
-desktop app have no SBOM yet.
+base, so the first describes its server. Up to 0.5.2 each release also
+had `urdr-studio-VERSION.cdx.json` for Urðr Studio; Studio is now
+released on its own, in urdr-db/studio, and its releases have no SBOM
+yet. The image's base and the desktop app have none either.
 
 ## Urdr behind your own application
 
@@ -501,7 +502,7 @@ services:
 
   # Sets up the data volume on the first start; does nothing later.
   init:
-    image: ghcr.io/silencesys/urdr:VERSION
+    image: ghcr.io/urdr-db/urdr:VERSION
     command: ["init", "--data-dir", "/data", "--self-signed",
               "--hostname", "urdr", "--hostname", "localhost", "--exists-ok"]
     environment:
@@ -511,7 +512,7 @@ services:
     networks: [backend]
 
   urdr:
-    image: ghcr.io/silencesys/urdr:VERSION
+    image: ghcr.io/urdr-db/urdr:VERSION
     depends_on:
       init:
         condition: service_completed_successfully
