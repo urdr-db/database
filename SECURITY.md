@@ -13,14 +13,17 @@ these rules anyway.
 Everything built from this repository:
 
 - the database server and command-line tool `urdr`, and its Rust crates;
-- Urðr Studio, both in the browser and as the desktop app;
 - the TypeScript client `@urdr/client`;
-- the Docker images on GHCR;
+- the Docker images on GHCR, including the Urðr Studio files they carry;
 - the protocol specification, where a flaw in the design itself puts
   users at risk.
 
-The Urðr-XML extension for VS Code lives in its own repository. Report
-flaws in it there, or here if you are not sure where a flaw belongs.
+Urðr Studio (in the browser and as the desktop app) and the Urðr-XML
+extension for VS Code live in their own repositories,
+[urdr-db/studio](https://github.com/urdr-db/studio) and
+[urdr-db/vs-code-extension](https://github.com/urdr-db/vs-code-extension).
+Report flaws in them there, or here if you are not sure where a flaw
+belongs.
 
 ## Which versions get fixes
 
@@ -43,9 +46,9 @@ When 1.0 comes, it will say how long each line gets security fixes.
 **Please do not open a public issue, pull request or discussion.**
 
 Report it privately through GitHub: open the repository's
-[Security tab](https://github.com/silencesys/dh--urdr/security) and
+[Security tab](https://github.com/urdr-db/database/security) and
 choose **Report a vulnerability**
-([direct link](https://github.com/silencesys/dh--urdr/security/advisories/new)).
+([direct link](https://github.com/urdr-db/database/security/advisories/new)).
 Only the maintainers see the report.
 
 Helpful things to include:
@@ -89,7 +92,7 @@ the faster timeline the Cyber Resilience Act sets for manufacturers
 ## How we publish fixed flaws
 
 Every fixed flaw that reached a release gets a
-[GitHub Security Advisory](https://github.com/silencesys/dh--urdr/security/advisories)
+[GitHub Security Advisory](https://github.com/urdr-db/database/security/advisories)
 that names the affected and fixed versions, describes the flaw and its
 impact, gives its severity, and says how to fix or work around it. We
 ask GitHub to assign a CVE number for High and Medium flaws. The release
@@ -114,3 +117,11 @@ Test on a server you run yourself, not on someone else's. Do not read,
 change or delete other people's data, and do not degrade a service
 others rely on. If you follow this page, we will not take any action
 against you for your research, and we will treat your report as a help.
+
+## More about how Urðr is secured
+
+- [Risk assessment](docs/security/risk-assessment.md): what Urðr
+  protects, against whom, and which control answers each risk.
+- [Cyber Resilience Act self-assessment](docs/security/cra-self-assessment.md):
+  each rule of the Act mapped to its evidence here. Voluntary; Urðr
+  carries no CE mark.
