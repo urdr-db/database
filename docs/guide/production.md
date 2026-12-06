@@ -378,6 +378,37 @@ permissions still matter: the Docker image runs as uid 65532, and
 without Docker run the server under its own account and keep the data
 directory readable only by it.
 
+### Starting over with a clean server
+
+Sometimes the safest step is to return a server to the state it had
+when it was first set up: after a suspected break-in, when an
+administrator leaves, or when the `admin` password is lost. Urdr has no
+way to recover a lost password, because any such way would also be a back
+door. Starting over keeps your documents and throws away everything
+that controls who may reach them: users, roles, grants, login tokens,
+folders and hosts opened at runtime, and the TLS key if you make a new
+one.
+
+1. **Export the data**, while you can still log in as a user who may
+   read it: `urdr export` for each database (see
+   [Backups](backups.md#exporting-as-plain-files)). An export holds no
+   users or grants. If no one can log in any more, start from your last
+   export instead.
+2. **Stop the server** and move the old data directory aside, out of
+   reach of the new server. Keep it until the new one works, then
+   remove it as below.
+3. **Initialise a new one**: `urdr init --data-dir NEW_DIR`, with
+   `URDR_ADMIN_PASSWORD` set or not, as on the first start
+   ([Getting started](getting-started.md)). Add `--self-signed` or put
+   your certificate in place, as before.
+4. **Start the server** with the same settings and `urdr import` each
+   export. Then create the users and grants again, giving each person
+   only what they need.
+
+To avoid being locked out in the first place, keep a second
+administrator, used only for emergencies, with its password stored
+somewhere safe.
+
 ### Removing a server's data for good
 
 To retire a server, stop it, then delete the data directory, the backups
@@ -411,6 +442,10 @@ if you find a hole yourself. The rules are in
   only the maintainers see. You get an answer within 7 days and an
   assessment within 14; the flaw is made public when the fix is out, or
   after 90 days at most.
+
+How Urdr is secured, and how it measures up to the EU Cyber Resilience
+Act, is set out in the [risk assessment](../security/risk-assessment.md)
+and the [self-assessment](../security/cra-self-assessment.md).
 
 ### Checking what a release is built from
 
