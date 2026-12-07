@@ -441,7 +441,12 @@ if you find a hole yourself. The rules are in
   [Security tab](https://github.com/urdr-db/database/security), which
   only the maintainers see. You get an answer within 7 days and an
   assessment within 14; the flaw is made public when the fix is out, or
-  after 90 days at most.
+  after 90 days at most. Flaws in Urðr Studio (in the browser or the
+  desktop app) and in the VS Code extension go to their own
+  repositories' Security tabs,
+  [urdr-db/studio](https://github.com/urdr-db/studio/security) and
+  [urdr-db/vs-code-extension](https://github.com/urdr-db/vs-code-extension/security);
+  if you are not sure where a flaw belongs, report it here.
 
 How Urdr is secured, and how it measures up to the EU Cyber Resilience
 Act, is set out in the [risk assessment](../security/risk-assessment.md)
