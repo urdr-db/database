@@ -1,0 +1,1 @@
+- Dependencies: move pin-project-lite off the yanked 0.2.17 to 0.2.19, so `cargo deny check` passes again (monthly security sweep, 7 Dec).
