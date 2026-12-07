@@ -10,7 +10,8 @@ Studio is made and released on its own, in
 version numbers (from 0.6.0), so a new Studio can come out without a new
 server. Each Studio release says which server versions it works with.
 The Docker image with Studio carries one Studio release, chosen when the
-image is built (Studio 0.6.0 as of 30 Nov 2026).
+image is built (Studio 0.6.1 since 6 Dec 2026, with a hover card fix
+and dependency updates; 0.6.0 before).
 
 The examples below use the made-up `library` database of
 [Your first database](first-database.md).
