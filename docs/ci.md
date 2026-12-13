@@ -12,6 +12,7 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 | `compare.yml` | On demand | Linux, with Java and Docker | Speed and size against BaseX and eXist-db at 100 MB (`docs/testing/comparison.md`), archived to the `bench-results` branch |
 | `extras.yml` | A pull request with a `ci: …` label (see below) | Linux, Windows | Only what the labels ask for: Windows tests, benchmarks, fuzzing, crash simulations; QT3, XSLT 3.0, TypeScript or `cargo deny` the moment their label is added |
 | `ci-labels.yml` | When it changes on `main`, or on demand | Linux, no build | Creates the `ci: …` labels |
+| `attribution.yml` | Every pull request, and when its description is edited | Linux, no build | Fails if a commit is authored or committed as Claude, has a Claude co-author or session trailer, or the description has a Claude Code footer or claude.ai session link (see below) |
 | `conflicts.yml` | Every push to `main`, and every push to a pull request | Linux, no build | Labels pull requests that conflict with their base branch (see below) |
 | `artifacts-cleanup.yml` | On demand | Linux, no build | Deletes workflow artifacts older than the hours given (6 by default), when Actions storage is full |
 | `release.yml` | A pushed `v*` tag, or on demand | Linux, macOS, Windows | `cargo test --workspace` with the QT3 suite; release binaries, the Docker image (tested with the slice 1 scenario) and the npm package; for a tag, a draft release and the image on GHCR (see `docs/releasing.md`) |
@@ -68,6 +69,10 @@ There is no macOS label. macOS minutes cost 10x, so macOS runs only in `release.
 - **Agents** add a label to their own pull request when the change calls for it, for example `ci: windows` for platform-specific code in `urdr-io`.
 
 `ci-labels.yml` creates the labels, with a colour and a description, when it changes on `main`. To add a label, add it there and to `extras.yml` (and `scripts/ci-select.py` for an everyday job).
+
+## No AI attribution
+
+Commits and pull requests in this project carry no AI attribution. `attribution.yml` reads the pull request's commits (`git log base..head`) and its description, and fails when it finds a commit authored or committed as `Claude <noreply@anthropic.com>`, a `Co-Authored-By: Claude …` or `Claude-Session: …` trailer, a "Generated with Claude Code" footer, or a `claude.ai/code/session_…` link. To fix a failure, set `git config user.name` and `user.email` to your own identity, reword or recreate the commits without the trailers, and edit the description. History before December 2026 still has such commits; the check only stops new ones.
 
 ## Merge-conflict labels
 

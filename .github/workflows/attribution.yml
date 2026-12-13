@@ -1,0 +1,53 @@
+name: Attribution
+
+# Commits and pull requests in this project carry no AI attribution: no
+# commit authored or committed as Claude (noreply@anthropic.com), no
+# Co-Authored-By: Claude or Claude-Session trailer, and no "Generated with
+# Claude Code" footer or claude.ai session link in the description. This job
+# fails a pull request that has any of them, so they never reach main.
+# One Linux job, read-only, a git log and a grep.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  attribution:
+    name: No AI attribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check commits and description
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          status=0
+          commits=$(git log --format='%H %an <%ae> | %cn <%ce>' "$BASE..$HEAD" \
+            | grep -iE 'noreply@anthropic\.com|> \| Claude <|^[0-9a-f]+ Claude <' || true)
+          if [ -n "$commits" ]; then
+            echo "::error::Commits authored or committed as Claude. Set git user.name and user.email to your own identity and recreate them:"
+            echo "$commits"
+            status=1
+          fi
+          for c in $(git rev-list "$BASE..$HEAD"); do
+            if git log -1 --format=%B "$c" | grep -qiE '^(co-authored-by:.*(claude|noreply@anthropic\.com)|claude-session:)'; then
+              echo "::error::Commit $c has a Claude co-author or session trailer. Reword it without the trailer."
+              status=1
+            fi
+          done
+          if printf '%s' "$BODY" | grep -qiE 'generated with \[claude code\]|claude\.ai/code/session_'; then
+            echo "::error::The pull request description has a Claude Code footer or a claude.ai session link. Edit the description to remove it."
+            status=1
+          fi
+          exit $status
