@@ -206,7 +206,10 @@ more than a little of a collection. The evaluator then
 
 What holds a node holds its document: `order by`, `group by`, `reverse`,
 a variable used several times that the planner cannot write out, and the
-result itself, which is complete before its first item is sent.
+result itself, which is complete before its first item is sent. When these documents
+are too many, the host may give nodes of trees that read themselves back
+(decision `documents-put-back`); the evaluator does not see a
+difference.
 
 #### Sources and paths bound to variables
 

@@ -91,6 +91,22 @@ fn run(s: &Session, query: &str) -> Result<Vec<String>, EngineError> {
     )
 }
 
+/// [`run`] in an open transaction on `db`, where a query still reads all
+/// the documents it needs before it runs (decision `collection-pieces`):
+/// one that needs more than its memory limit has room for is refused,
+/// which tells whether an index narrowed it to a few.
+fn run_reading_first(s: &Session, query: &str) -> Result<Vec<String>, EngineError> {
+    let t = s.begin("db").unwrap();
+    let request = QueryRequest {
+        query: query.into(),
+        ..QueryRequest::default()
+    };
+    let items = t.execute(&request, &CancelToken::new())?.items;
+    items
+        .map(|i| i.map(|i| String::from_utf8(i.data).unwrap()))
+        .collect()
+}
+
 fn explain(s: &Session, query: &str) -> String {
     s.explain(&QueryRequest {
         query: query.into(),
@@ -217,6 +233,7 @@ fn indexed_searches_read_only_the_documents_with_hits() {
         ..QueryLimits::default()
     });
     let a = engine.session("admin");
+    let run = run_reading_first;
     assert_eq!(
         run(&a, &format!("ft:search({UNITS}, 'pes') ! string()")).unwrap(),
         ["pes", "Pes štěká."]

@@ -173,23 +173,26 @@ time and puts each back before it takes the next, like someone going
 along a shelf book by book (decision `collection-pieces`). So the
 collection may be much larger than the server's memory.
 
-This works as long as the query is done with a document when it goes on
+This is fastest when the query is done with a document when it goes on
 to the next. A loop, a path, a count or a sum is:
 
 ```xquery
 sum(for $d in collection("library/glossary") return count($d//entry[contains(., "tea")]))
 ```
 
-A query that must hold many documents at once needs room for all of
-them: one that returns whole documents, sorts them (`order by`), groups
-them (`group by`) or turns them around (`reverse`). The documents it
-holds count toward the query memory limit (`--max-query-memory`, 2 GiB by
-default) at their stored size, and over it the query stops with
-`urdr:LIMT0001`. Take only what you need from each document, such as
-`string($d/doc/@id)`, before you sort or return it: a text does not hold
-its document. A query
-in an open transaction and one that changes stored documents still read
-everything before they start.
+Some queries must hold many documents at once: those that return whole
+documents, sort them (`order by`), group them (`group by`) or turn them
+around (`reverse`). When the documents no longer fit in the query memory
+limit (`--max-query-memory`, 2 GiB by default), Urdr puts some back and
+reads them again when the query needs them (decision
+`documents-put-back`). The query gives the same answer, only more
+slowly. To keep it fast, take what you need from each document before you
+sort or return it, such as `string($d/doc/@id)`: a text does not hold its
+document.
+
+A query in an open transaction and one that changes stored documents
+still read everything before they start. If that does not fit in the
+limit, they stop with `urdr:LIMT0001`.
 
 `EXPLAIN` shows which kind you have: a fast lookup shows an `IndexScan`
 with `From` and `Value-index` lines.

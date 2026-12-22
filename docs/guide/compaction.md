@@ -42,7 +42,8 @@ URDR_PASSWORD=... urdr compact --ca server.crt library
   once and never reads it again, so it needs no larger cache.
 - **Writes wait** until it finishes; **queries go on**.
 - It starts once the queries that are going through a whole collection
-  one document at a time have ended; queries that start meanwhile do not
+  one document at a time have ended, and the results that still read
+  documents were fetched; queries that start meanwhile do not
   hold it up (decision `collection-pieces`).
 - Exit code 0 on success, 2 with the error on standard error.
 
