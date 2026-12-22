@@ -109,7 +109,12 @@ pub struct ConnectOptions {
     pub max_frame_size: u32,
     /// Client name sent in `Hello`.
     pub client_name: String,
-    /// How long to wait for the server before giving up.
+    /// How long to wait for the server while connecting and logging in
+    /// before giving up. A request has no limit of its own here: building
+    /// the indexes of a big import, a backup or a long query may leave the
+    /// server silent for minutes. Limit a query with
+    /// [`Query::timeout_ms`]; a server that is gone is noticed by the
+    /// connection's keep-alive probes.
     pub timeout: Duration,
 }
 
@@ -411,7 +416,9 @@ pub struct Client {
     next_id: u32,
     max_frame_size: u32,
     server_max: u32,
-    timeout: Duration,
+    /// The longest silence accepted from the server: a limit while logging
+    /// in, none once logged in.
+    silence: Option<Duration>,
     user: String,
     welcome: v1::Welcome,
     /// Whether the user agreed to schemas downloaded over plain `http:`.
@@ -450,6 +457,10 @@ impl Client {
         // the last piece of each can wait for the server's delayed
         // acknowledgement (Nagle's algorithm).
         let _ = tcp.set_nodelay(true);
+        // Nothing else notices a server that vanished without closing the
+        // connection (a machine switched off, a cable pulled) while a
+        // request waits for its answer.
+        let _ = socket2::SockRef::from(&tcp).set_tcp_keepalive(&keepalive());
         let stream = within(
             timeout,
             TlsConnector::from(config).connect(server_name, tcp),
@@ -473,16 +484,15 @@ impl Client {
             next_id: 1,
             max_frame_size,
             server_max: HANDSHAKE_MAX_FRAME_SIZE,
-            timeout,
+            silence: Some(timeout),
             user: String::new(),
             welcome: v1::Welcome::default(),
             allow_http: false,
             abandoned: Vec::new(),
         };
-        client
-            .handshake(options, binding.to_vec())
-            .await
-            .map(|()| client)
+        client.handshake(options, binding.to_vec()).await?;
+        client.silence = None;
+        Ok(client)
     }
 
     async fn handshake(
@@ -683,9 +693,12 @@ impl Client {
                 return Ok(frame);
             }
             let mut chunk = vec![0u8; 64 * 1024];
-            let n = within(self.timeout, self.stream.read(&mut chunk))
-                .await?
-                .map_err(|e| ClientError::Io(e.to_string()))?;
+            let read = self.stream.read(&mut chunk);
+            let n = match self.silence {
+                Some(limit) => within(limit, read).await?,
+                None => read.await,
+            }
+            .map_err(|e| ClientError::Io(e.to_string()))?;
             if n == 0 {
                 return Err(ClientError::Closed);
             }
@@ -2156,6 +2169,15 @@ async fn connect_tcp(address: &str, limit: Duration) -> Result<TcpStream, Client
         }
     }
     Err(cannot(&last))
+}
+
+/// Probes an idle connection after a minute, then every 15 seconds; the
+/// system gives the connection up after some unanswered probes (9 on
+/// Linux by default).
+fn keepalive() -> socket2::TcpKeepalive {
+    socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(60))
+        .with_interval(Duration::from_secs(15))
 }
 
 async fn within<T>(limit: Duration, f: impl Future<Output = T>) -> Result<T, ClientError> {
