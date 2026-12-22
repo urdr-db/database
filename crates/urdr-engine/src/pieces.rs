@@ -35,18 +35,19 @@
 //! reads of each document and not one for every turn.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use urdr_nodestore::{NameTable, OrdPath, StoredDocument};
-use urdr_xdm::{LocalTree, NodeHandle, Place, TreeId, TreeMark, TreeSource};
-use urdr_xq_exec::{DynamicError, LateItems};
+use urdr_xdm::{LocalTree, NodeHandle, NodeKey, Place, TreeId, TreeMark, TreeSource};
+use urdr_xq_exec::{DynamicError, Interrupt, LateItems, Reservation, StopReason};
 use urdr_xq_plan::Span;
 
 use crate::doc_cache::DocCache;
 use crate::doc_reads::{Encoded, Want};
 use crate::error::EngineError;
 use crate::resources::storage_error;
+use crate::shelf::{Loaded, Shelf, Shelved};
 use crate::worker::Worker;
 
 /// Stored bytes of the documents that are fetched together.
@@ -93,6 +94,9 @@ struct State {
     fetched: Option<(Encoded, NameTable)>,
     /// The tree last made of it, while anything holds it.
     tree: Weak<StoredDocument>,
+    /// The document on the shelf ([`crate::shelf`]), while anything holds
+    /// a node of it there.
+    shelved: Weak<Shelved>,
     /// How many times it was decoded.
     reads: u32,
     /// The tree, once it was read again.
@@ -130,6 +134,54 @@ pub(crate) struct Pieces {
     shared: Mutex<Shared>,
     /// Held by the thread that fetches the next window.
     fetching: Mutex<()>,
+    /// What the query's documents may take, once the query counts them
+    /// at their size in memory and puts them back when they are too many
+    /// ([`Self::put_back_beyond`]).
+    budget: OnceLock<Budget>,
+    /// The bytes of the documents kept because they were read again.
+    kept_again: AtomicU64,
+    shelf: Mutex<Shelf>,
+    /// Whether a document was ever put there.
+    shelved: AtomicBool,
+    /// The document last read back: the one beside it is likely next.
+    back: Mutex<Option<usize>>,
+    /// Why a document could not be read back.
+    failed: OnceLock<DynamicError>,
+}
+
+/// What the documents of a query may take, at their size in memory.
+struct Budget {
+    /// For those it has as whole trees.
+    whole: Interrupt,
+    /// For those on the shelf that are in memory.
+    shelf: Interrupt,
+    /// The most bytes of documents kept because they were read again.
+    again: u64,
+}
+
+/// A document as the query gets it.
+enum Held {
+    Whole(Arc<StoredDocument>),
+    Shelved(Arc<Shelved>),
+}
+
+impl Held {
+    fn source(self) -> Arc<dyn TreeSource> {
+        match self {
+            Held::Whole(tree) => tree,
+            Held::Shelved(doc) => doc,
+        }
+    }
+
+    /// The nodes with the labels `labels`, `None` for one that is not
+    /// there.
+    fn find(&self, labels: &[OrdPath]) -> Vec<Option<NodeKey>> {
+        let find = |doc: &StoredDocument| labels.iter().map(|l| doc.find(l)).collect();
+        match self {
+            Held::Whole(tree) => find(tree),
+            Held::Shelved(doc) => doc.with(vec![Some(NodeKey(0)); labels.len()], find),
+        }
+    }
 }
 
 impl std::fmt::Debug for Pieces {
@@ -163,9 +215,9 @@ impl Drop for Live {
     }
 }
 
-fn root_of(tree: &Arc<StoredDocument>) -> NodeHandle {
+fn root_of(tree: Arc<dyn TreeSource>) -> NodeHandle {
     let root = tree.root();
-    NodeHandle::new(Arc::clone(tree) as Arc<dyn TreeSource>, root)
+    NodeHandle::new(tree, root)
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -206,7 +258,56 @@ impl Pieces {
             live: Arc::default(),
             shared: Mutex::default(),
             fetching: Mutex::new(()),
+            budget: OnceLock::new(),
+            kept_again: AtomicU64::new(0),
+            shelf: Mutex::default(),
+            shelved: AtomicBool::new(false),
+            back: Mutex::default(),
+            failed: OnceLock::new(),
         }
+    }
+
+    /// From now on, counts the documents at the size of their trees, in
+    /// the memory all queries share too, and puts them back when they are
+    /// more than the query's memory limit: three quarters of it for whole
+    /// trees, and a quarter for the documents that are read back. For a
+    /// caller that looks at [`Self::failed`] before it gives a result.
+    /// The first call wins.
+    pub(crate) fn put_back_beyond(&self, interrupt: &Interrupt) {
+        let part = |quarters: u64| {
+            self.memory
+                .map(|m| usize::try_from(m / 4 * quarters).unwrap_or(usize::MAX))
+        };
+        let _ = self.budget.set(Budget {
+            whole: interrupt.beside(part(3)),
+            shelf: interrupt.beside(part(1)),
+            again: self.memory.map_or(u64::MAX, |m| m / 2),
+        });
+    }
+
+    /// Why the query failed while it read a document back, if it did: its
+    /// result is then worth nothing.
+    pub(crate) fn failed(&self) -> Option<&DynamicError> {
+        self.failed.get()
+    }
+
+    /// Whether a document of the query is on the shelf.
+    pub(crate) fn puts_back(&self) -> bool {
+        self.shelved.load(Ordering::Relaxed)
+    }
+
+    /// Ends the query with `error`.
+    pub(crate) fn fail(&self, error: DynamicError) {
+        let _ = self.failed.set(error);
+        if let Some(budget) = self.budget.get() {
+            budget.whole.stop(StopReason::Cancelled);
+        }
+    }
+
+    pub(crate) fn uri(&self, at: usize) -> Arc<str> {
+        self.docs
+            .get(at)
+            .map_or_else(|| Arc::from(""), |d| Arc::clone(&d.uri))
     }
 
     /// Takes over the document `path`, which was read before the query ran
@@ -235,33 +336,40 @@ impl Pieces {
 
     /// The document node of document `at`, if the query has its tree.
     pub(crate) fn at_hand(&self, at: usize) -> Option<NodeHandle> {
-        let tree = self.docs.get(at)?.state.try_lock().ok()?.tree.upgrade()?;
-        Some(root_of(&tree))
+        let state = self.docs.get(at)?.state.try_lock().ok()?;
+        Self::has(&state).map(|held| root_of(held.source()))
+    }
+
+    /// The document as the query has it, if it does.
+    fn has(state: &State) -> Option<Held> {
+        let whole = state.tree.upgrade().map(Held::Whole);
+        whole.or_else(|| state.shelved.upgrade().map(Held::Shelved))
     }
 
     /// The document node of document `at`, read now if the query does
     /// not have it; `next` are the documents that will be asked for after
     /// it, in that order.
     pub(crate) fn root(
-        &self,
+        self: &Arc<Self>,
         at: usize,
         next: impl Iterator<Item = usize>,
     ) -> Result<NodeHandle, DynamicError> {
-        self.tree(at, next).map(|tree| root_of(&tree))
+        self.tree(at, next).map(|held| root_of(held.source()))
     }
 
     fn tree(
-        &self,
+        self: &Arc<Self>,
         at: usize,
         next: impl Iterator<Item = usize>,
-    ) -> Result<Arc<StoredDocument>, DynamicError> {
+    ) -> Result<Held, DynamicError> {
         let doc = self
             .docs
             .get(at)
             .ok_or_else(|| crate::available::unavailable("the collection has no such document"))?;
-        if let Some(tree) = locked(&doc.state).tree.upgrade() {
-            return Ok(tree);
+        if let Some(held) = Self::has(&locked(&doc.state)) {
+            return Ok(held);
         }
+        self.fits_alone(doc)?;
         // An earlier request may have read it (decision
         // `document-cache`).
         let mut read = self.cached(doc);
@@ -272,8 +380,8 @@ impl Pieces {
             // that makes it holds the document's lock until it has:
             // whoever asks for the document waits for that and gets the
             // same tree.
-            if let Some(tree) = state.tree.upgrade() {
-                return Ok(tree);
+            if let Some(held) = Self::has(&state) {
+                return Ok(held);
             }
             if read.is_some() || state.fetched.is_some() {
                 break state;
@@ -288,12 +396,14 @@ impl Pieces {
         // replaces: it must not count as one this thread made, since
         // which thread reads a document must not be seen.
         let made = TreeId::made_here();
-        let tree = self.make(doc, &mut state, &mut read);
+        let held = self.make(at, doc, &mut state, &mut read);
         TreeId::made_here_back(made);
-        let tree = tree?;
+        let held = held?;
         drop(state);
-        self.looked_at(at, &tree);
-        Ok(tree)
+        if let Held::Whole(tree) = &held {
+            self.looked_at(at, tree);
+        }
+        Ok(held)
     }
 
     /// The tree of `doc` an earlier request kept, if there is one.
@@ -317,23 +427,148 @@ impl Pieces {
         fits
     }
 
-    /// Makes the tree of `doc`: of `read`, which an earlier request
-    /// kept, or of its chunks in `state`.
+    /// Makes the tree of `doc`, which is document `at`, for the query: a
+    /// whole one, or one on the shelf when the whole ones take all they
+    /// may.
     fn make(
+        self: &Arc<Self>,
+        at: usize,
+        doc: &Doc,
+        state: &mut State,
+        read: &mut Option<Arc<StoredDocument>>,
+    ) -> Result<Held, DynamicError> {
+        let Some(budget) = self.budget.get() else {
+            // Counted before it is made, and given back with the tree.
+            let held = self.count(doc)?;
+            let (tree, _) = self.decode(doc, state, read)?;
+            let _ = tree.keep_until_dropped(Box::new(held));
+            self.keep_again(doc, state, &tree, 0);
+            return Ok(Held::Whole(tree));
+        };
+        let (tree, bytes) = self.decode(doc, state, read)?;
+        if let Some(counted) = self.count_whole(budget, bytes) {
+            let _ = tree.keep_until_dropped(Box::new(counted));
+            self.keep_again(doc, state, &tree, bytes);
+            return Ok(Held::Whole(tree));
+        }
+        self.shelved.store(true, Ordering::Relaxed);
+        let shelved = Shelved::new(Arc::clone(self), at, self.mark(doc).clone());
+        shelved.put(Loaded {
+            tree,
+            _counted: self.count_shelved(budget, bytes),
+        });
+        locked(&self.shelf).push(Arc::downgrade(&shelved));
+        state.shelved = Arc::downgrade(&shelved);
+        Ok(Held::Shelved(shelved))
+    }
+
+    /// Holds `tree` as the query's tree of `doc`, and until the query
+    /// ends if it was read before and there is room for such documents.
+    fn keep_again(&self, doc: &Doc, state: &mut State, tree: &Arc<StoredDocument>, bytes: u64) {
+        state.tree = Arc::downgrade(tree);
+        state.reads = state.reads.saturating_add(1);
+        let most = self.budget.get().map_or(u64::MAX, |b| b.again);
+        if state.reads > 1
+            && doc.size() <= most
+            && self
+                .kept_again
+                .load(Ordering::Relaxed)
+                .saturating_add(bytes)
+                <= most
+        {
+            self.kept_again.fetch_add(bytes, Ordering::Relaxed);
+            state.kept = Some(Arc::clone(tree));
+        }
+    }
+
+    /// Counts `bytes` for a whole tree, if they fit. When there is no
+    /// room, what is only held to save time goes first.
+    fn count_whole(&self, budget: &Budget, bytes: u64) -> Option<Reservation> {
+        let mut counted = budget.whole.reserve(0, Span::default()).ok()?;
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+        if counted.try_grow(bytes) {
+            return Some(counted);
+        }
+        self.drop_held();
+        counted.try_grow(bytes).then_some(counted)
+    }
+
+    /// Counts `bytes` for a document on the shelf, and puts others back
+    /// until they fit. `None` if they do not fit then: a query always
+    /// gets the document it is at.
+    fn count_shelved(&self, budget: &Budget, bytes: u64) -> Option<Reservation> {
+        let mut counted = budget.shelf.reserve(0, Span::default()).ok()?;
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+        loop {
+            if counted.try_grow(bytes) {
+                return Some(counted);
+            }
+            let old = locked(&self.shelf).put_one_back();
+            old.as_ref()?;
+            drop(old);
+        }
+    }
+
+    /// Reads document `at` back for `shelved`, which holds its lock.
+    pub(crate) fn read_back(
+        &self,
+        at: usize,
+        shelved: &Weak<Shelved>,
+    ) -> Result<Loaded, DynamicError> {
+        let missing = || crate::available::unavailable("the collection has no such document");
+        let doc = self.docs.get(at).ok_or_else(missing)?;
+        let budget = self.budget.get().ok_or_else(missing)?;
+        // The query is likely to go on in the direction it came from.
+        let last = locked(&self.back).replace(at);
+        let (up, down) = match last {
+            Some(last) if last + 1 == at => (at + 1..self.docs.len(), 0..0),
+            Some(last) if at + 1 == last => (0..0, 0..at),
+            _ => (0..0, 0..0),
+        };
+        let mut next = Some(up.chain(down.rev()));
+        let made = TreeId::made_here();
+        let read = loop {
+            let mut state = locked(&doc.state);
+            if let Some(tree) = state.tree.upgrade() {
+                return Ok(Loaded {
+                    tree,
+                    _counted: None,
+                });
+            }
+            let mut read = self.cached(doc);
+            if read.is_some() || state.fetched.is_some() {
+                break self.decode(doc, &mut state, &mut read);
+            }
+            drop(state);
+            self.fetch(at, next.take().into_iter().flatten())
+                .map_err(|e| crate::late::late_error(&doc.uri, &doc.uri, &e))?;
+        };
+        TreeId::made_here_back(made);
+        let (tree, bytes) = read?;
+        let counted = self.count_shelved(budget, bytes);
+        locked(&self.shelf).push(Weak::clone(shelved));
+        Ok(Loaded {
+            tree,
+            _counted: counted,
+        })
+    }
+
+    /// Decodes `doc`: from `read`, which an earlier request kept, or from
+    /// its chunks in `state`. Gives the bytes its tree takes with it.
+    fn decode(
         &self,
         doc: &Doc,
         state: &mut State,
         read: &mut Option<Arc<StoredDocument>>,
-    ) -> Result<Arc<StoredDocument>, DynamicError> {
-        // Counted before it is made, and given back with the tree.
-        let held = self.count(doc)?;
+    ) -> Result<(Arc<StoredDocument>, u64), DynamicError> {
         let error = |e: EngineError| crate::late::late_error(&doc.uri, &doc.uri, &e);
-        let of_query = match read.take() {
+        let (of_query, bytes) = match read.take() {
             Some(read) => {
+                let bytes = crate::doc_cache::estimate(doc.listed.size, &read);
                 if state.reads == 0 {
-                    self.fits_cache(crate::doc_cache::estimate(doc.listed.size, &read));
+                    self.fits_cache(bytes);
                 }
-                read.again()
+                (read.again(), bytes)
             }
             None => {
                 let (chunks, names) = state
@@ -354,20 +589,45 @@ impl Pieces {
                         &read,
                         bytes,
                     );
-                    read.again()
+                    (read.again(), bytes)
                 } else {
-                    read
+                    (read, bytes)
                 }
             }
         };
-        let tree = Arc::new(of_query.at(self.mark(doc)));
-        let _ = tree.keep_until_dropped(Box::new(held));
-        state.tree = Arc::downgrade(&tree);
-        state.reads = state.reads.saturating_add(1);
-        if state.reads > 1 {
-            state.kept = Some(Arc::clone(&tree));
+        Ok((Arc::new(of_query.at(self.mark(doc))), bytes))
+    }
+
+    /// `urdr:LIMT0001` for a document that alone is larger, as stored,
+    /// than the query's memory limit.
+    fn fits_alone(&self, doc: &Doc) -> Result<(), DynamicError> {
+        match self.memory {
+            Some(max) if doc.size() > max => Err(DynamicError::urdr(
+                "LIMT0001",
+                format!(
+                    "the document {:?} takes {} bytes as stored, more than the query memory \
+                     limit of {max} bytes",
+                    doc.uri,
+                    doc.size()
+                ),
+                Span::default(),
+            )),
+            _ => Ok(()),
         }
-        Ok(tree)
+    }
+
+    /// Lets go of the documents that are only held to save time.
+    fn drop_held(&self) {
+        let recent = std::mem::take(&mut locked(&self.shared).recent);
+        drop(recent);
+        if self.budget.get().is_some() && self.kept_again.swap(0, Ordering::Relaxed) == 0 {
+            return;
+        }
+        for other in &self.docs {
+            // A document whose lock is taken is being read: not kept.
+            let kept = other.state.try_lock().ok().and_then(|mut s| s.kept.take());
+            drop(kept);
+        }
     }
 
     /// Counts the document's stored size among those the query has now,
@@ -382,13 +642,7 @@ impl Pieces {
         if over().is_none() {
             return Ok(held);
         }
-        let recent = std::mem::take(&mut locked(&self.shared).recent);
-        drop(recent);
-        for other in &self.docs {
-            // A document whose lock is taken is being read: not kept.
-            let kept = other.state.try_lock().ok().and_then(|mut s| s.kept.take());
-            drop(kept);
-        }
+        self.drop_held();
         match over() {
             None => Ok(held),
             Some(max) => Err(DynamicError::urdr(
@@ -558,15 +812,14 @@ impl LateItems for Found {
             return Ok(Vec::new());
         };
         let next = self.hits[entry + 1..].iter().map(|(doc, _)| *doc);
-        let tree = self.pieces.tree(*doc, next)?;
-        let nodes = LocalTree::new(Arc::clone(&tree) as Arc<dyn TreeSource>);
+        let held = self.pieces.tree(*doc, next)?;
         let from = labels.len() - (end - at);
-        labels[from..]
-            .iter()
-            .take(most)
-            .map(|label| {
-                tree.find(label).map(|key| nodes.node(key)).ok_or_else(|| {
-                    let uri = tree.document_uri(tree.root()).unwrap_or_default();
+        let keys = held.find(&labels[from..labels.len().min(from.saturating_add(most))]);
+        let nodes = LocalTree::new(held.source());
+        keys.into_iter()
+            .map(|key| {
+                key.map(|key| nodes.node(key)).ok_or_else(|| {
+                    let uri = self.pieces.uri(*doc);
                     crate::late::late_error(
                         &uri,
                         &uri,

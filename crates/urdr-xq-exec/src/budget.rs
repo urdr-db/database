@@ -77,10 +77,18 @@ impl MemoryBudget {
     /// Takes `bytes` if they fit; otherwise takes nothing and returns
     /// `false`.
     pub(crate) fn take(&self, bytes: usize) -> bool {
+        let taken = self.take_up_to(bytes, self.limit);
+        if !taken {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+        }
+        taken
+    }
+
+    /// [`Self::take`] while no more than `limit` bytes are used then.
+    fn take_up_to(&self, bytes: usize, limit: usize) -> bool {
         let mut used = self.used.load(Ordering::Relaxed);
         loop {
-            let Some(after) = used.checked_add(bytes).filter(|a| *a <= self.limit) else {
-                self.refused.fetch_add(1, Ordering::Relaxed);
+            let Some(after) = used.checked_add(bytes).filter(|a| *a <= limit) else {
                 return false;
             };
             match self
@@ -111,6 +119,8 @@ pub(crate) struct Share {
     holds: AtomicUsize,
     /// Bytes taken from the budget for them.
     taken: AtomicUsize,
+    /// Whether it leaves a quarter of the budget to others.
+    modest: bool,
 }
 
 impl Share {
@@ -119,7 +129,19 @@ impl Share {
             budget,
             holds: AtomicUsize::new(0),
             taken: AtomicUsize::new(0),
+            modest: false,
         }
+    }
+
+    /// Another share of the same budget that takes nothing of its last
+    /// quarter: for memory a query can give up and only holds to be
+    /// faster. Queries that have to have what they ask for find room
+    /// there. What it is refused does not count as a refusal
+    /// ([`MemoryBudget::refused`]), since no query fails by it.
+    pub(crate) fn modest(&self) -> Self {
+        let mut share = self.another();
+        share.modest = true;
+        share
     }
 
     /// Another share of the same budget, for another thread.
@@ -154,7 +176,13 @@ impl Share {
             return true;
         }
         let want = (holds - taken).saturating_add(self.budget.step);
-        if !self.budget.take(want) {
+        let took = if self.modest {
+            let limit = self.budget.limit;
+            self.budget.take_up_to(want, limit - limit / 4)
+        } else {
+            self.budget.take(want)
+        };
+        if !took {
             return false;
         }
         self.taken.fetch_add(want, Ordering::Relaxed);
@@ -220,6 +248,20 @@ mod tests {
         assert!(budget.used() <= 2 * STEP);
         drop(share);
         assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn a_modest_share_leaves_a_quarter() {
+        let budget = MemoryBudget::new(1024 * STEP);
+        let a = Share::new(Arc::clone(&budget));
+        let b = a.modest();
+        assert!(b.try_hold(700 * STEP));
+        assert!(!b.try_hold(100 * STEP));
+        assert_eq!(budget.refused(), 0);
+        assert!(a.hold(300 * STEP));
+        assert!(!b.try_hold(10 * STEP));
+        b.release(700 * STEP);
+        assert!(b.try_hold(10 * STEP));
     }
 
     #[test]

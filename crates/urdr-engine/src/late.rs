@@ -62,7 +62,18 @@ pub(crate) enum PinFor {
     /// query may work on what it fetched for as long as it is let run,
     /// and lets go of the pin however it ends ([`LateReads`]).
     Pieces,
+    /// The result of a query that has ended, which still reads documents
+    /// it put back ([`crate::shelf`]). A compaction waits for it too, but
+    /// the pin is dropped when nothing was read for [`RESULT_IDLE`]: a
+    /// client that reads its result slowly, or has gone away, must not
+    /// hold up a compaction for ever.
+    Results,
 }
+
+/// How long the result of a query may go without reading a document
+/// before its snapshot is let go. A result that is read on after that
+/// ends with an error if it needs a document that was put back.
+const RESULT_IDLE: Duration = Duration::from_secs(300);
 
 /// A pinned snapshot, and when it was last read.
 struct Pin {
@@ -89,7 +100,7 @@ impl Pins {
     pub(crate) fn open(&self, snapshot: urdr_txn::Snapshot, purpose: PinFor) -> u64 {
         let now = Instant::now();
         let mut pins = self.pins.borrow_mut();
-        pins.retain(|_, p| p.purpose == PinFor::Pieces || now.duration_since(p.used) < PIN_IDLE);
+        pins.retain(|_, p| p.purpose != PinFor::Late || now.duration_since(p.used) < PIN_IDLE);
         let id = self.next.get() + 1;
         self.next.set(id);
         pins.insert(
@@ -101,6 +112,26 @@ impl Pins {
             },
         );
         id
+    }
+
+    /// Lets go of the snapshots of results no one reads on.
+    pub(crate) fn expire(&self) {
+        self.expire_idle(RESULT_IDLE);
+    }
+
+    pub(crate) fn expire_idle(&self, idle: Duration) {
+        let now = Instant::now();
+        self.pins
+            .borrow_mut()
+            .retain(|_, p| p.purpose != PinFor::Results || now.duration_since(p.used) < idle);
+    }
+
+    /// Keeps the pin `id` for the result of its query from now on.
+    fn for_results(&self, id: u64) {
+        if let Some(pin) = self.pins.borrow_mut().get_mut(&id) {
+            pin.purpose = PinFor::Results;
+            pin.used = Instant::now();
+        }
     }
 
     /// The pinned snapshot `id`, if it is still pinned.
@@ -339,6 +370,20 @@ impl LateReads {
         let mark = TreeMark::at(self.under.named(&uri));
         let doc = crate::resources::decoded(&worker, chunks, uri)?.at(&mark);
         Ok((Arc::new(doc), size))
+    }
+
+    /// The query has ended, and only its result still reads documents:
+    /// its snapshots are let go when that stops ([`PinFor::Results`]).
+    pub(crate) fn only_results(&self) {
+        let pins = self.pins.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for (db, pin) in pins {
+            let _ = self.resources.call(&db, move |ctx| {
+                Box::pin(async move {
+                    ctx.pins.for_results(pin);
+                    Ok(())
+                })
+            });
+        }
     }
 
     fn release(&self, db: &str, pin: u64) {

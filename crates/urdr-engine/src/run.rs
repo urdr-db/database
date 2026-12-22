@@ -65,7 +65,12 @@ pub(crate) fn execute(
     cancel: &CancelToken,
     place: Place<'_>,
 ) -> Result<(ItemIter, u64), EngineError> {
-    let (sequence, params, changed) = evaluate_and_save(
+    let Answer {
+        sequence,
+        params,
+        changed,
+        still_read,
+    } = evaluate_and_save(
         resources,
         web,
         user,
@@ -97,6 +102,10 @@ pub(crate) fn execute(
             return Some(Err(cancelled()));
         }
         let serialized = serialize_item(item.to_local(), &params);
+        if let Some(e) = still_read.as_ref().and_then(|a| a.failed()) {
+            over = true;
+            return Some(Err(dynamic_error(e.clone())));
+        }
         if let (Ok(s), Some(max)) = (&serialized, limits.result_size) {
             returned = returned.saturating_add(s.data.len() as u64);
             if returned > max {
@@ -124,7 +133,12 @@ pub(crate) fn execute_document(
     cancel: &CancelToken,
     place: Place<'_>,
 ) -> Result<(crate::OutputDocument, u64), EngineError> {
-    let (sequence, params, changed) = evaluate_and_save(
+    let Answer {
+        sequence,
+        params,
+        changed,
+        still_read,
+    } = evaluate_and_save(
         resources,
         web,
         user,
@@ -138,6 +152,9 @@ pub(crate) fn execute_document(
         return Err(cancelled());
     }
     let data = serialize_to_bytes(&sequence, &params).map_err(serialization_error)?;
+    if let Some(e) = still_read.as_ref().and_then(|a| a.failed()) {
+        return Err(dynamic_error(e.clone()));
+    }
     if let Some(max) = limits.result_size
         && data.len() as u64 > max
     {
@@ -156,10 +173,21 @@ fn too_large(max: u64) -> EngineError {
     )
 }
 
-/// Evaluates a query, saves what an updating query changed, and returns
-/// the result, the serialization parameters for it, and how
-/// many documents changed. Waits for a slot first at [`Place::Line`],
-/// and holds it until the changes are saved.
+/// What a query gave.
+struct Answer {
+    sequence: Sequence,
+    /// The serialization parameters for it.
+    params: Params,
+    /// How many documents changed.
+    changed: u64,
+    /// The documents the query read, if the result still reads from them
+    /// (decision `documents-put-back`): kept until it was read.
+    still_read: Option<Arc<Available>>,
+}
+
+/// Evaluates a query and saves what an updating query changed. Waits for
+/// a slot first at [`Place::Line`], and holds it until the changes are
+/// saved.
 #[allow(clippy::too_many_arguments)] // Called by `execute` and `execute_document`.
 fn evaluate_and_save(
     resources: &Arc<Resources>,
@@ -170,7 +198,7 @@ fn evaluate_and_save(
     implicit_timezone: i16,
     cancel: &CancelToken,
     place: Place<'_>,
-) -> Result<(Sequence, Params, u64), EngineError> {
+) -> Result<Answer, EngineError> {
     let deadline = limits.deadline(Instant::now(), request.timeout_ms);
     // Held until the query has evaluated and saved its changes; its
     // results are sent after the slot is free again.
@@ -226,6 +254,11 @@ fn evaluate_and_save(
     {
         ran = run(plan, values, variables, false)?;
     }
+    // A document that could not be read back ended the query, and
+    // everything after it is not to be believed.
+    if let Some(e) = ran.available.as_ref().and_then(|a| a.failed()) {
+        return Err(dynamic_error(e.clone()));
+    }
     let (sequence, pul) = ran.result.map_err(dynamic_error)?;
     let mut changed = 0;
     if let Some(changes) = crate::update::changes(&pul, ran.available.as_deref())? {
@@ -248,7 +281,13 @@ fn evaluate_and_save(
         };
         changed = resources.save_versions(user, scope, changes)?;
     }
-    Ok((sequence, params, changed))
+    let still_read = ran.available.filter(|a| a.read_by_result());
+    Ok(Answer {
+        sequence,
+        params,
+        changed,
+        still_read,
+    })
 }
 
 /// What [`evaluate`] needs besides the query.
@@ -338,6 +377,7 @@ fn evaluate(
         prefetched = Some(Arc::clone(&p));
         index = Some(p as Arc<dyn IndexResults>);
         available.count_memory_in(&interrupt);
+        available.put_back_documents(&interrupt);
         let available = Arc::new(available);
         read = Some(Arc::clone(&available));
         documents = Some(available as Arc<dyn AvailableDocuments>);

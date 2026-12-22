@@ -86,6 +86,22 @@ fn run(s: &Session, query: &str) -> Result<Vec<String>, EngineError> {
     )
 }
 
+/// [`run`] in an open transaction on `dict`, where a query still reads all
+/// the documents it needs before it runs (decision `collection-pieces`):
+/// one that needs more than its memory limit has room for is refused,
+/// which tells whether an index narrowed it to a few.
+fn run_reading_first(s: &Session, query: &str) -> Result<Vec<String>, EngineError> {
+    let t = s.begin("dict").unwrap();
+    let request = QueryRequest {
+        query: query.into(),
+        ..QueryRequest::default()
+    };
+    let items = t.execute(&request, &CancelToken::new())?.items;
+    items
+        .map(|i| i.map(|i| String::from_utf8(i.data).unwrap()))
+        .collect()
+}
+
 fn one(s: &Session, query: &str) -> String {
     let mut items = run(s, query).unwrap_or_else(|e| panic!("{query}: {e:?}"));
     assert_eq!(items.len(), 1, "{query}: {items:?}");
@@ -233,9 +249,10 @@ fn first_nodes_read_only_the_first_documents() {
         ..QueryLimits::default()
     });
     let a = engine.session("admin");
+    let run = run_reading_first;
     let lemmas = "collection('dict/dict')//lemma";
     assert_eq!(
-        code(run(&a, &format!("reverse({lemmas})[1]"))),
+        code(run(&a, &format!("({lemmas}/self::node())[1]"))),
         "urdr:LIMT0001"
     );
     // The letters come in path order (a, b, c, extra/x), whatever order
@@ -869,12 +886,13 @@ fn first_nodes_of_a_condition_read_only_their_documents() {
         ..QueryLimits::default()
     });
     let a = engine.session("admin");
+    let run = run_reading_first;
     let c = "collection('dict/dict')";
     // Every note starts alike, in four documents: asked so that all of
     // them are needed, they do not fit.
     let notes = format!("{c}//note[starts-with(., '0 ')]");
     assert_eq!(
-        code(run(&a, &format!("reverse({notes})[1] ! name()"))),
+        code(run(&a, &format!("({notes}/self::node())[1] ! name()"))),
         "urdr:LIMT0001"
     );
     assert_eq!(

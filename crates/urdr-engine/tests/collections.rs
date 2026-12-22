@@ -93,6 +93,22 @@ fn run(s: &Session, query: &str) -> Result<Vec<String>, EngineError> {
     )
 }
 
+/// [`run`] in an open transaction on `dict`, where a query still reads all
+/// the documents it needs before it runs (decision `collection-pieces`):
+/// one that needs more than its memory limit has room for is refused,
+/// which tells whether an index narrowed it to a few.
+fn run_reading_first(s: &Session, query: &str) -> Result<Vec<String>, EngineError> {
+    let t = s.begin("dict").unwrap();
+    let request = QueryRequest {
+        query: query.into(),
+        ..QueryRequest::default()
+    };
+    let items = t.execute(&request, &CancelToken::new())?.items;
+    items
+        .map(|i| i.map(|i| String::from_utf8(i.data).unwrap()))
+        .collect()
+}
+
 fn one(s: &Session, query: &str) -> String {
     let mut items = run(s, query).unwrap();
     assert_eq!(items.len(), 1, "{query}: {items:?}");
@@ -222,6 +238,7 @@ fn indexed_lookups_read_only_the_documents_with_hits() {
         ..QueryLimits::default()
     });
     let a = engine.session("admin");
+    let run = run_reading_first;
     // Exact value, through the value index.
     assert_eq!(
         run(
@@ -269,18 +286,11 @@ fn indexed_lookups_read_only_the_documents_with_hits() {
             .unwrap()
             .is_empty()
     );
-    // Without an index to narrow it, the whole collection is read: one
-    // document after the other, which the limit has room for, and not all
-    // of them held at once.
-    let all = "collection('dict/dict')//entry[contains(@search, 'r')]";
-    assert_eq!(
-        run(&a, &format!("{all}/@search/string()")).unwrap(),
-        ["brána", "bratr"]
-    );
+    // Without an index to narrow it, the whole collection would be read.
     assert_eq!(
         code(run(
             &a,
-            "reverse(collection('dict/dict')) ! count(.//entry)"
+            "collection('dict/dict')//entry[contains(@search, 'r')]"
         )),
         "urdr:LIMT0001"
     );
@@ -478,6 +488,7 @@ fn folded_lookups_read_only_the_documents_with_hits() {
         ..QueryLimits::default()
     });
     let a = engine.session("admin");
+    let run = run_reading_first;
     let exact = format!(
         "declare default collation '{FOLD}'; \
          collection('dict/dict')//lemma[. = 'BRANA']/string()"
@@ -494,14 +505,12 @@ fn folded_lookups_read_only_the_documents_with_hits() {
         })
         .unwrap();
     assert!(plan.contains("Value-index . folded equal to"), "{plan}");
-    // Another collation: no value key, so the whole collection is read,
-    // which the limit has no room to hold.
+    // Another collation: no value key, so the whole collection is read.
     assert_eq!(
         code(run(
             &a,
-            "let $all := collection('dict/dict')//entry[starts-with(lemma, 'ce', \
-             'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive') \
-             or true()] return ($all, $all)"
+            "collection('dict/dict')//entry[starts-with(lemma, 'ce', \
+             'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive')]"
         )),
         "urdr:LIMT0001"
     );
@@ -763,6 +772,7 @@ fn documents_read_in_part_count_their_hits_toward_the_memory_limit() {
         ..QueryLimits::default()
     });
     let a = engine.session("admin");
+    let run = run_reading_first;
     let notes = format!("<note>{}</note>", padding()).repeat(5);
     for i in 0..12 {
         a.store_document(
@@ -776,17 +786,10 @@ fn documents_read_in_part_count_their_hits_toward_the_memory_limit() {
     let hits = "collection('dict/dict')//lemma[starts-with(., 'zz', 'urn:urdr:collation:fold')]";
     let got = run(&a, &format!("{hits} ! string(.)")).unwrap();
     assert_eq!(got.len(), 12, "{got:?}");
-    // Looking outside the hits reads the documents whole: one after the
-    // other, but not all of them held at once.
+    // Looking outside the hits reads the documents whole, which the limit
+    // still stops.
     assert_eq!(
-        run(&a, &format!("{hits} ! count(root(.)//note)")).unwrap(),
-        vec!["5"; 12]
-    );
-    assert_eq!(
-        code(run(
-            &a,
-            &format!("let $all := {hits} ! root(.) return (count($all//note), $all)")
-        )),
+        code(run(&a, &format!("{hits} ! count(root(.)//note)"))),
         "urdr:LIMT0001"
     );
 }
@@ -843,6 +846,7 @@ fn top_n_lookups_read_only_the_first_hits_and_those_the_index_cannot_order() {
         ..QueryLimits::default()
     });
     let a = engine.session("admin");
+    let run = run_reading_first;
     let long = format!("ce{}", "x".repeat(300));
     let lemmas = (0..20).map(|i| format!("ce{i:02}")).chain([long]);
     for (i, w) in lemmas.enumerate() {

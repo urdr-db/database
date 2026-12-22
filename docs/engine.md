@@ -112,6 +112,9 @@ a database is created, opened or dropped, never while a job runs.
    fetched in groups of 512 KiB or 64 documents, decoded by the thread of
    the query that asks for them, and dropped when nothing holds a node of
    them. A snapshot stays pinned for them until the query has its result.
+   When a query holds more than its memory limit has room for, further
+   documents are only stand-ins that read themselves back when a node is
+   looked at (`shelf.rs`, decision `documents-put-back`).
    Open transactions and updating queries read everything first.
 3. **Top-N shortcut** (`topn.rs`). For the exact shape
    `(for $x in SCAN order by string($x) return $x)[position() le N]`,
