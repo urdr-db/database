@@ -55,6 +55,18 @@ impl WalConfig {
     }
 }
 
+/// Why a log takes no more records until it is opened again
+/// ([`Wal::failure`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The disk had no room for a write. Everything it took before is
+    /// sound, so the log can be opened again once there is room.
+    DiskFull,
+    /// Any other error, a user's quota being used up among them, and every
+    /// failed sync. What reached the disk is not known.
+    Disk(io::ErrorKind),
+}
+
 /// Pending bytes for one segment, starting at a block-aligned offset.
 #[derive(Debug)]
 struct Chunk {
@@ -70,7 +82,9 @@ struct State {
     durable: u64,
     chunks: VecDeque<Chunk>,
     flushing: bool,
-    poisoned: bool,
+    /// Why a flush failed; the log then takes nothing more (it is
+    /// poisoned).
+    failure: Option<Failure>,
     flush_gen: u64,
     waiters: Vec<Waker>,
     first_segment: u64,
@@ -330,7 +344,7 @@ impl<F: Fs> Wal<F> {
                 durable: start,
                 chunks: VecDeque::new(),
                 flushing: false,
-                poisoned: false,
+                failure: None,
                 flush_gen: 0,
                 waiters: Vec::new(),
                 first_segment,
@@ -347,6 +361,12 @@ impl<F: Fs> Wal<F> {
     /// The LSN the next record will get (the end of the appended log).
     pub fn end_lsn(&self) -> Lsn {
         Lsn(lock(&self.state).next_lsn)
+    }
+
+    /// Why the log refuses every call since a flush failed
+    /// ([`WalError::Poisoned`]), or `None` while it works.
+    pub fn failure(&self) -> Option<Failure> {
+        lock(&self.state).failure
     }
 
     /// The log's settings.
@@ -367,7 +387,7 @@ impl<F: Fs> Wal<F> {
         }
         let seg_size = self.config.segment_size;
         let mut s = lock(&self.state);
-        if s.poisoned {
+        if s.failure.is_some() {
             return Err(WalError::Poisoned);
         }
         let mut segment = s.next_lsn / seg_size;
@@ -442,7 +462,7 @@ impl<F: Fs> Wal<F> {
         loop {
             let step = {
                 let mut s = lock(&self.state);
-                if s.poisoned {
+                if s.failure.is_some() {
                     return Err(WalError::Poisoned);
                 }
                 if s.durable >= upto.0 || s.durable >= s.next_lsn {
@@ -483,7 +503,16 @@ impl<F: Fs> Wal<F> {
                         s.durable = end;
                         Self::trim(&mut s, end, self.config.segment_size);
                     }
-                    Err(_) => s.poisoned = true,
+                    Err(e) => {
+                        // A failed sync has said so already.
+                        s.failure.get_or_insert(match e {
+                            WalError::Io(e) if e.kind() == io::ErrorKind::StorageFull => {
+                                Failure::DiskFull
+                            }
+                            WalError::Io(e) => Failure::Disk(e.kind()),
+                            _ => Failure::Disk(io::ErrorKind::Other),
+                        });
+                    }
                 }
                 std::mem::take(&mut s.waiters)
             };
@@ -525,9 +554,19 @@ impl<F: Fs> Wal<F> {
             }
             let file = self.segment_file(*segment).await?;
             write_all(&*file, data, *base).await?;
-            file.sync_data().await?;
+            self.synced(file.sync_data().await)?;
         }
         Ok(())
+    }
+
+    /// Passes on the result of a sync, and remembers a failed one as
+    /// [`Failure::Disk`] whatever its error: the system may have dropped
+    /// writes it had accepted.
+    fn synced(&self, result: io::Result<()>) -> Result<()> {
+        if let Err(e) = &result {
+            lock(&self.state).failure = Some(Failure::Disk(e.kind()));
+        }
+        Ok(result?)
     }
 
     /// Opens segment `index` for writing, creating and preallocating it if
@@ -566,8 +605,8 @@ impl<F: Fs> Wal<F> {
         }
         .encode(&mut block);
         write_all(&file, &block, 0).await?;
-        file.sync_data().await?;
-        self.fs.sync_dir(&self.dir).await?;
+        self.synced(file.sync_data().await)?;
+        self.synced(self.fs.sync_dir(&self.dir).await)?;
         let file = Arc::new(file);
         self.files_lock().insert(index, Arc::clone(&file));
         Ok(file)

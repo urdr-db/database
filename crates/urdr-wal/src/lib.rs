@@ -20,4 +20,4 @@ mod wal;
 
 pub use error::{Result, WalError};
 pub use format::{Record, RecordKind};
-pub use wal::{Recovered, Wal, WalConfig};
+pub use wal::{Failure, Recovered, Wal, WalConfig};

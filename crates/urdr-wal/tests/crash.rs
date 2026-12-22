@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use urdr_sim::{FaultConfig, Runner, Sim, SimFs};
 use urdr_storage_api::Lsn;
-use urdr_wal::{RecordKind, Recovered, Wal, WalConfig, WalError};
+use urdr_wal::{Failure, RecordKind, Recovered, Wal, WalConfig, WalError};
 
 const DIR: &str = "/db/wal";
 const DB: [u8; 16] = *b"urdr-crash-test!";
@@ -267,6 +267,7 @@ fn what_a_recovery_returns_survives_a_power_cut() {
             let segment = dir.join(urdr_wal::format::segment_name(0));
             sim.disk().fail_next_sync_of(segment).unwrap();
             wal.commit(2, Lsn::ZERO).await.unwrap_err();
+            assert!(matches!(wal.failure(), Some(Failure::Disk(_))));
         })
         .unwrap();
         // The process restarts; the system still shows it what was written.
@@ -287,4 +288,50 @@ fn what_a_recovery_returns_survives_a_power_cut() {
         assert_eq!(after.records, recovered.records);
         assert_eq!(after.end, recovered.end);
     }
+}
+
+/// A flush that finds the disk full says so, and the log goes on once there
+/// is room: opened again, it has every commit it confirmed.
+#[test]
+fn a_full_disk_is_told_apart_and_recovers_with_room() {
+    let sim = Sim::with_faults(1, FaultConfig::none());
+    let (h, fs, dir) = (sim.handle(), sim.fs(), Path::new(DIR));
+    let segments = |n: u64| n * CONFIG.segment_size + 16 * 1024;
+    let limit = |capacity| {
+        sim.disk().set_faults(FaultConfig {
+            capacity: Some(capacity),
+            ..FaultConfig::none()
+        });
+    };
+    limit(segments(2));
+    let confirmed = h
+        .block_on(async {
+            let wal = Wal::create(fs.clone(), dir, DB, CONFIG).await.unwrap();
+            assert_eq!(wal.failure(), None);
+            let mut txn = 0;
+            loop {
+                txn += 1;
+                let Ok(a) = wal.append(DATA, txn, Lsn::ZERO, &body(txn, 0, 3000)) else {
+                    panic!("the log refused a write before a flush failed");
+                };
+                if wal.commit(txn, a).await.is_err() {
+                    break;
+                }
+            }
+            assert_eq!(wal.failure(), Some(Failure::DiskFull));
+            assert!(matches!(wal.flush_all().await, Err(WalError::Poisoned)));
+            txn - 1
+        })
+        .unwrap();
+    assert!(confirmed > 0);
+    limit(segments(4));
+    h.block_on(async {
+        let (wal, rec) = Wal::open(fs.clone(), dir, DB).await.unwrap();
+        assert_eq!(wal.failure(), None);
+        for txn in 1..=confirmed {
+            assert!(rec.committed().contains(&txn), "commit {txn} is lost");
+        }
+        wal.commit(confirmed + 2, Lsn::ZERO).await.unwrap();
+    })
+    .unwrap();
 }

@@ -593,7 +593,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             for (name, e) in engine.unavailable_databases() {
                 tracing::error!(
                     "database {name} is unavailable, the others are not affected: {e}. \
-                     Restart to try again, or drop it and restore a backup"
+                     Requests for it try again now and then. If its files are damaged, \
+                     drop it and restore a backup"
                 );
             }
             let metrics = std::sync::Arc::new(Metrics::new(Some(databases.clone())));

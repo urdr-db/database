@@ -61,7 +61,8 @@ impl fmt::Display for WalError {
             }
             Self::Poisoned => write!(
                 f,
-                "WAL refused the write after an earlier flush failure; reopen to recover"
+                "the write-ahead log takes no more writes, because an earlier one failed or \
+                 found the disk full; the server's log says more"
             ),
             Self::InvalidConfig(m) => write!(f, "invalid WAL configuration: {m}"),
         }

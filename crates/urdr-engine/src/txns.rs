@@ -18,6 +18,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use urdr_io::PoolFs;
@@ -54,7 +55,6 @@ struct OpenTxn {
 #[derive(Default)]
 pub(crate) struct OpenTxns {
     open: RefCell<BTreeMap<u64, OpenTxn>>,
-    next: Cell<u64>,
     /// Whether the step running now wrote to its transaction.
     wrote: Cell<bool>,
     /// The open transaction the running job used, touched again when the
@@ -128,10 +128,11 @@ impl OpenTxns {
 /// Begins a transaction for `user` that stays open; returns its ID.
 pub(crate) async fn begin(ctx: &Ctx, user: &str, idle: Duration) -> Result<u64, EngineError> {
     let txn = ctx.db.begin().await.map_err(txn_error)?;
-    let t = &ctx.txns;
-    let id = t.next.get() + 1;
-    t.next.set(id);
-    t.open.borrow_mut().insert(
+    // No other transaction in this process has the number: a session may
+    // still hold one that ended when its database was opened again.
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    ctx.txns.open.borrow_mut().insert(
         id,
         OpenTxn {
             txn: Rc::new(txn),

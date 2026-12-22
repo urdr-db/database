@@ -230,6 +230,9 @@ pub(crate) struct Resources {
     /// nobody else may use for a new one meanwhile ([`Reserved`]). Taken
     /// after `databases` where both are held.
     changing: Mutex<BTreeSet<String>>,
+    /// Held while a database is opened again, and when it was last tried
+    /// ([`crate::reopen`]). Taken before `databases` where both are held.
+    pub(crate) reopening: Mutex<HashMap<String, std::time::Instant>>,
     /// Most pages each database keeps in memory.
     pub(crate) cache_pages: usize,
     /// The documents the last requests read, kept as trees (decision
@@ -267,20 +270,19 @@ pub(crate) struct Resources {
 
 /// A database under the engine's root.
 #[derive(Debug, Clone)]
-enum Entry {
+pub(crate) enum Entry {
     Open(Arc<Worker>),
-    /// It could not be opened when the engine was, for this reason. The
-    /// others are open; this one keeps its name and its files until it is
-    /// dropped or the engine is opened again.
+    /// It could not be opened, for this reason. The others are open; this
+    /// one keeps its name and its files, and a request for it tries again
+    /// now and then ([`crate::reopen`]).
     Unavailable(EngineError),
 }
 
 /// What a client is told about a database that could not be opened. The
 /// reason names files of the server, so only the server's log has it.
-fn unavailable(name: &str) -> EngineError {
+pub(crate) fn unavailable(name: &str) -> EngineError {
     storage_error(format!(
-        "database {name} is unavailable: it could not be opened when the server started. \
-         The server's log says why"
+        "database {name} is unavailable: it could not be opened. The server's log says why"
     ))
 }
 
@@ -575,6 +577,7 @@ impl Resources {
         let fs = PoolFs::new(IO_THREADS)
             .map_err(|e| storage_error(format!("cannot start the I/O pool: {e}")))?;
         let mut databases = BTreeMap::new();
+        let mut tried = HashMap::new();
         let entries = fs::read_dir(root).map_err(|e| io_error("read", root, &e))?;
         for entry in entries {
             let entry = entry.map_err(|e| io_error("read", root, &e))?;
@@ -600,7 +603,10 @@ impl Resources {
             let entry = match Worker::start(&fs, &dir, Open::Existing, cache_pages, build_threads) {
                 Ok(worker) => Entry::Open(Arc::new(worker)),
                 Err(e) if e.code == ErrorCode::STOR0002 => return Err(e),
-                Err(e) => Entry::Unavailable(e),
+                Err(e) => {
+                    tried.insert(name.clone(), std::time::Instant::now());
+                    Entry::Unavailable(e)
+                }
             };
             databases.insert(name, entry);
         }
@@ -611,6 +617,7 @@ impl Resources {
             access,
             databases: Mutex::new(databases),
             changing: Mutex::default(),
+            reopening: Mutex::new(tried),
             cache_pages,
             documents: Arc::new(crate::doc_cache::DocCache::new(
                 options.document_cache_bytes,
@@ -696,7 +703,7 @@ impl Resources {
         *self.sandbox.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(sandbox);
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Entry>> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Entry>> {
         // A poisoned lock only means another thread panicked while holding
         // it; the map is changed in single steps.
         self.databases.lock().unwrap_or_else(|e| e.into_inner())
@@ -705,10 +712,13 @@ impl Resources {
     pub(crate) fn worker(&self, name: &str) -> Result<Arc<Worker>, EngineError> {
         names::database(name)?;
         match self.lock().get(name) {
-            Some(Entry::Open(worker)) => Ok(Arc::clone(worker)),
-            Some(Entry::Unavailable(_)) => Err(unavailable(name)),
-            None => Err(not_found("database", name)),
+            Some(Entry::Open(worker)) if worker.failure().is_none() => {
+                return Ok(Arc::clone(worker));
+            }
+            Some(_) => {}
+            None => return Err(not_found("database", name)),
         }
+        self.reopen(name)
     }
 
     /// The databases that could not be opened, and why.
@@ -863,6 +873,9 @@ impl Resources {
         // Its name is kept until its directory is gone, so that a new
         // database of that name does not meet it.
         let (entry, _reserved) = {
+            // Not while it is being opened again, which would put it back.
+            let mut tried = self.reopening.lock().unwrap_or_else(|e| e.into_inner());
+            tried.remove(name);
             let mut dbs = self.lock();
             let entry = dbs
                 .remove(name)

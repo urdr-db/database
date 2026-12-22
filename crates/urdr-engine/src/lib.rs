@@ -77,6 +77,7 @@ mod plans;
 mod query;
 mod query_modules;
 mod query_schemas;
+mod reopen;
 mod resources;
 mod run;
 mod schema_cache;
@@ -426,11 +427,11 @@ impl Engine {
         self.resources.all_databases()
     }
 
-    /// The databases that could not be opened when the engine was, by
-    /// name, each with the reason: for the log of the program that runs
-    /// the engine. Requests to them fail with `urdr:STOR0001`; they can be
-    /// dropped, to restore a backup in their place, and opening the engine
-    /// again tries again.
+    /// The databases that could not be opened, by name, each with the
+    /// reason: for the log of the program that runs the engine. Requests to
+    /// them fail with `urdr:STOR0001`, and one now and then tries to open
+    /// the database again. They can be dropped, to restore a backup in
+    /// their place.
     #[must_use]
     pub fn unavailable_databases(&self) -> Vec<(String, EngineError)> {
         self.resources.unavailable()
