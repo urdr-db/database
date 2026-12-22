@@ -15,6 +15,7 @@ workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-native-certs = "0.8"
 serde_json = "1"
+socket2 = "0.6"
 tokio = { version = "1", features = ["io-util", "net", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 urdr-protocol = { path = "../urdr-protocol" }
