@@ -129,6 +129,13 @@ invalid record marks the end of the log, and then:
 - **Mid-log corruption.** If a later valid record has `durable_before` past
   the invalid position, that position was durable when the later record
   was written, so the disk lost data it had acknowledged. Opening fails.
+- **Unreadable segment.** A segment that is missing, too short or has an
+  invalid header is the end of the log only if neither it nor a later
+  segment holds a valid record of this epoch or a newer one: then its
+  creation was cut short. A header is synced before the segment's first
+  record is written, and a segment is synced before the next one is made,
+  so any such record proves that the segment was whole once. Opening then
+  fails as for mid-log corruption.
 
 Each open starts a new **epoch**, one higher than the highest seen. Records
 must not go back in epoch, so bytes left beyond the end by an earlier epoch
@@ -146,6 +153,13 @@ cached data that never became durable: a crash while the segment was
 created, or a failed sync whose writes the operating system dropped.
 Rewriting identical bytes is harmless; trusting the cache would let a
 later crash take the whole segment with it. The crash suite found this.
+
+For the same reason, recovery writes the end of the log again and syncs it
+before it reports the log as durable: from the last record's
+`durable_before`, which is usually one block, to the end. The records there
+can come from a process that was killed between its write and its sync, or
+whose sync failed. They become part of the database when it opens, so a
+power cut must not take them back.
 
 ## Checkpoints and truncation
 
@@ -168,7 +182,7 @@ both to replace a database's log with a copy's.
 through `PoolFs`, wrapped to count and fail syncs: reopen cycles, segment
 rollover and exact boundaries, group commit, poisoning, torn tails, stale
 bytes from older epochs, mid-log damage within and across segments,
-checkpoints and truncation. Property tests in `format.rs` check that
+damaged, cut and missing segments, checkpoints and truncation. Property tests in `format.rs` check that
 records round-trip, that any flipped bit is detected, that the search for
 zero runs finds exactly what a byte-by-byte search finds, and that a
 record encoded by `append` is byte for byte what `encode_record` writes.

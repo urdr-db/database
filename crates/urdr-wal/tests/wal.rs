@@ -611,3 +611,73 @@ fn wrong_database_and_bad_config_are_errors() {
         ));
     });
 }
+
+/// A log over four segments, one commit per flush, and what a healthy open
+/// recovers from it.
+async fn four_segments(fs: &TestFs, dir: &Path) -> usize {
+    let wal = Wal::create(fs.clone(), dir, DB, SMALL).await.unwrap();
+    let mut txn = 0;
+    while wal.end_lsn().0 < 3 * SMALL.segment_size + SEGMENT_HEADER_SIZE + 4096 {
+        txn += 1;
+        let a = wal.append(DATA, txn, Lsn::ZERO, &body(txn, 1000)).unwrap();
+        wal.commit(txn, a).await.unwrap();
+    }
+    drop(wal);
+    let (_, rec) = Wal::open(fs.clone(), dir, DB).await.unwrap();
+    assert_eq!(rec.committed().len() as u64, txn);
+    txn as usize
+}
+
+/// Damage to a segment's header, or to the file as a whole, used to pass
+/// for the end of the log and dropped every commit after it in silence.
+#[test]
+fn an_unreadable_segment_with_later_records_is_mid_log_corruption() {
+    type Damage = fn(&Path, u64);
+    let cases: [(&str, Damage); 4] = [
+        ("header", |dir, index| scribble(dir, index, 0, &[0xff; 16])),
+        ("whole segment", |dir, index| {
+            scribble(dir, index, 0, &vec![0; SMALL.segment_size as usize]);
+        }),
+        ("cut short", |dir, index| {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join(segment_name(index)))
+                .unwrap();
+            f.set_len(SMALL.segment_size / 2).unwrap();
+        }),
+        ("missing", |dir, index| {
+            std::fs::remove_file(dir.join(segment_name(index))).unwrap();
+        }),
+    ];
+    for (what, damage) in cases {
+        for index in 0..3 {
+            let dir = TempDir::new();
+            let fs = TestFs::new();
+            block_on(async {
+                four_segments(&fs, &dir.0).await;
+                damage(&dir.0, index);
+                let start = Lsn(index * SMALL.segment_size + SEGMENT_HEADER_SIZE);
+                match Wal::open(fs.clone(), &dir.0, DB).await {
+                    Err(WalError::MidLogCorruption { at, later }) => {
+                        assert_eq!(at, start, "{what} of segment {index}");
+                        assert!(later >= start);
+                    }
+                    other => panic!("{what} of segment {index}: got {other:?}"),
+                }
+            });
+        }
+    }
+}
+
+/// The last segment has nothing after it, so its own records are the proof.
+#[test]
+fn a_damaged_header_of_the_last_segment_is_mid_log_corruption() {
+    let dir = TempDir::new();
+    let fs = TestFs::new();
+    block_on(async {
+        four_segments(&fs, &dir.0).await;
+        scribble(&dir.0, 3, 0, &[0xff; 16]);
+        let r = Wal::open(fs.clone(), &dir.0, DB).await.map(|(_, r)| r.end);
+        assert!(matches!(r, Err(WalError::MidLogCorruption { .. })), "{r:?}");
+    });
+}

@@ -234,7 +234,10 @@ impl<F: Fs> Wal<F> {
     ///
     /// A torn tail (records that were never made durable) is discarded. A
     /// damaged record followed by records written after it was durable is
-    /// [`WalError::MidLogCorruption`].
+    /// [`WalError::MidLogCorruption`], and so is a segment that cannot be
+    /// read although it, or a later one, holds records. The end of what was
+    /// recovered is written and synced again, as a read can return what
+    /// never reached the disk.
     pub async fn open(fs: F, dir: &Path, database_id: [u8; 16]) -> Result<(Self, Recovered)> {
         let ctl_file = fs.open(&dir.join(CONTROL_FILE), opts(false)).await?;
         let ctl = read_all(&ctl_file, ALIGN, 0).await?;
@@ -610,20 +613,29 @@ impl<F: Fs> Wal<F> {
         Ok(())
     }
 
-    /// Reads a whole segment, or `None` if it does not exist or its header
-    /// is not a valid header for this log (an unfinished creation).
-    async fn read_segment(&self, index: u64) -> Result<Option<Vec<u8>>> {
+    /// The bytes of segment `index` as they are, valid or not and up to the
+    /// segment size, or `None` if the file does not exist.
+    async fn segment_bytes(&self, index: u64) -> Result<Option<Vec<u8>>> {
         let path = self.dir.join(segment_name(index));
         let file = match self.fs.open(&path, opts(false)).await {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let size = file.size().await?;
-        if size < self.config.segment_size {
+        let size = file.size().await?.min(self.config.segment_size);
+        Ok(Some(read_all(&file, size - size % ALIGN, 0).await?))
+    }
+
+    /// Reads a whole segment, or `None` if it does not exist or its header
+    /// is not a valid header for this log: an unfinished creation, or
+    /// damage ([`check_unreadable`](Self::check_unreadable) tells which).
+    async fn read_segment(&self, index: u64) -> Result<Option<Vec<u8>>> {
+        let Some(bytes) = self.segment_bytes(index).await? else {
+            return Ok(None);
+        };
+        if (bytes.len() as u64) < self.config.segment_size {
             return Ok(None);
         }
-        let bytes = read_all(&file, self.config.segment_size, 0).await?;
         let header = match SegmentHeader::decode(&bytes[..IO_ALIGN], &segment_name(index)) {
             Ok(h) => h,
             Err(_) => return Ok(None),
@@ -647,14 +659,21 @@ impl<F: Fs> Wal<F> {
         let mut index = first_segment;
         let mut end = index * seg_size + SEGMENT_HEADER_SIZE;
         let mut tail: Vec<u8> = Vec::new();
+        // The last segment that holds records: its index, where they end in
+        // it, and its bytes. Everything before `proven` was durable when
+        // the last record was written.
+        let mut last: Option<(u64, u64, Vec<u8>)> = None;
+        let mut proven = 0u64;
         'segments: loop {
             let Some(bytes) = self.read_segment(index).await? else {
+                self.check_unreadable(index, epoch).await?;
                 break;
             };
             let mut off = SEGMENT_HEADER_SIZE;
             loop {
                 let lsn = index * seg_size + off;
                 if seg_size - off < RECORD_HEADER_SIZE as u64 {
+                    last = Some((index, off, bytes));
                     index += 1;
                     end = index * seg_size + SEGMENT_HEADER_SIZE;
                     continue 'segments;
@@ -662,8 +681,10 @@ impl<F: Fs> Wal<F> {
                 match decode_frame(&bytes[off as usize..], Lsn(lsn)) {
                     Some((r, size)) if r.epoch >= epoch => {
                         epoch = r.epoch;
+                        proven = r.durable_before.0;
                         let size = size as u64;
                         if r.kind == RecordKind::SEGMENT_END {
+                            last = Some((index, off + size, bytes));
                             index += 1;
                             end = index * seg_size + SEGMENT_HEADER_SIZE;
                             continue 'segments;
@@ -676,10 +697,16 @@ impl<F: Fs> Wal<F> {
                         let block = off - off % ALIGN;
                         tail = bytes[block as usize..off as usize].to_vec();
                         self.check_tail(&bytes, index, off, epoch).await?;
+                        if off > SEGMENT_HEADER_SIZE {
+                            last = Some((index, off, bytes));
+                        }
                         break 'segments;
                     }
                 }
             }
+        }
+        if let Some((segment, to, bytes)) = last {
+            self.make_durable(segment, proven, to, &bytes).await?;
         }
         let redo_start = records
             .iter()
@@ -717,35 +744,92 @@ impl<F: Fs> Wal<F> {
         })
     }
 
+    /// Writes the end of the recovered log again and syncs it: the bytes of
+    /// segment `index` from `proven`, the LSN up to which the log says it
+    /// was durable, to offset `to`. A read can return what the system only
+    /// holds in memory, because the process was killed before its sync or
+    /// the sync failed. From here on these records count as durable, so
+    /// they must be, or a power cut could take them back after changes that
+    /// build on them reached the data file.
+    async fn make_durable(&self, index: u64, proven: u64, to: u64, bytes: &[u8]) -> Result<()> {
+        let from = proven
+            .saturating_sub(index * self.config.segment_size)
+            .max(SEGMENT_HEADER_SIZE);
+        let from = from - from % ALIGN;
+        let to = to.next_multiple_of(ALIGN);
+        // Also makes the segment's header and directory entry durable.
+        let file = self.segment_file(index).await?;
+        write_all(&*file, &bytes[from as usize..to as usize], from).await?;
+        file.sync_data().await?;
+        Ok(())
+    }
+
+    /// The first valid record of epoch `epoch` or later in `bytes`, the
+    /// start of segment `index`, at or after offset `from`, that `proves`
+    /// accepts.
+    fn find_record(
+        &self,
+        bytes: &[u8],
+        index: u64,
+        from: u64,
+        epoch: u32,
+        proves: impl Fn(&Record) -> bool,
+    ) -> Option<Lsn> {
+        let mut o = from.next_multiple_of(RECORD_ALIGN as u64);
+        while o + RECORD_HEADER_SIZE as u64 <= bytes.len() as u64 {
+            let lsn = Lsn(index * self.config.segment_size + o);
+            if let Some(r) = decode_record(&bytes[o as usize..], lsn) {
+                if r.epoch >= epoch && proves(&r) {
+                    return Some(r.lsn);
+                }
+            }
+            o += RECORD_ALIGN as u64;
+        }
+        None
+    }
+
     /// Looks past an invalid record at `off` in segment `index` for a valid
     /// record that was written after the invalid position was durable. Such
     /// a record proves the damage is not a torn tail.
     async fn check_tail(&self, bytes: &[u8], index: u64, off: u64, epoch: u32) -> Result<()> {
-        let seg_size = self.config.segment_size;
-        let at = index * seg_size + off;
-        let scan = |bytes: &[u8], index: u64, from: u64| -> Option<Lsn> {
-            let mut o = from.next_multiple_of(RECORD_ALIGN as u64);
-            while o + RECORD_HEADER_SIZE as u64 <= seg_size {
-                let lsn = index * seg_size + o;
-                if let Some(r) = decode_record(&bytes[o as usize..], Lsn(lsn)) {
-                    if r.epoch >= epoch && r.durable_before.0 > at {
-                        return Some(r.lsn);
-                    }
-                }
-                o += RECORD_ALIGN as u64;
-            }
-            None
-        };
-        if let Some(later) = scan(bytes, index, off + RECORD_ALIGN as u64) {
+        let at = index * self.config.segment_size + off;
+        let proves = |r: &Record| r.durable_before.0 > at;
+        let from = off + RECORD_ALIGN as u64;
+        if let Some(later) = self.find_record(bytes, index, from, epoch, proves) {
             return Err(WalError::MidLogCorruption { at: Lsn(at), later });
         }
         let mut next = index + 1;
-        while let Some(more) = self.read_segment(next).await? {
-            if let Some(later) = scan(&more, next, SEGMENT_HEADER_SIZE) {
+        while let Some(more) = self.segment_bytes(next).await? {
+            if let Some(later) = self.find_record(&more, next, SEGMENT_HEADER_SIZE, epoch, proves) {
                 return Err(WalError::MidLogCorruption { at: Lsn(at), later });
             }
             next += 1;
         }
         Ok(())
+    }
+
+    /// Tells a segment that was never made, or whose creation a crash cut
+    /// short, from one that is damaged or missing. Its header is synced
+    /// before its first record is written, and a segment is synced before
+    /// the next one is made. So any record of this log in it or in a later
+    /// segment proves that it was whole once.
+    async fn check_unreadable(&self, index: u64, epoch: u32) -> Result<()> {
+        let at = Lsn(index * self.config.segment_size + SEGMENT_HEADER_SIZE);
+        let mut next = index;
+        loop {
+            match self.segment_bytes(next).await? {
+                Some(bytes) => {
+                    let found =
+                        self.find_record(&bytes, next, SEGMENT_HEADER_SIZE, epoch, |_| true);
+                    if let Some(later) = found {
+                        return Err(WalError::MidLogCorruption { at, later });
+                    }
+                }
+                // The segment itself may be the one that is missing.
+                None if next == index => {}
+                None => return Ok(()),
+            }
+            next += 1;
+        }
     }
 }
