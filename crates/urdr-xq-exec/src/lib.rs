@@ -1160,6 +1160,43 @@ pub(crate) fn atomic_size(a: &AtomicValue) -> usize {
     std::mem::size_of::<Item>() + a.as_str().map_or(0, str::len)
 }
 
+/// Nodes a host reads as the query comes to them, instead of having
+/// them all before it runs: the documents of a collection, or the nodes
+/// an index found in them (decision `collection-pieces`).
+///
+/// The evaluator asks for them where it takes them one after the other,
+/// and lets go of each when it has no more use for it, so a host that
+/// drops a document once nothing holds a node of it needs memory for the
+/// documents the query is at, not for the collection. The turns of a
+/// divided loop ask from several threads at once (decision
+/// `query-cores`), each for the nodes of its own turns, so each reads and
+/// works on documents of its own.
+///
+/// The number of the nodes is known before any is read. What
+/// [`read`](Self::read) gives must depend on the position alone, not on
+/// when or on which thread it is asked, nor on what was read before: as
+/// [`AvailableDocuments::doc_out_of_turn`] says for a document. A node
+/// read twice is the same node.
+pub trait LateItems: fmt::Debug + Send + Sync {
+    /// How many nodes there are.
+    fn len(&self) -> usize;
+
+    /// Whether there are none.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The nodes from position `at` (from 0) on: at least one if there is
+    /// one, and at most `most`, all of them in the document of the first.
+    /// The nodes after them are not worked out, so a caller that wants
+    /// more asks again.
+    ///
+    /// # Errors
+    /// A document that cannot be read, or that takes the query over its
+    /// memory limit.
+    fn read(&self, at: usize, most: usize) -> Result<Vec<NodeHandle>, DynamicError>;
+}
+
 /// Index scan results the host supplies (the index hook of P1-02).
 ///
 /// The host looks up the scans that `urdr_xq_plan::index_scans` and
@@ -1187,6 +1224,15 @@ pub trait IndexResults: fmt::Debug + Send + Sync {
     /// the scan's fallback, which calls the function. The default has
     /// none.
     fn scan_source(&self, id: usize) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>> {
+        let _ = id;
+        None
+    }
+
+    /// The nodes [`scan_source`](Self::scan_source) stands for, for a
+    /// host that reads their documents as the query comes to them
+    /// ([`LateItems`]). Asked first: a host that has them here has none in
+    /// `scan_source`. The default has none.
+    fn scan_late(&self, id: usize) -> Option<Arc<dyn LateItems>> {
         let _ = id;
         None
     }
@@ -1341,6 +1387,17 @@ pub trait AvailableDocuments: fmt::Debug + Send + Sync {
     /// As for [`AvailableDocuments::collection`].
     fn collection_items(&self, uri: Option<&str>) -> Result<Vec<Item>, DynamicError> {
         Ok(self.collection(uri)?.into_iter().map(Item::Node).collect())
+    }
+
+    /// The items [`collection_items`](Self::collection_items) would give,
+    /// for a host that reads the documents of collection `uri` as the
+    /// query comes to them ([`LateItems`]). The evaluator asks this first
+    /// where it takes the items one after the other, and the other two
+    /// where it needs all of them at once, so a host answers those too.
+    /// `None` if the host has the items or cannot say (the default).
+    fn collection_late(&self, uri: Option<&str>) -> Option<Arc<dyn LateItems>> {
+        let _ = uri;
+        None
     }
 
     /// How many items [`collection_items`](Self::collection_items) would

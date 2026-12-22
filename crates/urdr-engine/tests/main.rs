@@ -9,6 +9,7 @@
 
 mod backup;
 mod bulk;
+mod collection_pieces;
 mod collections;
 mod compact;
 mod conditional_store;

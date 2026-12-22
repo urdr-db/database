@@ -58,7 +58,7 @@ use urdr_catalog::{CollectionInfo, DocumentKind};
 use urdr_index::{KeyForm, Step};
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_xdm::{AtomicType, AtomicValue, NodeHandle, NodeKey, SentNode, TreeId, TreeSource};
-use urdr_xq_exec::{AvailableDocuments, DynamicError, FileEntry, IndexResults};
+use urdr_xq_exec::{AvailableDocuments, DynamicError, FileEntry, IndexResults, LateItems};
 use urdr_xq_plan::{
     Axis, DocumentCall, IndexPath, KeyKind, Op, OpKind, ScanRef, UserFunction, ValueTest, VarName,
     VarSource, any_operator, changes_nodes_in_place, document_calls, fulltext_scans, index_scans,
@@ -128,7 +128,17 @@ pub(crate) struct Wanted {
     /// because it names some with addresses it computes (decision
     /// `late-reads`).
     pub(crate) pin: bool,
+    /// Whether the documents of collections may be read as the query comes
+    /// to them ([`crate::pieces`]): the query changes no stored document,
+    /// which would need the documents it read when it has ended.
+    pub(crate) pieces: bool,
 }
+
+/// How many stored bytes of documents a query reads before it runs, when
+/// it could read them as it comes to them. A read this small is one or a
+/// few jobs of the database's thread and takes little memory, and what it
+/// read is at hand without another job to pin the snapshot and let it go.
+const PIECES_FROM: u64 = 1 << 20;
 
 /// The most scan hits in one document for which it is read in part
 /// (decision `partial-reads`); with more, it is read whole. Reading in
@@ -205,6 +215,18 @@ pub(crate) fn stays_inside_hits(plan: &Op) -> bool {
         }
         _ => false,
     })
+}
+
+/// Whether the query may change stored documents (XQuery Update): nodes
+/// of them, or whole ones with `fn:put` and the document functions.
+fn changes_stored(plan: &Op) -> bool {
+    changes_nodes_in_place(plan)
+        || any_operator(plan, &|op| {
+            matches!(
+                op.kind,
+                OpKind::Put { .. } | OpKind::DeleteDocument { .. } | OpKind::RenameDocument { .. }
+            )
+        })
 }
 
 /// Which documents a scan reads.
@@ -494,9 +516,11 @@ impl Plan {
         // reads late may be one read for scan hits: it is then the same
         // node, so that one is read whole too (decision `late-reads`).
         let partial = !out.computed && stays_inside_hits(plan) && !changes_nodes_in_place(plan);
+        let pieces = !changes_stored(plan);
         for w in out.databases.values_mut() {
             w.partial = partial;
             w.pin = out.computed;
+            w.pieces = pieces;
         }
         out
     }
@@ -606,7 +630,7 @@ pub(crate) struct Got {
     /// The documents an earlier request read and kept, by path, as the
     /// cache holds them, until [`Got::decode`] puts a tree of each in
     /// `docs`.
-    pub(crate) found: Vec<(String, Arc<StoredDocument>)>,
+    pub(crate) cached: Vec<(String, Arc<StoredDocument>)>,
     /// The documents `fn:doc` asked for: their paths, or why not.
     pub(crate) doc_results: BTreeMap<String, Result<(), DynamicError>>,
     /// The document paths of each collection asked for, or why not.
@@ -625,8 +649,19 @@ pub(crate) struct Got {
     /// The hits of each full-text search.
     pub(crate) searches: Vec<SearchHits>,
     /// The snapshot pinned for documents the query reads late
-    /// ([`Wanted::pin`]).
+    /// ([`Wanted::pin`], [`Got::listed`]).
     pub(crate) pin: Option<u64>,
+    /// The documents the query reads as it comes to them, in the order
+    /// of their paths, with those of `docs`; empty when it reads all of
+    /// them before it runs.
+    pub(crate) listed: Vec<crate::pieces::Listed>,
+    /// The same, once the caller's thread has them ([`Got::in_pieces`]).
+    pub(crate) pieces: Option<Arc<crate::pieces::Pieces>>,
+    /// The documents of each collection the query asked for, among those:
+    /// worked out once, as a loop may ask again in every turn.
+    pub(crate) members: std::sync::Mutex<HashMap<String, Arc<crate::pieces::Documents>>>,
+    /// The hits of each scan over those documents.
+    pub(crate) found: HashMap<usize, Arc<crate::pieces::Found>>,
 }
 
 impl Got {
@@ -651,7 +686,7 @@ impl Got {
         kept: &crate::doc_cache::DocCache,
     ) -> Result<(), EngineError> {
         let mut ready: BTreeMap<String, Arc<StoredDocument>> =
-            std::mem::take(&mut self.found).into_iter().collect();
+            std::mem::take(&mut self.cached).into_iter().collect();
         if let Some((paths, first)) = self.fetched.take() {
             let keep = std::mem::take(&mut self.keep);
             let docs = crate::doc_reads::finish(worker, first)?;
@@ -666,9 +701,48 @@ impl Got {
             }
         }
         for (path, doc) in ready {
-            self.docs.insert(path, Arc::new(doc.again()));
+            let doc = match &self.pieces {
+                Some(pieces) => pieces.adopt(&path, doc.again()),
+                None => Arc::new(doc.again()),
+            };
+            self.docs.insert(path, doc);
         }
         Ok(())
+    }
+
+    /// Readies what the query reads as it comes to it ([`Got::listed`]),
+    /// before [`Got::decode`]: `under` is the place of the documents the
+    /// query reads while it runs, and `memory` its memory limit.
+    pub(crate) fn in_pieces(
+        &mut self,
+        db: &str,
+        worker: &Arc<crate::worker::Worker>,
+        kept: &Arc<crate::doc_cache::DocCache>,
+        (pin, under): (u64, &urdr_xdm::Place),
+        memory: Option<usize>,
+    ) {
+        let listed = std::mem::take(&mut self.listed);
+        let pieces = Arc::new(crate::pieces::Pieces::new(
+            db,
+            Arc::clone(worker),
+            pin,
+            listed,
+            under.clone(),
+            Arc::clone(kept),
+            memory,
+        ));
+        self.found = std::mem::take(&mut self.scans)
+            .into_iter()
+            .map(|(id, hits)| {
+                let hits = hits
+                    .into_iter()
+                    .filter_map(|(path, labels)| Some((pieces.position(&path)?, labels)))
+                    .collect();
+                let found = crate::pieces::Found::new(Arc::clone(&pieces), hits);
+                (id, Arc::new(found))
+            })
+            .collect();
+        self.pieces = Some(pieces);
     }
 }
 
@@ -1693,17 +1767,68 @@ pub(crate) async fn read(
     // the functions bring in are, so a query over a big collection that
     // no index narrows fails before it reads gigabytes. A document read in
     // part counts what it reads, not its whole size.
-    let total: u64 = needed
-        .iter()
-        .filter(|p| wanted.context.as_ref() != Some(*p))
-        .filter_map(|p| Some((p, known.entry(p)?)))
-        .map(|(p, e)| match parts.get(p) {
-            Some(labels) => e
-                .size
-                .min(PARTIAL_READ_BYTES_PER_HIT.saturating_mul(labels.len() as u64)),
-            None => e.size,
-        })
-        .sum();
+    let size = |p: &String, e: Entry| match parts.get(p) {
+        Some(labels) => e
+            .size
+            .min(PARTIAL_READ_BYTES_PER_HIT.saturating_mul(labels.len() as u64)),
+        None => e.size,
+    };
+    let sum = |paths: &BTreeSet<String>| -> u64 {
+        paths
+            .iter()
+            .filter(|p| wanted.context.as_ref() != Some(*p))
+            .filter_map(|p| Some(size(p, known.entry(p)?)))
+            .sum()
+    };
+    let mut total = sum(&needed);
+    // The documents the query has to have before it runs: the context
+    // document, those `fn:doc` names, and those of full-text hits, which
+    // come in the order of their scores. The others can wait until the
+    // query comes to them (decision `collection-pieces`), and do when
+    // they are more than a little. While a compaction waits for such
+    // queries to end, only one that cannot have them all at once is let
+    // begin another.
+    if wanted.pieces
+        && shared
+        && (total > PIECES_FROM && !ctx.doc_reads.is_held()
+            || memory.is_some_and(|max| total > max as u64))
+    {
+        let named = wanted
+            .docs
+            .iter()
+            .filter(|d| got.doc_results.get(*d).is_some_and(Result::is_ok));
+        let searched = got
+            .searches
+            .iter()
+            .filter(|s| !s.counted)
+            .filter_map(|s| s.hits.as_ref().ok())
+            .flatten()
+            .map(|(path, _, _)| path);
+        let first: BTreeSet<String> = wanted
+            .context
+            .iter()
+            .chain(named)
+            .chain(searched)
+            .filter(|p| needed.contains(*p))
+            .cloned()
+            .collect();
+        if needed.len() > first.len() + 1 {
+            got.listed = needed
+                .iter()
+                .filter_map(|p| {
+                    let e = known.entry(p)?;
+                    Some(crate::pieces::Listed {
+                        path: p.clone(),
+                        id: e.id,
+                        size: size(p, e),
+                        part: parts.get(p).map(|labels| labels.iter().cloned().collect()),
+                    })
+                })
+                .collect();
+            total = sum(&first);
+            needed = first;
+        }
+    }
     if let Some(max) = memory
         && total > max as u64
     {
@@ -1732,7 +1857,7 @@ pub(crate) async fn read(
         // may hold content of its own under an ID nobody else sees.
         let keep = shared && part.is_none();
         if keep && let Some(doc) = kept.get(incarnation, e.id, &join(db, &path)) {
-            got.found.push((path, doc));
+            got.cached.push((path, doc));
             continue;
         }
         wants.push(crate::doc_reads::Want {
@@ -1743,10 +1868,15 @@ pub(crate) async fn read(
         got.keep.push(keep.then_some((e.id, e.size)));
         paths.push(path);
     }
-    if wanted.pin && shared {
-        got.pin = Some(ctx.pins.open(snapshot.clone()));
+    let first = crate::doc_reads::start(ctx, snapshot.clone(), scope, wants).await?;
+    if (wanted.pin || !got.listed.is_empty()) && shared {
+        let purpose = if wanted.pin {
+            crate::late::PinFor::Late
+        } else {
+            crate::late::PinFor::Pieces
+        };
+        got.pin = Some(ctx.pins.open(snapshot, purpose));
     }
-    let first = crate::doc_reads::start(ctx, snapshot, scope, wants).await?;
     got.fetched = Some((paths, first));
     Ok((got, rewritten))
 }
@@ -1961,6 +2091,9 @@ pub(crate) struct Available {
     /// Stored documents the query names with addresses it computes, read
     /// when it asks for them (decision `late-reads`).
     pub(crate) late: Option<crate::late::LateReads>,
+    /// The same, for a query that names none so: it only holds the
+    /// snapshots of the documents the query reads as it comes to them.
+    pub(crate) pinned: Option<crate::late::LateReads>,
 }
 
 fn bad_uri(code: &'static str, uri: &str) -> DynamicError {
@@ -1995,6 +2128,25 @@ impl Available {
         let root = doc.root();
         let tree: Arc<dyn TreeSource> = Arc::clone(doc) as Arc<dyn TreeSource>;
         Some(NodeHandle::new(tree, root))
+    }
+
+    /// The document `path` of database `db`, if the query reads it: one it
+    /// has, or one it reads now, as it comes to it.
+    fn stored(&self, db: &str, path: &str) -> Option<Result<NodeHandle, DynamicError>> {
+        if let Some(node) = self.handle(db, path) {
+            return Some(Ok(node));
+        }
+        let pieces = self.databases.get(db)?.pieces.as_ref()?;
+        Some(pieces.root(pieces.position(path)?, std::iter::empty()))
+    }
+
+    /// The scans whose hits the query reads as it comes to them.
+    pub(crate) fn late_scans(&self) -> HashMap<usize, Arc<crate::pieces::Found>> {
+        self.databases
+            .values()
+            .flat_map(|got| &got.found)
+            .map(|(id, found)| (*id, Arc::clone(found)))
+            .collect()
     }
 
     fn collection_paths(&self, uri: Option<&str>) -> Result<(String, &[String]), DynamicError> {
@@ -2135,8 +2287,8 @@ impl AvailableDocuments for Available {
             // Read for another reason (the context document, a scan),
             // or named with an address the query computes.
             None => {
-                if let Some(h) = self.handle(&db, &path) {
-                    return Ok(h);
+                if let Some(found) = self.stored(&db, &path) {
+                    return found;
                 }
                 return match &self.late {
                     Some(late) => late.doc(&db, &path, uri),
@@ -2144,7 +2296,8 @@ impl AvailableDocuments for Available {
                 };
             }
         }
-        self.handle(&db, &path).ok_or_else(|| not_read(uri))
+        self.stored(&db, &path)
+            .unwrap_or_else(|| Err(not_read(uri)))
     }
 
     /// The documents read before the query ran, and those it has read
@@ -2167,6 +2320,10 @@ impl AvailableDocuments for Available {
             Some(Ok(())) => self.handle(&db, &path),
             None => self
                 .handle(&db, &path)
+                .or_else(|| {
+                    let pieces = self.databases.get(&db)?.pieces.as_ref()?;
+                    pieces.at_hand(pieces.position(&path)?)
+                })
                 .or_else(|| self.late.as_ref()?.at_hand(&db, &path)),
         }
     }
@@ -2185,6 +2342,13 @@ impl AvailableDocuments for Available {
         if let Some((outside, uris)) = self.folder(uri)? {
             return uris.iter().map(|u| outside.doc(u)).collect();
         }
+        if let Some(late) = self.collection_late(uri) {
+            // Everything at once, for a caller that needs it so.
+            return (0..late.len())
+                .map(|at| Ok(late.read(at, 1)?.into_iter().next()))
+                .filter_map(Result::transpose)
+                .collect();
+        }
         let (db, paths) = self.collection_paths(uri)?;
         paths
             .iter()
@@ -2193,6 +2357,33 @@ impl AvailableDocuments for Available {
                     .ok_or_else(|| not_read(uri.unwrap_or("the default collection")))
             })
             .collect()
+    }
+
+    /// The documents of a stored collection the query reads as it comes
+    /// to them. A collection that is only counted or listed is not among
+    /// those: its documents are not there, and the call fails as before.
+    fn collection_late(&self, uri: Option<&str>) -> Option<Arc<dyn LateItems>> {
+        if uri.is_some_and(|u| urdr_xq_exec::FolderCollection::parse(u).is_some()) {
+            return None;
+        }
+        let (db, paths) = self.collection_paths(uri).ok()?;
+        let got = self.databases.get(&db)?;
+        let pieces = got.pieces.as_ref()?;
+        let path = match uri {
+            Some(u) => parse_uri(u)?.1,
+            None => self.default.as_ref()?.1.clone(),
+        };
+        let mut members = got.members.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(documents) = members.get(&path) {
+            return Some(Arc::clone(documents) as Arc<dyn LateItems>);
+        }
+        let which = paths
+            .iter()
+            .map(|p| pieces.position(p))
+            .collect::<Option<Vec<_>>>()?;
+        let documents = Arc::new(crate::pieces::Documents::new(Arc::clone(pieces), which));
+        members.insert(path, Arc::clone(&documents));
+        Some(documents)
     }
 
     /// The catalog's list of the collection's documents says how many
@@ -2325,6 +2516,8 @@ pub(crate) fn database_error(db: &str, e: &EngineError) -> DynamicError {
 pub(crate) struct Prefetched {
     pub(crate) context: Option<ContextScans>,
     pub(crate) sources: HashMap<usize, Vec<SentNode>>,
+    /// The scans whose nodes are read as the query comes to them.
+    pub(crate) late: HashMap<usize, Arc<crate::pieces::Found>>,
     /// The number of nodes of the scans the query only counts.
     pub(crate) scan_counts: HashMap<usize, usize>,
     pub(crate) fulltext: HashMap<usize, Result<Vec<(SentNode, f64)>, String>>,
@@ -2364,6 +2557,11 @@ impl IndexResults for Prefetched {
         Some(Box::new(
             self.sources.get(&id)?.iter().map(SentNode::to_local),
         ))
+    }
+
+    fn scan_late(&self, id: usize) -> Option<Arc<dyn LateItems>> {
+        let found = Arc::clone(self.late.get(&id)?);
+        Some(found)
     }
 
     fn scan_count(&self, id: usize) -> Option<usize> {

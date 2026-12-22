@@ -38,6 +38,7 @@ use urdr_txn::{CompactStats, Database, DbConfig, SystemClock};
 
 use crate::error::EngineError;
 use crate::keys::XQueryKeys;
+use crate::late::PinFor;
 use crate::resources::storage_error;
 
 /// A database thread checkpoints after a job once this much was logged
@@ -208,9 +209,14 @@ impl Worker {
                     // A compaction closes the database, which would end
                     // the snapshots of the reads waiting for batches: it
                     // waits for them, and new reads meanwhile leave none
-                    // open (decision `caller-thread-decode`).
+                    // open (decision `caller-thread-decode`). So it does
+                    // for queries that read their collections as they come
+                    // to them (decision `collection-pieces`).
                     ctx.doc_reads.hold(!waiting.is_empty());
-                    if !waiting.is_empty() && ctx.doc_reads.is_empty() {
+                    if !waiting.is_empty()
+                        && ctx.doc_reads.is_empty()
+                        && ctx.pins.none_for(PinFor::Pieces)
+                    {
                         ctx.doc_reads.hold(false);
                         let mut replies = std::mem::take(&mut waiting).into_iter();
                         let Some(reply) = replies.next() else {
@@ -353,7 +359,7 @@ fn cannot_compact(ctx: &Ctx) -> Option<EngineError> {
         Some(storage_error(
             "the database cannot be compacted while a streamed transformation reads it",
         ))
-    } else if !ctx.pins.is_empty() {
+    } else if !ctx.pins.none_for(PinFor::Late) {
         Some(storage_error(
             "the database cannot be compacted while a query that reads documents late runs",
         ))

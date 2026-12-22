@@ -70,6 +70,7 @@ mod names;
 mod openings;
 mod outline;
 mod outside;
+mod pieces;
 mod plans;
 mod query;
 mod query_modules;

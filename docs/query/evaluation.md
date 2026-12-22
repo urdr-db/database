@@ -180,12 +180,33 @@ that changes stored nodes in place (`insert`, `delete`, `replace`,
 `rename`, `invoke updating`, outside the `modify` clause of a copy)
 reads its documents whole, since the changed document is built from
 the tree the query read (`changes_nodes_in_place`). A call that is not the start of such a scan, such as
-`count(collection("dictdb/dict"))`, needs its documents whole: the
-engine reads them all before the query, and refuses with `urdr:LIMT0001`
-if they would not fit in the query's memory limit. `document_calls`
-lists those calls for the host. How names map to stored documents is in
+`collection("dictdb/dict")[contains(., "x")]`, needs its documents whole.
+`document_calls` lists those calls for the host. How names map to stored documents is in
 [`../guide/collections.md`](../guide/collections.md) (decision
 `collection-uris`).
+
+#### Collections read one document at a time
+
+A host may give the nodes of a collection, or of a scan, late:
+`AvailableDocuments::collection_late` and `IndexResults::scan_late` give a
+`LateItems`, which knows how many nodes there are and reads them a
+document at a time (decision `collection-pieces`). The engine does so for
+more than a little of a collection. The evaluator then
+
+- streams them (`eval::late_items`), so a query that is done with a
+  document lets go of it before the next is read;
+- divides a `for` loop over them among its threads, each reading the
+  nodes of its own turns (`division::Input::Late`);
+- evaluates a path of axis steps from them document by document
+  (`eval::by_document`, and `path_by_document` for prepared steps): the
+  nodes of one document are sorted and handed on before the next
+  document's. An axis step stays in its document and the documents come
+  in document order, so this is the order of the whole. A path that
+  sorts holds one document more for each such step.
+
+What holds a node holds its document: `order by`, `group by`, `reverse`,
+a variable used several times that the planner cannot write out, and the
+result itself, which is complete before its first item is sent.
 
 #### Sources and paths bound to variables
 

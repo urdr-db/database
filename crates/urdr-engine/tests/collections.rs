@@ -269,11 +269,18 @@ fn indexed_lookups_read_only_the_documents_with_hits() {
             .unwrap()
             .is_empty()
     );
-    // Without an index to narrow it, the whole collection would be read.
+    // Without an index to narrow it, the whole collection is read: one
+    // document after the other, which the limit has room for, and not all
+    // of them held at once.
+    let all = "collection('dict/dict')//entry[contains(@search, 'r')]";
+    assert_eq!(
+        run(&a, &format!("{all}/@search/string()")).unwrap(),
+        ["brána", "bratr"]
+    );
     assert_eq!(
         code(run(
             &a,
-            "collection('dict/dict')//entry[contains(@search, 'r')]"
+            "reverse(collection('dict/dict')) ! count(.//entry)"
         )),
         "urdr:LIMT0001"
     );
@@ -487,12 +494,14 @@ fn folded_lookups_read_only_the_documents_with_hits() {
         })
         .unwrap();
     assert!(plan.contains("Value-index . folded equal to"), "{plan}");
-    // Another collation: no value key, so the whole collection is read.
+    // Another collation: no value key, so the whole collection is read,
+    // which the limit has no room to hold.
     assert_eq!(
         code(run(
             &a,
-            "collection('dict/dict')//entry[starts-with(lemma, 'ce', \
-             'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive')]"
+            "let $all := collection('dict/dict')//entry[starts-with(lemma, 'ce', \
+             'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive') \
+             or true()] return ($all, $all)"
         )),
         "urdr:LIMT0001"
     );
@@ -767,10 +776,17 @@ fn documents_read_in_part_count_their_hits_toward_the_memory_limit() {
     let hits = "collection('dict/dict')//lemma[starts-with(., 'zz', 'urn:urdr:collation:fold')]";
     let got = run(&a, &format!("{hits} ! string(.)")).unwrap();
     assert_eq!(got.len(), 12, "{got:?}");
-    // Looking outside the hits reads the documents whole, which the limit
-    // still stops.
+    // Looking outside the hits reads the documents whole: one after the
+    // other, but not all of them held at once.
     assert_eq!(
-        code(run(&a, &format!("{hits} ! count(root(.)//note)"))),
+        run(&a, &format!("{hits} ! count(root(.)//note)")).unwrap(),
+        vec!["5"; 12]
+    );
+    assert_eq!(
+        code(run(
+            &a,
+            &format!("let $all := {hits} ! root(.) return (count($all//note), $all)")
+        )),
         "urdr:LIMT0001"
     );
 }

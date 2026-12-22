@@ -218,10 +218,9 @@ impl<'a> Run<'a> {
         // threads ([`crate::division`]): a turn in place builds into the
         // open node, and what a turn apart gave is added item by item.
         if self.cx.divides()
-            && let StepKind::Place(from) = &input.kind
-            && !(*allowing_empty && self.place(*from).is_empty())
+            && let Some(items) = self.divided_input(input)
+            && !(*allowing_empty && items.is_empty())
         {
-            let items = self.place(*from).clone();
             let each = crate::division::Each {
                 place: *place,
                 position: *position,

@@ -2,11 +2,13 @@
 //! the functions that return stored documents, answered from the
 //! [`AvailableDocuments`](crate::AvailableDocuments) the host supplies.
 
+use std::sync::Arc;
+
 use urdr_xdm::{AtomicType, AtomicValue, Item};
 use urdr_xq_plan::Span;
 
-use crate::DynamicError;
 use crate::eval::{Cx, R, atomize_all};
+use crate::{DynamicError, LateItems};
 
 /// The functions of the `fn` namespace that [`call`] answers.
 pub(crate) const FUNCTIONS: &[&str] = &["doc", "doc-available", "collection", "uri-collection"];
@@ -94,6 +96,19 @@ pub(crate) fn collection_size(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<
             .map(|items| items.len())
             .map_err(with_span),
     }
+}
+
+/// The items of `fn:collection(args)`, if the host reads them as the
+/// query comes to them
+/// ([`AvailableDocuments::collection_late`](crate::AvailableDocuments::collection_late)).
+/// `None` also where the call fails, which the call itself then does.
+pub(crate) fn collection_late(
+    args: &[Vec<Item>],
+    cx: &Cx<'_>,
+    span: Span,
+) -> Option<Arc<dyn LateItems>> {
+    let uri = resolved_uri("collection", args, cx, span).ok()?.ok()?;
+    available(cx)?.collection_late(uri.as_deref())
 }
 
 /// The URI function `local` is called with, resolved; `None` for no
