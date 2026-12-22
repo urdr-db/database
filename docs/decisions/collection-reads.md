@@ -30,3 +30,7 @@ read. The same holds for a path under one value condition
 (`count(…//entry[@type = "x"])`) when the value index decides every hit.
 The answers are the same; see "Counts and first nodes from the index" in
 [query/evaluation](../query/evaluation.md).
+
+Updated on 22 Dec 2026 (decision [`collection-pieces`](collection-pieces.md)):
+the documents of a collection that a query needs are listed before it
+runs and read when it comes to them, unless they are small together.

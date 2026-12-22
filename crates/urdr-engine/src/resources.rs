@@ -1663,9 +1663,9 @@ impl Resources {
         let wanted = available::Plan::of(&plan, context.as_ref(), &values, best_first, base);
         // Made first, so the snapshots pinned for it are released however
         // the reads below end (decision `late-reads`).
-        let late = wanted
-            .computed
-            .then(|| crate::late::LateReads::new(self, user, txn));
+        let wanted_late = wanted.computed;
+        let pieces = wanted.databases.values().any(|w| w.pieces);
+        let late = (wanted_late || pieces).then(|| crate::late::LateReads::new(self, user, txn));
         let mut out = Available {
             default: wanted.default.clone(),
             outside: Some(crate::outside::Outside::new(
@@ -1741,6 +1741,11 @@ impl Resources {
                 Ok(Ok(mut read)) => {
                     if let (Some(late), Some(pin)) = (&late, read.0.pin.take()) {
                         late.adopt(&db, pin);
+                        if let (Ok(worker), false) = (&worker, read.0.listed.is_empty()) {
+                            let pinned = (pin, late.under());
+                            read.0
+                                .in_pieces(&db, worker, &self.documents, pinned, memory);
+                        }
                     }
                     Ok(read)
                 }
@@ -1771,7 +1776,11 @@ impl Resources {
             }
         }
         let plan = plan.ok_or_else(|| storage_error("the query plan was lost"))?;
-        out.late = late;
+        if wanted_late {
+            out.late = late;
+        } else {
+            out.pinned = late;
+        }
         Ok((plan, out))
     }
 

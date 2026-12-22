@@ -14,6 +14,7 @@
 //! A document that was just stored is held as the records it was stored
 //! from, with the same entry per node, and reads its nodes from them.
 
+use std::any::Any;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -323,6 +324,7 @@ impl Builder {
             place: None,
             document_uri: None,
             partial: false,
+            held: OnceLock::new(),
         })
     }
 }
@@ -369,6 +371,9 @@ pub struct StoredDocument {
     read: Arc<Read>,
     document_uri: Option<Arc<str>>,
     partial: bool,
+    /// What is kept until the tree is dropped
+    /// ([`TreeSource::keep_until_dropped`]).
+    held: OnceLock<Box<dyn Any + Send + Sync>>,
 }
 
 /// What a read gave of a document. Nothing in it changes once it is
@@ -474,6 +479,7 @@ impl StoredDocument {
             read: Arc::clone(&self.read),
             document_uri: self.document_uri.clone(),
             partial: self.partial,
+            held: OnceLock::new(),
         }
     }
 
@@ -961,6 +967,13 @@ impl TreeSource for StoredDocument {
 
     fn place(&self) -> Option<&Place> {
         self.place.as_ref()
+    }
+
+    fn keep_until_dropped(
+        &self,
+        held: Box<dyn Any + Send + Sync>,
+    ) -> std::result::Result<(), Box<dyn Any + Send + Sync>> {
+        self.held.set(held)
     }
 
     fn root(&self) -> NodeKey {

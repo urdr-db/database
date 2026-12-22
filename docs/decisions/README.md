@@ -25,6 +25,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`ci-split`](ci-split.md) | 2026-11-21 | Changes only to the TypeScript client, Studio or Docker files skip the Rust jobs; Rust changes still run the TypeScript job for any crate the server uses |
 | [`ci-test-parts`](ci-test-parts.md) | 2026-11-28 | CI builds the Rust tests once and runs them in four parts at the same time; the required `Test (ubuntu-latest)` check passes when all parts pass |
 | [`client-parity-priorities`](client-parity-priorities.md) | 2026-11-24 | Tool parity gaps that need no server change are closed first: Studio's stylesheet messages and query variables, XPath, serialization, cancel and streaming in the Rust client and shell, a full `\transform` |
+| [`collection-pieces`](collection-pieces.md) | 2026-12-22 | A query over a collection reads each document when it comes to it and lets go of it afterwards, in one pinned snapshot; it updates `collection-reads` |
 | [`collection-reads`](collection-reads.md) | 2026-11-20 | Queries over collections read only the documents the path and value indexes find; other calls read whole documents within the memory limit |
 | [`collection-uris`](collection-uris.md) | 2026-11-20 | `collection("db/path")` and `doc("db/path/name.xml")` name the database first; collections include sub-collections |
 | [`compaction-schedule`](compaction-schedule.md) | 2026-11-20 | Compact on request and after imports of 16 MB of XML or more |

@@ -625,10 +625,9 @@ impl<'a> Run<'a> {
         // The turns of a loop over a variable's value may run on several
         // threads ([`crate::division`]).
         if self.cx.divides()
-            && let StepKind::Place(from) = &input.kind
-            && !(*allowing_empty && self.place(*from).is_empty())
+            && let Some(items) = self.divided_input(input)
+            && !(*allowing_empty && items.is_empty())
         {
-            let items = self.place(*from).clone();
             let each = crate::division::Each {
                 place: *place,
                 position: *position,
@@ -668,6 +667,18 @@ impl<'a> Run<'a> {
             return self.push(body, sink);
         }
         Ok(flow)
+    }
+
+    /// The items of a loop over `input` whose turns may run on several
+    /// threads: a variable's value, which is there before the first turn
+    /// begins, or nodes the host reads as the turns come to them
+    /// ([`crate::LateItems`]).
+    pub(crate) fn divided_input(&self, input: &Step) -> Option<crate::division::Input> {
+        match &input.kind {
+            StepKind::Place(from) => Some(crate::division::Input::Held(self.place(*from).clone())),
+            StepKind::Old { op, .. } => eval::late(op, &self.cx).map(crate::division::Input::Late),
+            _ => None,
+        }
     }
 
     /// [`Self::push`] for a simple map.
@@ -1058,6 +1069,9 @@ impl<'a> Run<'a> {
         if *streams {
             return self.path_each(input, each, *sized, span, sink);
         }
+        if matches!(each.kind, StepKind::Axis { .. }) && self.comes_by_document(input) {
+            return self.path_by_document(input, each, span, sink);
+        }
         // A step that reads the context size has its input collected
         // before anything else is counted.
         let source = if *sized {
@@ -1110,6 +1124,66 @@ impl<'a> Run<'a> {
             }
         }
         Ok(Flow::More)
+    }
+
+    /// Whether `input` gives nodes document after document and reads each
+    /// when it comes to it: `eval::comes_by_document`.
+    fn comes_by_document(&self, input: &Step) -> bool {
+        match &input.kind {
+            StepKind::Path { input, step, .. } => {
+                matches!(step.kind, StepKind::Axis { .. }) && self.comes_by_document(input)
+            }
+            StepKind::Filter { input, .. } => self.comes_by_document(input),
+            StepKind::Old { op, .. } => eval::comes_by_document(op, &self.cx),
+            _ => false,
+        }
+    }
+
+    /// [`Self::push_path`] for an axis step from an `input` that
+    /// [`Self::comes_by_document`]: the nodes of one document are put in
+    /// document order and handed on before the next document's.
+    #[inline(never)]
+    fn path_by_document(
+        &mut self,
+        input: &Step,
+        each: &Step,
+        span: Span,
+        sink: Sink<'_, 'a>,
+    ) -> R<Flow> {
+        fn hand_on<'a>(run: &mut Run<'a>, items: Vec<Item>, sink: Sink<'_, 'a>) -> R<Flow> {
+            for node in eval::sorted_nodes(items) {
+                if sink(run, Item::Node(node))? == Flow::Stop {
+                    return Ok(Flow::Stop);
+                }
+            }
+            Ok(Flow::More)
+        }
+        let mut held = self.ctx().interrupt.reserve(0, span)?;
+        let mut items = Vec::new();
+        let mut at = None;
+        let mut position = 0;
+        let flow = self.push(input, &mut |run, item| {
+            let Item::Node(node) = &item else {
+                return Err(eval::not_a_node(span));
+            };
+            let tree = node.tree().tree_id();
+            if at.replace(tree) != Some(tree) {
+                if hand_on(run, std::mem::take(&mut items), sink)? == Flow::Stop {
+                    return Ok(Flow::Stop);
+                }
+                held.resize(0, span)?;
+            }
+            position += 1;
+            run.path_focus(each, Focus::new(item, position), span, &mut |_, item| {
+                held.grow(item_size(&item), span)?;
+                items.push(item);
+                Ok(Flow::More)
+            })
+        })?;
+        if flow == Flow::Stop {
+            return Ok(Flow::Stop);
+        }
+        hand_on(self, items, sink)
     }
 
     /// Runs the step `each` of a path at `span` with every item of

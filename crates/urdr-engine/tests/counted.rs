@@ -235,7 +235,7 @@ fn first_nodes_read_only_the_first_documents() {
     let a = engine.session("admin");
     let lemmas = "collection('dict/dict')//lemma";
     assert_eq!(
-        code(run(&a, &format!("({lemmas}/self::node())[1]"))),
+        code(run(&a, &format!("reverse({lemmas})[1]"))),
         "urdr:LIMT0001"
     );
     // The letters come in path order (a, b, c, extra/x), whatever order
@@ -874,7 +874,7 @@ fn first_nodes_of_a_condition_read_only_their_documents() {
     // them are needed, they do not fit.
     let notes = format!("{c}//note[starts-with(., '0 ')]");
     assert_eq!(
-        code(run(&a, &format!("({notes}/self::node())[1] ! name()"))),
+        code(run(&a, &format!("reverse({notes})[1] ! name()"))),
         "urdr:LIMT0001"
     );
     assert_eq!(

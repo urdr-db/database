@@ -166,11 +166,31 @@ $glossary//term`) when it is used more than once or inside a loop.
 Drop the type, or write the path out where it is used, and the index
 answers again.
 
-Other queries still work, but read every document of the collection:
-`count(collection("library/glossary"))`, or a condition the indexes cannot
-answer such as `contains(@key, "r")`. If those documents would not fit
-in the query memory limit (`--max-query-memory`, 2 GiB by default), the
-query stops before reading with `urdr:LIMT0001`, and the message says so.
+Other queries still work, but read every document of the collection: for
+example a condition the indexes cannot answer, such as
+`contains(@key, "r")`. Urdr reads such a collection one document at a
+time and puts each back before it takes the next, like someone going
+along a shelf book by book (decision `collection-pieces`). So the
+collection may be much larger than the server's memory.
+
+This works as long as the query is done with a document when it goes on
+to the next. A loop, a path, a count or a sum is:
+
+```xquery
+sum(for $d in collection("library/glossary") return count($d//entry[contains(., "tea")]))
+```
+
+A query that must hold many documents at once needs room for all of
+them: one that returns whole documents, sorts them (`order by`), groups
+them (`group by`) or turns them around (`reverse`). The documents it
+holds count toward the query memory limit (`--max-query-memory`, 2 GiB by
+default) at their stored size, and over it the query stops with
+`urdr:LIMT0001`. Take only what you need from each document, such as
+`string($d/doc/@id)`, before you sort or return it: a text does not hold
+its document. A query
+in an open transaction and one that changes stored documents still read
+everything before they start.
+
 `EXPLAIN` shows which kind you have: a fast lookup shows an `IndexScan`
 with `From` and `Value-index` lines.
 
