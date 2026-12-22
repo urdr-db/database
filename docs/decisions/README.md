@@ -12,6 +12,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | --- | --- | --- |
 | [`access-methods`](access-methods.md) | 2026-11-23 | No WebDAV, XQJ, XML:DB or new language client before 1.0; the shell, HTTP API, protocol and the Rust and TypeScript clients are the ways in |
 | [`analyze-string-zero-length`](analyze-string-zero-length.md) | 2026-11-24 | `xsl:analyze-string` runs on the public engine function `urdr:analyze-string`, which allows zero-length matches as XPath 4.0 does |
+| [`backup-checksums`](backup-checksums.md) | 2026-12-22 | A backup carries the SHA-256 of its files, compared at a restore, at the end of an upload and by `urdr verify-backups` |
 | [`backup-schedule`](backup-schedule.md) | 2026-11-28 | The server backs up every database, or those named, on a schedule set in `urdr.toml`, into a backups folder the operator chooses, keeping the newest scheduled backups and never deleting those made by hand |
 | [`backup-transfer`](backup-transfer.md) | 2026-11-28 | Administrators copy a backup's files to a client over the protocol, a piece at a time, and upload such files to any server as a new backup made by hand; `urdr backup` and `urdr upload-backup` |
 | [`best-hits-first`](best-hits-first.md) | 2026-11-21 | A query that needs only the first few full-text hits passing its filters reads the best few first, and all of them only if too few pass |

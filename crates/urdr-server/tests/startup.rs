@@ -587,3 +587,53 @@ fn serve_refuses_a_backup_schedule_without_its_interval() {
     let out = refused(&data, &["--backups-folder", "/nonexistent/urdr-nas"]);
     assert!(out.contains("does not exist"), "{out}");
 }
+
+/// `urdr verify-backups` says what it found and fails if a backup changed.
+#[test]
+fn verify_backups_finds_a_damaged_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    assert!(init(&data).status.success());
+    let verify = |args: &[&str]| {
+        let out = Command::new(URDR)
+            .args(["verify-backups", "--data-dir"])
+            .arg(&data)
+            .args(args)
+            .output()
+            .unwrap();
+        (out.status.success(), text(&out.stdout), text(&out.stderr))
+    };
+    {
+        let admin = urdr_security::scram::ScramCredential::new(PASSWORD, 4096).unwrap();
+        let access = urdr_security::access::AccessControl::in_memory(admin);
+        let engine = urdr_engine::Engine::open(data.join("databases"), std::sync::Arc::new(access))
+            .unwrap()
+            .with_backups(data.join("backups"))
+            .unwrap();
+        let admin = engine.session("admin");
+        for database in ["dict", "letters"] {
+            admin.create_database(database).unwrap();
+            admin.backup_database(database).unwrap();
+        }
+    }
+    let (ok, said, _) = verify(&[]);
+    assert!(ok, "{said}");
+    assert_eq!(said.matches(": whole").count(), 2, "{said}");
+    assert!(said.contains("2 backups: 0 damaged, 0 without checksums"));
+
+    let backup = std::fs::read_dir(data.join("backups/dict"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let file = backup.join("database/data.urdr");
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[100] ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+    let (ok, said, failed) = verify(&[]);
+    assert!(!ok, "{said}");
+    assert!(said.contains("DAMAGED: its file data.urdr"), "{said}");
+    assert!(failed.contains("1 of 2 backups are damaged"), "{failed}");
+    assert!(verify(&["letters"]).0);
+}

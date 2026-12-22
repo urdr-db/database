@@ -51,6 +51,7 @@
 
 mod available;
 mod backup;
+mod backup_check;
 mod bulk;
 mod checkpoints;
 mod compact;
@@ -98,6 +99,7 @@ mod vars;
 mod worker;
 
 pub use backup::{BackupFile, BackupInfo, MOST_BACKUP_READ, ScheduledBackup};
+pub use backup_check::{BackupCheck, BackupState};
 pub use compact::CompactReport;
 pub use disk_reserve::DEFAULT_DISK_RESERVE_BYTES;
 pub use doc_cache::DEFAULT_DOCUMENT_CACHE_BYTES;

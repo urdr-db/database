@@ -3,7 +3,8 @@
 //!
 //! Each backup is a directory `<backups>/<database directory>/<id>/`
 //! holding `backup.json` (what [`BackupInfo`] reports that the files do
-//! not show) and `database/`, an ordinary database directory. A backup is
+//! not show, and the files' checksums, see [`crate::backup_check`]) and
+//! `database/`, an ordinary database directory. A backup is
 //! made under a temporary name starting with `~` and renamed once it is
 //! durable, so a crash never leaves a half-made backup under a real id;
 //! [`Engine::with_backups`](crate::Engine::with_backups) removes what such
@@ -24,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::json;
 use urdr_txn::DbConfig;
 
+use crate::backup_check::{add_checksums, compare, read_manifest};
 use crate::resources::{
     Resources, TEMP_PREFIX, copy_files, exists, io_error, not_found, storage_error,
 };
@@ -31,9 +33,9 @@ use crate::worker::Open;
 use crate::{EngineError, ErrorCode, Session, names};
 
 /// What the backup's own file records.
-const MANIFEST: &str = "backup.json";
+pub(crate) const MANIFEST: &str = "backup.json";
 /// The database directory inside a backup.
-const DATABASE: &str = "database";
+pub(crate) const DATABASE: &str = "database";
 
 /// Uploads in progress are `~upload-` and their token.
 const UPLOAD_PREFIX: &str = "upload-";
@@ -89,7 +91,7 @@ fn unknown_backup(database: &str, id: &str) -> EngineError {
 }
 
 /// An id is what [`backup_id`] makes: digits, `T`, `Z` and `-`.
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -165,10 +167,7 @@ pub(crate) fn sync_dir(path: &Path) -> Result<(), EngineError> {
 
 /// Reads a backup's manifest and sizes its files.
 fn read_backup(database: &str, id: &str, dir: &Path) -> Result<BackupInfo, EngineError> {
-    let path = dir.join(MANIFEST);
-    let text = fs::read(&path).map_err(|e| io_error("read", &path, &e))?;
-    let json: serde_json::Value = serde_json::from_slice(&text)
-        .map_err(|e| storage_error(format!("{}: {e}", path.display())))?;
+    let json = read_manifest(dir)?;
     Ok(BackupInfo {
         database: database.to_owned(),
         id: id.to_owned(),
@@ -257,7 +256,8 @@ pub(crate) fn store_backup(
     finished
 }
 
-/// Writes the manifest of a backup made at `now` into `temp`.
+/// Writes the manifest of a backup made at `now` into `temp`, which holds
+/// its files.
 fn write_manifest(
     temp: &Path,
     now: SystemTime,
@@ -275,6 +275,7 @@ fn write_manifest(
     if scheduled {
         manifest["scheduled"] = json!(true);
     }
+    add_checksums(&mut manifest, &temp.join(DATABASE))?;
     let path = temp.join(MANIFEST);
     fs::write(&path, manifest.to_string().as_bytes())
         // Windows flushes only a handle opened for writing.
@@ -315,7 +316,7 @@ fn file_in(dir: &Path, path: &str) -> Result<PathBuf, EngineError> {
 
 /// Every regular file under `dir`, by path inside it. Anything else, such
 /// as a link, makes it no backup that can be copied.
-fn files_under(dir: &Path) -> Result<Vec<BackupFile>, EngineError> {
+pub(crate) fn files_under(dir: &Path) -> Result<Vec<BackupFile>, EngineError> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<BackupFile>) -> Result<(), EngineError> {
         for entry in fs::read_dir(dir).map_err(|e| io_error("read", dir, &e))? {
             let entry = entry.map_err(|e| io_error("read", dir, &e))?;
@@ -519,6 +520,15 @@ impl Resources {
         self.disk.check(self.root(), size_of(&dir))?;
         self.create_database_with(user, name, |new, _| {
             copy_files(&dir.join(DATABASE), new)?;
+            // The copy, not the backup, so that damage on the way shows too.
+            read_manifest(&dir)
+                .and_then(|m| compare(&m, new))
+                .map_err(|e| {
+                    storage_error(format!(
+                        "the backup {id} of {database} is damaged and was not restored: {}",
+                        e.message
+                    ))
+                })?;
             // Opened once before it gets its name, so a copy that does not
             // open never becomes a database.
             self.start(new, Open::Existing).map(drop)
@@ -674,6 +684,12 @@ impl Resources {
                 "upload {token} holds no {DATABASE} folder: it is no backup"
             )));
         }
+        compare(&json, &dir.join(DATABASE)).map_err(|e| {
+            bad_request(format!(
+                "upload {token} is not the backup that was made: {}",
+                e.message
+            ))
+        })?;
         // An uploaded backup is one made by hand: the schedule never
         // deletes it.
         if json

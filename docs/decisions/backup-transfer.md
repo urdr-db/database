@@ -14,6 +14,6 @@ A backup on the server's own disk is lost with that disk. Where no second disk o
 
 ## Risks
 
-- The files are only as good as the copy. Sizes are checked when an upload finishes, and every page of a database carries a checksum that the server checks when it reads the page, so damaged bytes fail a query instead of giving a wrong answer; but they are found only when read. A whole check on finishing would read the whole database again, which a later package can add.
+- The files are only as good as the copy. Sizes are checked when an upload finishes, and every page of a database carries a checksum that the server checks when it reads the page, so damaged bytes fail a query instead of giving a wrong answer; but they are found only when read. Since 22 Dec 2026 a backup also carries checksums, which are compared when an upload finishes (decision `backup-checksums`).
 - An upload is limited only by the backups folder's free space, and an unfinished one stays until it is cancelled or the server restarts. Only administrators can start one.
 - A backup can be restored only by a build that knows its data-format version, wherever it was copied. An export (decision `xml-export`) is the copy that any tool reads.
