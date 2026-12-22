@@ -995,7 +995,7 @@ export class Client {
     if (!plus && !this.welcome.authMechanisms.includes(SCRAM_SHA_256)) {
       throw new Error("the server offers no SCRAM mechanism this client supports");
     }
-    const scram = new ScramClient(credentials.username, credentials.password, plus ? binding : undefined);
+    const scram = new ScramClient(credentials.username, credentials.password, binding, undefined, plus);
     this.send(0, v1.FrameType.AUTH_START, { mechanism: scram.mechanism, initialResponse: scram.clientFirst() });
     const challenge = await this.expect(v1.FrameType.AUTH_CHALLENGE);
     const final = await scram.clientFinal((challenge.message as v1.AuthChallenge).data);

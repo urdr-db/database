@@ -30,7 +30,7 @@ missing or planned; **not applicable** says why.
 | # | Rule | Status | Evidence |
 | --- | --- | --- | --- |
 | 1 | Security fitting the risks | Met | [Risk assessment](risk-assessment.md); periodic security reviews |
-| 2a | No known exploitable vulnerabilities at release | Partial | No open High or Medium finding in released code since 0.5.1; `cargo deny` and Dependabot alerts. The open Low findings L4 and L5 are listed in the risk assessment |
+| 2a | No known exploitable vulnerabilities at release | Partial | No open High or Medium finding in released code since 0.5.1; `cargo deny` and Dependabot alerts. The Low findings L4 and L5 are fixed in the release after 0.5.3 |
 | 2b | Secure by default, with a way back to the original state | Met | Listens on `127.0.0.1`; TLS always on; random admin password; sandbox closed; metrics off; image non-root. Reset: [Starting over with a clean server](../guide/production.md#starting-over-with-a-clean-server) |
 | 2c | Flaws fixed by updates, and users told about them | Partial | Security patch releases for the latest line and advisories ([`SECURITY.md`](../../SECURITY.md)). No in-product update notice; the server does not update itself, for the reasons in the risk assessment |
 | 2d | Protection from unauthorised access | Met | SCRAM-SHA-256, tokens stored hashed, grants checked in the engine, login back-off ([authentication](authentication.md), [permissions](permissions.md)) |
@@ -98,4 +98,3 @@ the like). A default-class product may be assessed by its maker alone
 - Publish advisories for the flaws fixed before the policy (M5, H3, M7, M8).
 - Turn on private vulnerability reporting for this repository.
 - Build attestations for binaries and images.
-- Fix the Low findings L4 and L5.

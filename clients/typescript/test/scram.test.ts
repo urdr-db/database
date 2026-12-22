@@ -37,6 +37,14 @@ test("channel binding uses SCRAM-SHA-256-PLUS", async () => {
   assert.deepEqual([...binding.subarray(16)], Array(32).fill(7));
 });
 
+test("a client that could bind says so when the server did not offer it", async () => {
+  const c = new ScramClient("user", "pencil", new Uint8Array(32).fill(7), "abc", false);
+  assert.equal(c.mechanism, "SCRAM-SHA-256");
+  assert.equal(dec.decode(c.clientFirst()), "y,,n=user,r=abc");
+  const final = dec.decode(await c.clientFinal(enc.encode("r=abcXYZ,s=AAAA,i=4096")));
+  assert.equal(Buffer.from(final.split(",")[0]!.slice(2), "base64").toString(), "y,,");
+});
+
 test("a server nonce that does not extend ours is rejected", async () => {
   const c = new ScramClient("user", "pencil", undefined, "abc");
   await assert.rejects(c.clientFinal(enc.encode("r=xyz,s=AAAA,i=4096")), ScramError);

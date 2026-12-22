@@ -8,9 +8,9 @@ SCRAM is a challenge and response. The client never sends the password, and the 
 
 The exchange is three messages: client-first (user name and a random nonce), server-first (the nonce extended by the server, the salt and the iteration count), and client-final (the proof), which the server answers with its own signature. In the Ratatoskr protocol these travel in `AuthStart`, `AuthChallenge`, `AuthResponse` and `Ready` (see `spec/protocol/README.md` §3).
 
-`SCRAM-SHA-256-PLUS` adds channel binding with `tls-exporter` (RFC 9266): both sides mix a value taken from the TLS session into the proof. A man in the middle who terminates TLS itself sees a different value, so the login fails. Plain `SCRAM-SHA-256` is for WebSocket clients that cannot read TLS keying material. A client that says it could bind (`y` flag) while the server offered `-PLUS` is treated as a downgrade attack and refused.
+`SCRAM-SHA-256-PLUS` adds channel binding with `tls-exporter` (RFC 9266): both sides mix a value taken from the TLS session into the proof. A man in the middle who terminates TLS itself sees a different value, so the login fails. Plain `SCRAM-SHA-256` is for WebSocket clients that cannot read TLS keying material. A client that says it could bind (`y` flag) while the server offered `-PLUS` is treated as a downgrade attack and refused: somebody in between must have taken `-PLUS` off the list. The Rust and TypeScript clients say so whenever they can bind and are not offered it.
 
-An unknown user and a wrong password give the same error, and an unknown user gets a fake but stable salt, so the answers do not reveal which user names exist.
+An unknown user and a wrong password give the same error, and an unknown user gets a fake but stable salt, so the answers do not reveal which user names exist. The fake credential's iteration count and salt length are copied from one of the users who exist, picked by the name, so users whose credentials were made with other numbers do not stand out either.
 
 Passwords are used as their UTF-8 bytes; SASLprep normalization (RFC 4013) is not applied yet.
 

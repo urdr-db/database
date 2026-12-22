@@ -529,7 +529,7 @@ impl Client {
         let binding = if plus {
             ChannelBinding::TlsExporter(binding)
         } else {
-            ChannelBinding::None
+            ChannelBinding::NotOffered
         };
         let (scram, first) = ScramClient::start(&options.username, &options.password, binding)
             .map_err(|e| ClientError::Auth(e.to_string()))?;

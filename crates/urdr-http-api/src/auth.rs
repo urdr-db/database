@@ -390,7 +390,7 @@ pub(crate) fn stored_key(access: &AccessControl, user: &str) -> Option<[u8; 32]>
 }
 
 fn check_password(access: &AccessControl, fake_key: &[u8], user: &str, password: &str) -> bool {
-    verify_password(access.credential(user).as_ref(), user, password, fake_key)
+    verify_password(&access.login_credential(user, fake_key), password)
 }
 
 #[cfg(test)]

@@ -85,7 +85,6 @@ personal names in letters and user accounts deserve protection.
 | The server does not update itself | An unplanned restart or format change is a risk of its own for a database; operators choose when to update, and advisories tell them when it is urgent | A desktop app that runs a server for one user |
 | A lost administrator password cannot be recovered | Recovery would be a back door; the procedure is to keep a second administrator, or start a clean server and import an export | An offline reset command run on the server machine, if users ask for one |
 | Release checksums are not signed | Downloads come over HTTPS from GitHub and GHCR, and SBOMs list the contents | Build attestations, planned now that the repository is public |
-| Open findings L4 (SCRAM `n` flag) and L5 (fixed iteration count for unknown users) | Both need an attacker who already holds a trusted certificate, or iteration counts that differ from the default | Fixed in a coming release |
 
 ## Security properties checked by tests
 
@@ -105,3 +104,4 @@ personal names in letters and user accounts deserve protection.
 | 24 Nov 2026 | Release sweep | M7 found and fixed |
 | 30 Nov 2026 | Weekly review | M8 found and fixed (0.5.1) |
 | 6 Dec 2026 | This assessment | Open: L4, L5 (product); M4 (CI only) |
+| 22 Dec 2026 | Security and reliability check | L4, L5 fixed; in the release after 0.5.3 |
