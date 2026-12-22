@@ -738,6 +738,17 @@ impl Resources {
             .collect()
     }
 
+    /// Every database, and whether it takes changes.
+    pub(crate) fn writable(&self) -> Vec<(String, bool)> {
+        self.lock()
+            .iter()
+            .map(|(name, entry)| {
+                let writable = matches!(entry, Entry::Open(w) if w.failure().is_none());
+                (name.clone(), writable)
+            })
+            .collect()
+    }
+
     /// Runs `f` on the thread of database `name`.
     pub(crate) fn call<T, F>(&self, database: &str, f: F) -> Result<T, EngineError>
     where

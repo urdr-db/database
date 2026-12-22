@@ -445,6 +445,14 @@ impl Engine {
         self.resources.unavailable()
     }
 
+    /// Every database by name, and whether it takes changes. One does not
+    /// after its disk was full or failed, or when it cannot be opened: for
+    /// monitoring. A request to it may open it again.
+    #[must_use]
+    pub fn writable_databases(&self) -> Vec<(String, bool)> {
+        self.resources.writable()
+    }
+
     /// Sets the memory and result-size limits every query runs under,
     /// whatever its request asks. Without this call there are none.
     ///

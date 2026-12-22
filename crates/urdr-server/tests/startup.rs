@@ -416,10 +416,16 @@ fn serve_starts_beside_a_damaged_database() {
     std::fs::create_dir_all(&broken).unwrap();
     std::fs::write(broken.join("data.urdr"), b"not a database").unwrap();
     let listen = free_addr();
+    let metrics = free_addr();
     let mut served = Served::start(
         &data,
         dir.path().join("server.log"),
-        &["--listen", &listen.to_string()],
+        &[
+            "--listen",
+            &listen.to_string(),
+            "--metrics-listen",
+            &metrics.to_string(),
+        ],
     );
     served.wait_listening(listen);
     let log = served.log();
@@ -427,6 +433,17 @@ fn serve_starts_beside_a_damaged_database() {
         log.contains("ERROR database broken is unavailable"),
         "{log}"
     );
+    let page = http_get(metrics, "/metrics");
+    assert!(
+        page.contains("urdr_database_writable{database=\"broken\"} 0"),
+        "{page}"
+    );
+    for metric in [
+        "urdr_disk_free_bytes{folder=\"databases\"} ",
+        "urdr_disk_free_bytes{folder=\"backups\"} ",
+    ] {
+        assert!(page.contains(metric), "{page}");
+    }
 }
 
 /// Ctrl-C stops the server cleanly, with a log line and a zero exit code.
