@@ -135,6 +135,11 @@ impl OpenDocReads {
         self.held.set(held);
     }
 
+    /// Whether a compaction is waiting for the open reads.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.get()
+    }
+
     /// Drops the reads whose callers went away.
     pub(crate) fn expire(&self) {
         self.expire_idle(READ_IDLE);
@@ -325,12 +330,64 @@ impl Drop for Open<'_> {
 /// # Errors
 /// Storage errors, and a damaged document.
 pub(crate) fn finish(worker: &Worker, first: Batch) -> Result<Vec<StoredDocument>, EngineError> {
+    each(worker, first, |chunks, names| chunks.decode(names))
+}
+
+/// As [`finish`], without decoding: the chunks of each document, and the
+/// names to decode them with, for a caller that decodes each document
+/// when it needs it ([`crate::pieces`]).
+///
+/// # Errors
+/// Storage errors.
+pub(crate) fn gather(
+    worker: &Worker,
+    first: Batch,
+) -> Result<(Vec<Encoded>, NameTable), EngineError> {
+    let names = first.names.clone().unwrap_or_default();
+    Ok((each(worker, first, |chunks, _| Ok(chunks))?, names))
+}
+
+/// All the chunks that were read of one document.
+#[derive(Debug)]
+pub(crate) enum Encoded {
+    Whole(EncodedDocument),
+    Part(EncodedPartial),
+}
+
+impl Encoded {
+    /// Decodes the document, whose names are in `names`.
+    ///
+    /// # Errors
+    /// A damaged document.
+    pub(crate) fn decode(self, names: &NameTable) -> Result<StoredDocument, EngineError> {
+        match self {
+            Encoded::Whole(chunks) => chunks
+                .decode(names)
+                .map_err(|e| storage_error(e.to_string())),
+            Encoded::Part(chunks) => chunks
+                .decode(names)
+                .map_err(|e| storage_error(e.to_string()))?
+                .ok_or_else(|| {
+                    storage_error("a document read for an index hit has none of its nodes")
+                }),
+        }
+    }
+}
+
+/// Fetches the rest after `first` and gives each document's chunks to
+/// `make` as soon as it has them all: what `make` made of the documents,
+/// in the order [`start`] was asked for them.
+fn each<T>(
+    worker: &Worker,
+    first: Batch,
+    mut make: impl FnMut(Encoded, &NameTable) -> Result<T, EngineError>,
+) -> Result<Vec<T>, EngineError> {
     let failed = |e: urdr_nodestore::NodeStoreError| storage_error(e.to_string());
     let names = first
         .names
         .clone()
         .ok_or_else(|| storage_error("a read's first batch has no names"))?;
-    let mut out: Vec<Option<StoredDocument>> = Vec::new();
+    let mut out: Vec<Option<T>> = Vec::new();
     out.resize_with(first.docs, || None);
     // The chunks so far of the document that is still being fetched.
     let mut partly: Option<(usize, EncodedDocument)> = None;
@@ -339,13 +396,8 @@ pub(crate) fn finish(worker: &Worker, first: Batch) -> Result<Vec<StoredDocument
     loop {
         open.id = batch.more;
         for piece in batch.pieces {
-            let (doc, decoded) = match piece {
-                Piece::Part { doc, chunks } => {
-                    let decoded = chunks.decode(&names).map_err(failed)?.ok_or_else(|| {
-                        storage_error("a document read for an index hit has none of its nodes")
-                    })?;
-                    (doc, decoded)
-                }
+            let (doc, chunks) = match piece {
+                Piece::Part { doc, chunks } => (doc, Encoded::Part(chunks)),
                 Piece::Whole { doc, chunks, last } => {
                     let chunks = match partly.take() {
                         Some((d, mut sofar)) if d == doc => {
@@ -361,12 +413,12 @@ pub(crate) fn finish(worker: &Worker, first: Batch) -> Result<Vec<StoredDocument
                         partly = Some((doc, chunks));
                         continue;
                     }
-                    (doc, chunks.decode(&names).map_err(failed)?)
+                    (doc, Encoded::Whole(chunks))
                 }
             };
             *out.get_mut(doc)
                 .ok_or_else(|| storage_error("a read gave a document nobody asked for"))? =
-                Some(decoded);
+                Some(make(chunks, &names)?);
         }
         let Some(id) = batch.more else {
             break;

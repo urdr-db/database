@@ -18,7 +18,7 @@ use urdr_collation::Collation;
 
 use urdr_xdm::{
     AtomicType, AtomicValue, Crossed, Item, NodeHandle, NodeKind, Payload, QName, Reading, Sending,
-    SentItem, SentNode, SentSequence, Sequence,
+    SentItem, SentNode, SentSequence, Sequence, TreeId,
 };
 use urdr_xq_functions::ops;
 use urdr_xq_plan::{
@@ -29,7 +29,9 @@ use urdr_xq_update::PendingUpdates;
 use urdr_xsd_types::NoPrefixes;
 
 use crate::held::Held;
-use crate::{DynamicContext, DynamicError, ERR_NAMESPACE, Items, Reservation, axis, item_size};
+use crate::{
+    DynamicContext, DynamicError, ERR_NAMESPACE, Items, LateItems, Reservation, axis, item_size,
+};
 
 pub(crate) type R<T> = Result<T, DynamicError>;
 
@@ -2400,6 +2402,75 @@ fn empty<'a>() -> Items<'a> {
     Box::new(iter::empty())
 }
 
+/// The value of `op`, if it is one the host reads as the query comes to
+/// it ([`LateItems`]): the nodes of a scan from a document function, or a
+/// call of `fn:collection`. Only a call the host can know before the
+/// query runs is asked about, whose argument is a literal or an external
+/// variable: anything else would be computed here and once more by the
+/// call.
+pub(crate) fn late(op: &Op, cx: &Cx<'_>) -> Option<Arc<dyn LateItems>> {
+    match &op.kind {
+        OpKind::IndexScan {
+            id,
+            source: Some(_),
+            ..
+        } => cx.ctx().index.as_ref()?.scan_late(*id),
+        OpKind::Call { function, args }
+            if function.namespace == urdr_xq_functions::Namespace::Fn
+                && function.local == "collection"
+                && args
+                    .iter()
+                    .all(|a| matches!(a.kind, OpKind::Literal(_) | OpKind::Variable { .. })) =>
+        {
+            let args = args
+                .iter()
+                .map(|a| values(a, cx))
+                .collect::<R<Vec<_>>>()
+                .ok()?;
+            crate::documents::collection_late(&args, cx, op.span)
+        }
+        _ => None,
+    }
+}
+
+/// The nodes of `items`, one after the other: each document is let go
+/// when the next is asked for, as far as this is concerned.
+fn late_items<'a>(items: Arc<dyn LateItems>, ctx: &'a DynamicContext, span: Span) -> Items<'a> {
+    /// How many nodes of one document are worked out at a time: few at
+    /// first, as whoever takes them may stop soon.
+    const FIRST: usize = 16;
+    const MOST: usize = 1024;
+    let (mut at, mut most) = (0usize, FIRST);
+    let mut ready = Vec::new().into_iter();
+    let mut failed = false;
+    Box::new(iter::from_fn(move || {
+        if failed {
+            return None;
+        }
+        // Scanned nodes are visited nodes too: each is a chance to stop.
+        let next = ctx.interrupt.check(span).and_then(|()| {
+            if let Some(node) = ready.next() {
+                return Ok(Some(Item::Node(node)));
+            }
+            if at >= items.len() {
+                return Ok(None);
+            }
+            ready = items
+                .read(at, most)
+                .map_err(|mut e| {
+                    e.span = span;
+                    e
+                })?
+                .into_iter();
+            at += ready.len();
+            most = (most * 4).min(MOST);
+            Ok(ready.next().map(Item::Node))
+        });
+        failed = next.is_err();
+        next.transpose()
+    }))
+}
+
 fn from_vec<'a>(items: Vec<Item>) -> Items<'a> {
     Box::new(items.into_iter().map(Ok))
 }
@@ -3146,6 +3217,7 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         },
         OpKind::Call { function, args } => match streamed_call(function, args, &cx, span) {
             Some(items) => items,
+            None if let Some(items) = late(op, &cx) => late_items(items, ctx, span),
             None => match call(function, args, &cx, span) {
                 Ok(Few::None) => empty(),
                 Ok(Few::One(item)) => one(item),
@@ -3316,6 +3388,9 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             fallback,
             ..
         } => {
+            if let Some(items) = late(op, &cx) {
+                return late_items(items, ctx, span);
+            }
             if let Some(index) = &ctx.index
                 && let Some(nodes) = index.scan_source(*id)
             {
@@ -3971,6 +4046,96 @@ pub(crate) fn streams(input: &Op, step: &Op) -> bool {
     single && forward
 }
 
+/// Whether `op` gives nodes document after document, in document order,
+/// and reads each document when it comes to it: a value the host reads
+/// late ([`late`]), some of its nodes, or axis steps from them, which
+/// never leave the document. A path over such nodes sorts the nodes of
+/// one document at a time ([`by_document`]), so it needs one document
+/// for each of its steps in memory, and not all of them.
+pub(crate) fn comes_by_document(op: &Op, cx: &Cx<'_>) -> bool {
+    match &op.kind {
+        OpKind::Path { input, step } => {
+            matches!(step.kind, OpKind::AxisStep { .. }) && comes_by_document(input, cx)
+        }
+        OpKind::Filter { input, .. } => comes_by_document(input, cx),
+        _ => late(op, cx).is_some(),
+    }
+}
+
+/// What `step` gives for each focus of `focuses`, for an input that
+/// [`comes_by_document`]: in document order without duplicates, put so
+/// for one document after the other. `done` is called when the last was
+/// read.
+fn by_document<'a>(
+    mut focuses: FocusIter<'a>,
+    step: impl Fn(Focus) -> Items<'a> + 'a,
+    done: impl Fn() + 'a,
+    ctx: &'a DynamicContext,
+    span: Span,
+) -> Items<'a> {
+    // The first focus of the next document, read to see that the one
+    // before has ended.
+    let mut next: Option<(TreeId, Focus)> = None;
+    let mut ready = Vec::new().into_iter();
+    let mut held: Option<Reservation> = None;
+    let mut ended = false;
+    let tree_of = move |focus: &Focus| match &focus.item {
+        Item::Node(node) => Ok(node.tree().tree_id()),
+        _ => Err(not_a_node(span)),
+    };
+    Box::new(iter::from_fn(move || {
+        loop {
+            if let Some(node) = ready.next() {
+                return Some(Ok(Item::Node(node)));
+            }
+            if ended {
+                return None;
+            }
+            let mut document = || -> R<Vec<NodeHandle>> {
+                held = None;
+                let mut counted = ctx.interrupt.reserve(0, span)?;
+                let mut items = Vec::new();
+                let mut at = next.as_ref().map(|(tree, _)| *tree);
+                loop {
+                    let focus = match next.take() {
+                        Some((_, focus)) => focus,
+                        None => match focuses.next().transpose()? {
+                            None => {
+                                ended = true;
+                                done();
+                                break;
+                            }
+                            Some(focus) => {
+                                let tree = tree_of(&focus)?;
+                                if at.is_some_and(|at| at != tree) {
+                                    next = Some((tree, focus));
+                                    break;
+                                }
+                                at = Some(tree);
+                                focus
+                            }
+                        },
+                    };
+                    for item in step(focus) {
+                        let item = item?;
+                        counted.grow(item_size(&item), span)?;
+                        items.push(item);
+                    }
+                }
+                held = Some(counted);
+                Ok(sorted_nodes(items))
+            };
+            match document() {
+                Ok(nodes) => ready = nodes.into_iter(),
+                Err(e) => {
+                    ended = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }))
+}
+
 /// Whether evaluating `op` computes all of its items before the first is
 /// read, as a path does that has to sort its nodes.
 fn computed_whole(op: &Op) -> bool {
@@ -3995,6 +4160,8 @@ fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) 
     };
     let ctx = cx.ctx();
     let inner = cx.clone();
+    let by_documents =
+        matches!(step.kind, OpKind::AxisStep { .. }) && comes_by_document(input, &cx);
     let source = match &input.kind {
         OpKind::Path {
             input: first,
@@ -4006,6 +4173,23 @@ fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) 
         Ok(fs) => fs,
         Err(e) => return fail(e),
     };
+    if by_documents {
+        let counting = work.clone();
+        return by_document(
+            fs,
+            move |focus| match &counting {
+                None => eval(step, inner.with_focus(focus)),
+                Some(count) => counted_step(step, inner.with_focus(focus), count),
+            },
+            move || {
+                if let Some(work) = &work {
+                    work.set(usize::MAX);
+                }
+            },
+            ctx,
+            span,
+        );
+    }
     let streams = streams(input, step);
     // A streamed step is read as far as the caller reads: count as it goes.
     let counting = work.clone().filter(|_| streams);

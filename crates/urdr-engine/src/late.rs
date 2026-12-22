@@ -50,37 +50,65 @@ use crate::txns::Scope;
 /// then takes, and pins, a newer snapshot.
 const PIN_IDLE: Duration = Duration::from_secs(600);
 
+/// What a pinned snapshot is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PinFor {
+    /// Documents named by computed addresses. A compaction is refused
+    /// while there is such a pin.
+    Late,
+    /// The documents of collections, read as the query comes to them
+    /// ([`crate::pieces`]). A compaction waits for the query to end, as
+    /// it does for reads between batches. Never dropped for being idle: a
+    /// query may work on what it fetched for as long as it is let run,
+    /// and lets go of the pin however it ends ([`LateReads`]).
+    Pieces,
+}
+
+/// A pinned snapshot, and when it was last read.
+struct Pin {
+    snapshot: urdr_txn::Snapshot,
+    used: Instant,
+    purpose: PinFor,
+}
+
 /// The snapshots pinned on a database thread for queries that may read
-/// documents late.
+/// documents while they run.
 #[derive(Default)]
 pub(crate) struct Pins {
-    pins: RefCell<HashMap<u64, (urdr_txn::Snapshot, Instant)>>,
+    pins: RefCell<HashMap<u64, Pin>>,
     next: Cell<u64>,
 }
 
 impl Pins {
-    /// Whether no snapshot is pinned.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.pins.borrow().is_empty()
+    /// Whether no snapshot is pinned for `purpose`.
+    pub(crate) fn none_for(&self, purpose: PinFor) -> bool {
+        self.pins.borrow().values().all(|p| p.purpose != purpose)
     }
 
     /// Pins `snapshot` and gives its number.
-    pub(crate) fn open(&self, snapshot: urdr_txn::Snapshot) -> u64 {
+    pub(crate) fn open(&self, snapshot: urdr_txn::Snapshot, purpose: PinFor) -> u64 {
         let now = Instant::now();
         let mut pins = self.pins.borrow_mut();
-        pins.retain(|_, (_, used)| now.duration_since(*used) < PIN_IDLE);
+        pins.retain(|_, p| p.purpose == PinFor::Pieces || now.duration_since(p.used) < PIN_IDLE);
         let id = self.next.get() + 1;
         self.next.set(id);
-        pins.insert(id, (snapshot, now));
+        pins.insert(
+            id,
+            Pin {
+                snapshot,
+                used: now,
+                purpose,
+            },
+        );
         id
     }
 
     /// The pinned snapshot `id`, if it is still pinned.
-    fn get(&self, id: u64) -> Option<urdr_txn::Snapshot> {
+    pub(crate) fn get(&self, id: u64) -> Option<urdr_txn::Snapshot> {
         let mut pins = self.pins.borrow_mut();
-        let (snapshot, used) = pins.get_mut(&id)?;
-        *used = Instant::now();
-        Some(snapshot.clone())
+        let pin = pins.get_mut(&id)?;
+        pin.used = Instant::now();
+        Some(pin.snapshot.clone())
     }
 
     fn close(&self, id: u64) {
@@ -142,6 +170,12 @@ impl LateReads {
         }
     }
 
+    /// The place the documents the query reads while it runs stand under,
+    /// each by its address.
+    pub(crate) fn under(&self) -> &Place {
+        &self.under
+    }
+
     /// Takes over the pinned snapshot `pin` of database `db`, read before
     /// the query ran: late reads there use it, and it is released when
     /// the query ends.
@@ -196,7 +230,10 @@ impl LateReads {
                 let tree: Arc<dyn TreeSource> = doc as Arc<dyn TreeSource>;
                 (Ok(urdr_xdm::SentNode::new(tree, root)), held)
             }
-            Err(e) => (Err(late_error(db, path, uri, &e)), None),
+            Err(e) => (
+                Err(late_error(&crate::available::join(db, path), uri, &e)),
+                None,
+            ),
         };
         // Kept in the form that crosses threads: the threads of a query
         // read the same table.
@@ -268,7 +305,7 @@ impl LateReads {
                     // dropped: this snapshot is the query's from now on.
                     (Scope::Auto, None) => {
                         let s = ctx.db.snapshot();
-                        let id = ctx.pins.open(s.clone());
+                        let id = ctx.pins.open(s.clone(), PinFor::Late);
                         (s, Some(id))
                     }
                 };
@@ -323,17 +360,15 @@ impl Drop for LateReads {
     }
 }
 
-/// Why a document could not be read late, as `fn:doc` reports it.
-fn late_error(db: &str, path: &str, uri: &str, e: &EngineError) -> DynamicError {
+/// Why the document `name`, which the query named `uri`, could not be
+/// read late, as `fn:doc` reports it.
+pub(crate) fn late_error(name: &str, uri: &str, e: &EngineError) -> DynamicError {
     match e.code {
         // As for a document named before the query ran: it is missing,
         // not XML, or the user may not read it.
-        c if c == ErrorCode::RES0001 || c == ErrorCode::PERM0001 => {
-            crate::available::unavailable(format!(
-                "document {:?} does not exist, is not XML, or you may not read it",
-                crate::available::join(db, path)
-            ))
-        }
+        c if c == ErrorCode::RES0001 || c == ErrorCode::PERM0001 => crate::available::unavailable(
+            format!("document {name:?} does not exist, is not XML, or you may not read it"),
+        ),
         _ => {
             let mut d = DynamicError::w3c(
                 e.code.local_name,

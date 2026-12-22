@@ -132,6 +132,11 @@ impl DocCache {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The most bytes the cache keeps.
+    pub(crate) fn max(&self) -> u64 {
+        self.max
+    }
+
     /// The kept tree of the document with content `id` in the database
     /// `incarnation`, if it has the document URI `uri`: as it was read.
     /// A request does not use it as it is but as a tree of its own
@@ -391,6 +396,44 @@ mod tests {
     /// How many documents the engine keeps.
     fn kept(e: &Engine) -> usize {
         e.resources.documents.held().0
+    }
+
+    /// A collection that is read as the query comes to its documents
+    /// (decision `collection-pieces`) and is larger than the cache fills
+    /// it with its first documents and leaves them there, so the next
+    /// query over it finds them.
+    #[test]
+    fn a_collection_larger_than_the_cache_keeps_its_first_documents() {
+        let (_dir, e) = engine(1 << 20);
+        let s = e.session("admin");
+        let mut n = 1_u64;
+        for d in 0..40 {
+            let words: Vec<String> = (0..4000)
+                .map(|_| {
+                    // Words that do not compress well.
+                    n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    format!("{:x}", n >> 24)
+                })
+                .collect();
+            store(
+                &s,
+                &format!("c/{d:02}.xml"),
+                &format!("<a>{}</a>", words.join(" ")),
+            );
+        }
+        let uris = || {
+            let inner = e.resources.documents.lock();
+            let mut uris: Vec<String> = inner.kept.values().map(|k| k.uri.to_string()).collect();
+            uris.sort();
+            uris
+        };
+        let query = "count(for $d in collection('d/c') return string-length($d))";
+        assert_eq!(ask(&s, query).unwrap(), ["40"]);
+        let first = uris();
+        assert!((2..40).contains(&first.len()), "{first:?}");
+        assert!(first[0].ends_with("00.xml"), "{first:?}");
+        assert_eq!(ask(&s, query).unwrap(), ["40"]);
+        assert_eq!(uris(), first);
     }
 
     /// Reads the whole document. A path from `doc()` that an index can

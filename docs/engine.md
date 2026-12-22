@@ -72,7 +72,7 @@ Between jobs the worker also does upkeep:
 | Checkpoint (write cached pages and trim the log) | After a job once 256 MiB were logged since the last one, and after 30 s idle following a change |
 | Build value indexes a bulk import deferred | After 5 minutes idle, and when the database opens |
 | Roll back transactions left open | After their idle timeout (5 minutes by default) |
-| Compaction, when asked | Copies the database into `compact/`, closes it and reopens it on the copy. It waits for reads that are between two batches, and reads that start while it waits are fetched in one job each |
+| Compaction, when asked | Copies the database into `compact/`, closes it and reopens it on the copy. It waits for reads that are between two batches and for queries that read collections one document at a time; reads that start while it waits are fetched in one job each |
 | Drop document reads left open | After 5 minutes without a request for the next batch |
 
 `resources.rs` keeps the map of open workers. Its lock is held only while
@@ -85,9 +85,10 @@ a database is created, opened or dropped, never while a job runs.
 1. **Analyze and plan**: parse (`urdr-xq-syntax`),
    resolve names and types (`urdr-xq-analyze`), lower to a plan and pick
    indexes (`urdr-xq-plan`). See [query/evaluation](query/evaluation.md).
-2. **Gather documents** (`available.rs`). The evaluator never waits for
-   storage, so everything a query reads is fetched first, in one snapshot
-   per database. The plan is searched for `doc()`, `collection()` and
+2. **Gather documents** (`available.rs`). What a query reads is fetched
+   first, in one snapshot per database, or, for more than 1 MiB stored,
+   listed first and read when the evaluator comes to it (`pieces.rs`, see
+   below). The plan is searched for `doc()`, `collection()` and
    `uri-collection()` calls with literal or external-variable arguments.
    Index scans that start at such a call are answered from the path and
    value indexes, and only documents with hits are read. When the query
@@ -95,8 +96,8 @@ a database is created, opened or dropped, never while a job runs.
    ancestors are read (decision `partial-reads`), unless the query
    changes stored nodes in place: an update's new version is built from
    the tree it read, so it reads its documents whole. Everything else is read
-   whole, within the query's memory limit (`urdr:LIMT0001` before reading
-   otherwise). The worker finds the documents and fetches their chunks;
+   whole. The documents a query holds at the same time must fit in its
+   memory limit (`urdr:LIMT0001` otherwise). The worker finds the documents and fetches their chunks;
    the caller's thread decodes them (`doc_reads.rs`).
    A scan the query only counts (`count`, `exists`, `empty`), alone or
    under a value condition the value index decides
@@ -107,6 +108,11 @@ a database is created, opened or dropped, never while a job runs.
    collection it only counts is listed, not read (`counted.rs`; see
    "Counts and first nodes from the index" in
    [query/evaluation](query/evaluation.md)).
+   Documents that are only listed (decision `collection-pieces`) are
+   fetched in groups of 512 KiB or 64 documents, decoded by the thread of
+   the query that asks for them, and dropped when nothing holds a node of
+   them. A snapshot stays pinned for them until the query has its result.
+   Open transactions and updating queries read everything first.
 3. **Top-N shortcut** (`topn.rs`). For the exact shape
    `(for $x in SCAN order by string($x) return $x)[position() le N]`,
    the engine sorts index hits by their stored string values and hands

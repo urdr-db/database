@@ -1,8 +1,9 @@
 //! The turns of a loop on several threads (decision `query-cores`).
 //!
 //! A `for` loop over the value of a variable has every item before its
-//! first turn begins, and what a turn computes does not depend on the
-//! turns before it. Under [`DynamicContext::cores`] such a loop is run by
+//! first turn begins, or the host reads the item of each turn when the
+//! turn comes to it ([`crate::LateItems`]), and what a turn computes does
+//! not depend on the turns before it. Under [`DynamicContext::cores`] such a loop is run by
 //! [`Run::turns`]: one turn after another on the thread that came to the
 //! loop, until the turns have shown that they take long enough for other
 //! threads to be worth starting, and from then on by that thread and by
@@ -107,14 +108,14 @@ use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use urdr_xdm::{Item, Place, PlaceScope, Reading, SentItem, SentSequence, Sequence};
+use urdr_xdm::{Item, NodeHandle, Place, PlaceScope, Reading, SentItem, SentSequence, Sequence};
 use urdr_xq_plan::Span;
 use urdr_xq_update::SentUpdates;
 
 use crate::eval::{Cx, Seed, Shared};
 use crate::prepared::{Flow, Run};
 use crate::steps::Turn;
-use crate::{DynamicContext, DynamicError, Left, StopReason};
+use crate::{DynamicContext, DynamicError, LateItems, Left, StopReason};
 
 type R<T> = Result<T, DynamicError>;
 
@@ -582,6 +583,65 @@ impl Apart {
             self.at_front.set(false);
         }
         self.tape.borrow_mut().extend(held);
+    }
+}
+
+/// The items of a loop whose turns may run on several threads.
+#[derive(Clone)]
+pub(crate) enum Input {
+    /// A value the query has.
+    Held(Sequence),
+    /// Nodes the host reads when a turn comes to them.
+    Late(Arc<dyn LateItems>),
+}
+
+impl Input {
+    fn len(&self) -> usize {
+        match self {
+            Input::Held(items) => items.as_slice().len(),
+            Input::Late(items) => items.len(),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// [`Input`], in the form that crosses threads.
+#[derive(Clone)]
+enum SentInput {
+    Held(SentSequence),
+    Late(Arc<dyn LateItems>),
+}
+
+/// The nodes a thread has asked the host for, for the turns it is at.
+#[derive(Default)]
+struct Ready {
+    /// The turn the next of `nodes` is for.
+    next: usize,
+    nodes: std::vec::IntoIter<NodeHandle>,
+}
+
+impl Ready {
+    /// The most nodes that are worked out at a time.
+    const MOST: usize = 256;
+
+    /// The item of turn `turn` of a loop over `items`, for a thread that
+    /// is to run the turns up to `end`.
+    fn item(&mut self, items: &dyn LateItems, turn: usize, end: usize, at: Span) -> R<Item> {
+        if self.next != turn || self.nodes.len() == 0 {
+            let most = end.saturating_sub(turn).clamp(1, Self::MOST);
+            let nodes = items.read(turn, most).map_err(|mut e| {
+                e.span = at;
+                e
+            })?;
+            self.nodes = nodes.into_iter();
+        }
+        self.next = turn + 1;
+        self.nodes.next().map(Item::Node).ok_or_else(|| {
+            DynamicError::w3c("FODC0002", "the host gave no item for its position", at)
+        })
     }
 }
 
@@ -1260,14 +1320,13 @@ impl<'a> Run<'a> {
     /// order one thread would give the items.
     pub(crate) fn turns(
         &mut self,
-        items: &Sequence,
+        items: &Input,
         each: &Each<'_>,
         taker: Taker<'_, 'a>,
     ) -> R<Flow> {
         let ctx = self.ctx();
         let cores = ctx.cores.map_or(1, std::num::NonZeroUsize::get);
-        let all = items;
-        let items = items.as_slice();
+        let mut ready = Ready::default();
         let mut scope = Place::enter_turns_here();
         let mut work = 0u64;
         // A loop that went on alone earlier in the run, for want of
@@ -1285,12 +1344,18 @@ impl<'a> Run<'a> {
                 } else if helpers > 0 {
                     let under = scope.place();
                     let part = (turn, from > 0);
-                    return self.divided(all, part, each, taker, &under, &mut scope, helpers);
+                    return self.divided(items, part, each, taker, &under, &mut scope, helpers);
                 }
             }
             let before = ctx.interrupt.checks();
             scope.turn(turn_number(turn));
-            self.begin_turn(each, &items[turn], turn)?;
+            match items {
+                Input::Held(items) => self.begin_turn(each, &items.as_slice()[turn], turn)?,
+                Input::Late(items) => {
+                    let item = ready.item(&**items, turn, turn + 1, each.at)?;
+                    self.begin_turn(each, &item, turn)?;
+                }
+            }
             if taker(self, Out::Here(&mut scope))? == Flow::Stop {
                 return Ok(Flow::Stop);
             }
@@ -1306,7 +1371,7 @@ impl<'a> Run<'a> {
     #[inline(never)]
     fn divided(
         &mut self,
-        items: &Sequence,
+        items: &Input,
         (first, paced): (usize, bool),
         each: &Each<'_>,
         taker: Taker<'_, 'a>,
@@ -1355,7 +1420,10 @@ impl<'a> Run<'a> {
         let (seed, sent) = {
             let q = std::rc::Rc::clone(&self.cx.q);
             let mut sending = q.sending();
-            let sent = items.to_sent_in(&mut sending);
+            let sent = match items {
+                Input::Held(items) => SentInput::Held(items.to_sent_in(&mut sending)),
+                Input::Late(items) => SentInput::Late(Arc::clone(items)),
+            };
             let seed = self.cx.seed(
                 self.frame_of_call(),
                 &each.turn.reads,
@@ -1364,7 +1432,6 @@ impl<'a> Run<'a> {
             );
             (Arc::new(seed), sent)
         };
-        let items = items.as_slice();
         let stack = crate::stack::size_to_go_on(seed.stack());
         let jobs = (0..helpers).map(|_| Job {
             seed: Arc::clone(&seed),
@@ -1416,12 +1483,13 @@ impl<'a> Run<'a> {
     fn front(
         &mut self,
         lp: &Loop,
-        items: &[Item],
+        items: &Input,
         each: &Each<'_>,
         taker: Taker<'_, 'a>,
         scope: &mut PlaceScope,
     ) -> R<Flow> {
         let ctx = self.ctx();
+        let mut ready = Ready::default();
         let mut turns = lp.lock();
         loop {
             if turns.over {
@@ -1467,7 +1535,15 @@ impl<'a> Run<'a> {
                 let mut made = 0u64;
                 for turn in span.clone() {
                     scope.turn(turn_number(turn));
-                    self.begin_turn(each, &items[turn], turn)?;
+                    match items {
+                        Input::Held(items) => {
+                            self.begin_turn(each, &items.as_slice()[turn], turn)?;
+                        }
+                        Input::Late(items) => {
+                            let item = ready.item(&**items, turn, span.end, each.at)?;
+                            self.begin_turn(each, &item, turn)?;
+                        }
+                    }
                     if taker(self, Out::Here(scope))? == Flow::Stop {
                         return Ok(Flow::Stop);
                     }
@@ -1609,7 +1685,7 @@ struct Job {
     seed: Arc<Seed>,
     lp: Arc<Loop>,
     /// The loop's items.
-    items: SentSequence,
+    items: SentInput,
     each: Held,
     /// The helper's stop signal for this loop.
     interrupt: crate::Interrupt,
@@ -1862,7 +1938,7 @@ fn help(own: &mut Own, job: &Job) {
     let apart = std::rc::Rc::clone(cx.q.apart());
     let mut run = Run::new(cx, frame);
     let mut scope = Place::enter_turns(seed.under());
-    let items = items.as_slice();
+    let mut ready = Ready::default();
     while let Some((taken, span)) = lp.claim() {
         *apart.turn.borrow_mut() = Some((Arc::clone(lp), taken));
         // The turns of the run, one after another on one tape, up to
@@ -1871,12 +1947,18 @@ fn help(own: &mut Own, job: &Job) {
         let mut out = Ok(());
         let (began, mut ran): (_, Ran) = (Instant::now(), (0, 0));
         apart.waited.set(Duration::ZERO);
-        for turn in span {
+        for turn in span.clone() {
             // A turn is behind until it has come to the front itself.
             apart.at_front.set(false);
             scope.turn(turn_number(turn));
-            let item = items[turn].to_local_in(&mut Reading::with(&crossed));
-            out = run.begin_turn(&each, &item, turn).and_then(|()| {
+            let item = match items {
+                SentInput::Held(items) => {
+                    Ok(items.as_slice()[turn].to_local_in(&mut Reading::with(&crossed)))
+                }
+                SentInput::Late(items) => ready.item(&**items, turn, span.end, each.at),
+            };
+            let begun = item.and_then(|item| run.begin_turn(&each, &item, turn));
+            out = begun.and_then(|()| {
                 run.push(&each.turn.body, &mut |run, item| {
                     run.cx.q.apart().give(item, run.cx.q.ctx, each.at)
                 })
