@@ -6,9 +6,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use urdr_client::{Client, ClientError, ConnectOptions, Query};
 use urdr_engine::{AccessControl, Engine, ScramCredential};
 use urdr_server::{Limits, Server, Shared, tls};
@@ -120,6 +122,62 @@ async fn bad_ca_files_and_names_are_configuration_errors() {
         ClientError::Config(m) => assert!(m.contains("not a valid server name"), "{m}"),
         e => panic!("expected a configuration error, got {e:?}"),
     }
+}
+
+/// Building the indexes of a big import or a backup leaves the server
+/// silent for longer than a login may take. The limit in the options is for
+/// connecting and logging in only.
+#[test]
+fn a_request_may_take_longer_than_the_login_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, port, ca) = server_on_own_runtime(dir.path());
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(ask_a_slow_server(port, ca));
+    server.shutdown_background();
+}
+
+async fn ask_a_slow_server(port: u16, ca: Vec<u8>) {
+    const LIMIT: Duration = Duration::from_millis(1500);
+    const SILENCE: Duration = Duration::from_millis(3000);
+
+    // Passes bytes on both ways, and holds the server's answers back for
+    // `SILENCE` once told to.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let front = listener.local_addr().unwrap().port();
+    let slow = Arc::new(AtomicBool::new(false));
+    let hold = Arc::clone(&slow);
+    let proxy = tokio::spawn(async move {
+        let (client, _) = listener.accept().await.unwrap();
+        let server = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut from_client, mut to_client) = client.into_split();
+        let (mut from_server, mut to_server) = server.into_split();
+        tokio::spawn(async move { tokio::io::copy(&mut from_client, &mut to_server).await });
+        let mut bytes = vec![0; 16 * 1024];
+        while let Ok(n @ 1..) = from_server.read(&mut bytes).await {
+            if hold.swap(false, Ordering::SeqCst) {
+                tokio::time::sleep(SILENCE).await;
+            }
+            to_client.write_all(&bytes[..n]).await.unwrap();
+        }
+    });
+
+    let mut client = Client::connect(&ConnectOptions {
+        timeout: LIMIT,
+        ..options(&format!("localhost:{front}"), ca)
+    })
+    .await
+    .unwrap();
+    slow.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    let r = client.query(&Query::new("1 + 1")).await.unwrap();
+    assert_eq!(r.items.len(), 1);
+    assert!(started.elapsed() >= SILENCE, "the answer was not held back");
+
+    proxy.abort();
 }
 
 /// The real server on a runtime of its own, so that the test can take it
