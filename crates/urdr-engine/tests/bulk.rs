@@ -208,7 +208,8 @@ fn a_deferred_value_index_changes_no_answers() {
     .unwrap();
     w.build_value_indexes("d", "c").unwrap();
     assert_eq!(answers(&b), want);
-    drop(b);
+    // Every session holds the engine open, and with it the folder.
+    drop((r, w, b));
     drop(e2);
 
     // A deferred index left unbuilt is built when the database opens.

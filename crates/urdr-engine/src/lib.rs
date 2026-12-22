@@ -58,6 +58,7 @@ mod doc_cache;
 mod doc_reads;
 mod error;
 mod fetch;
+mod folder_lock;
 mod format;
 mod fulltext;
 mod import;
@@ -219,8 +220,10 @@ impl Engine {
     /// Opens the engine whose databases live under `root`, creating the
     /// directory if needed. Every database in it is opened, and recovered
     /// if the last run crashed. Only one engine may use a directory at a
-    /// time. `access` holds the users, roles and grants every operation is
-    /// checked against.
+    /// time: another, in this process or a different one, is refused with
+    /// `urdr:STOR0001` before it touches a database, until every clone of
+    /// the first is dropped or its process ends. `access` holds the users,
+    /// roles and grants every operation is checked against.
     ///
     /// Each database keeps up to [`DEFAULT_CACHE_BYTES`] of pages in
     /// memory; [`open_with_cache`](Self::open_with_cache) chooses another
@@ -289,7 +292,8 @@ impl Engine {
     /// # Errors
     /// `urdr:STOR0002` for a database written by a newer build, or of a
     /// version this build has no steps from; `urdr:STOR0001` if the
-    /// storage fails. Databases before the one that failed stay upgraded.
+    /// storage fails, or if an engine has `root` open. Databases before the
+    /// one that failed stay upgraded.
     pub fn upgrade(
         root: impl AsRef<Path>,
         backups: Option<&Path>,

@@ -214,6 +214,12 @@ up and kills the process:
   Docker's own default is 10 s.
 - **systemd:** `TimeoutStopSec=2min` in the unit (the default is 90 s).
 
+Only one server can use a data folder at a time. A second one, or
+`urdr upgrade` beside a running server, stops with "already in use by
+another urdr server or upgrade" and changes nothing. If you see that
+message after a restart, the old server is still closing its databases:
+wait until it has ended and start again.
+
 ## A certificate browsers trust
 
 ### What a certificate is for

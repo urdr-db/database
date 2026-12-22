@@ -349,6 +349,37 @@ fn serve_refuses_an_uninitialized_data_directory() {
     assert!(said.contains("urdr init --data-dir"), "{said}");
 }
 
+/// A second server on the same data directory is refused before it opens a
+/// database, even on the first one's address, where it used to change the
+/// databases and only then find the port taken. The lock ends with the
+/// first server, also when that is killed.
+#[test]
+fn serve_refuses_a_data_directory_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    assert!(init(&data).status.success());
+    let first = free_addr();
+    let mut served = Served::start(
+        &data,
+        dir.path().join("first.log"),
+        &["--listen", &first.to_string()],
+    );
+    served.wait_listening(first);
+    for listen in [first, free_addr()] {
+        let said = refused(&data, &["--listen", &listen.to_string()]);
+        assert!(said.contains("already in use by another urdr"), "{said}");
+    }
+    // Killed, not stopped.
+    drop(served);
+    let next = free_addr();
+    let mut served = Served::start(
+        &data,
+        dir.path().join("next.log"),
+        &["--listen", &next.to_string()],
+    );
+    served.wait_listening(next);
+}
+
 /// Ctrl-C stops the server cleanly, with a log line and a zero exit code.
 #[cfg(unix)]
 #[test]

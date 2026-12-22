@@ -203,6 +203,12 @@ pub(crate) struct Plan<'a> {
 /// Upgrades every database under `plan.root`, one after another. Stops
 /// at the first that fails; those before it stay upgraded.
 pub(crate) fn upgrade(plan: &Plan<'_>) -> Result<Vec<UpgradeReport>, EngineError> {
+    // Without the folder there is nothing to upgrade, nor to lock.
+    let _lock = plan
+        .root
+        .is_dir()
+        .then(|| crate::folder_lock::FolderLock::take(plan.root))
+        .transpose()?;
     let fs = PoolFs::new(IO_THREADS)
         .map_err(|e| storage_error(format!("cannot start the I/O pool: {e}")))?;
     database_dirs(plan.root)?
