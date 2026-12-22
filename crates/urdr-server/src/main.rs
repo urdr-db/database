@@ -590,6 +590,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 databases.display(),
                 opening.elapsed().as_secs_f64()
             );
+            for (name, e) in engine.unavailable_databases() {
+                tracing::error!(
+                    "database {name} is unavailable, the others are not affected: {e}. \
+                     Restart to try again, or drop it and restore a backup"
+                );
+            }
             let metrics = std::sync::Arc::new(Metrics::new(Some(databases.clone())));
             let limits = Limits {
                 max_connections: settings.connections,

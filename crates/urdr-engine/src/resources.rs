@@ -222,10 +222,10 @@ pub(crate) struct Resources {
     /// Users, roles and grants: checked before every operation on data
     /// (architecture invariant 14).
     access: Arc<AccessControl>,
-    /// Open databases. Every request takes the lock to find its database,
+    /// The databases, open or not. Every request takes the lock to find its database,
     /// so it is held only to look one up, add one or take one out, never
     /// while files are copied or a database opens or closes.
-    databases: Mutex<BTreeMap<String, Arc<Worker>>>,
+    databases: Mutex<BTreeMap<String, Entry>>,
     /// The names of databases being created, restored or dropped, which
     /// nobody else may use for a new one meanwhile ([`Reserved`]). Taken
     /// after `databases` where both are held.
@@ -263,6 +263,25 @@ pub(crate) struct Resources {
     /// Keeps other engines out of `root`. The last field, so that it is
     /// dropped after `databases`, whose threads close their files then.
     _lock: FolderLock,
+}
+
+/// A database under the engine's root.
+#[derive(Debug, Clone)]
+enum Entry {
+    Open(Arc<Worker>),
+    /// It could not be opened when the engine was, for this reason. The
+    /// others are open; this one keeps its name and its files until it is
+    /// dropped or the engine is opened again.
+    Unavailable(EngineError),
+}
+
+/// What a client is told about a database that could not be opened. The
+/// reason names files of the server, so only the server's log has it.
+fn unavailable(name: &str) -> EngineError {
+    storage_error(format!(
+        "database {name} is unavailable: it could not be opened when the server started. \
+         The server's log says why"
+    ))
 }
 
 /// A name in [`Resources::changing`], free again when dropped.
@@ -574,8 +593,16 @@ impl Resources {
             let Some(name) = names::from_directory(&file_name) else {
                 continue;
             };
-            let worker = Worker::start(&fs, &dir, Open::Existing, cache_pages, build_threads)?;
-            databases.insert(name, Arc::new(worker));
+            // One damaged database, or one whose disk is full, must not
+            // keep the others from being used. A database that needs an
+            // upgrade does stop the start: it is whole, and what to do is
+            // up to the administrator.
+            let entry = match Worker::start(&fs, &dir, Open::Existing, cache_pages, build_threads) {
+                Ok(worker) => Entry::Open(Arc::new(worker)),
+                Err(e) if e.code == ErrorCode::STOR0002 => return Err(e),
+                Err(e) => Entry::Unavailable(e),
+            };
+            databases.insert(name, entry);
         }
         Ok(Self {
             root: root.to_path_buf(),
@@ -669,7 +696,7 @@ impl Resources {
         *self.sandbox.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(sandbox);
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Arc<Worker>>> {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Entry>> {
         // A poisoned lock only means another thread panicked while holding
         // it; the map is changed in single steps.
         self.databases.lock().unwrap_or_else(|e| e.into_inner())
@@ -677,10 +704,22 @@ impl Resources {
 
     pub(crate) fn worker(&self, name: &str) -> Result<Arc<Worker>, EngineError> {
         names::database(name)?;
+        match self.lock().get(name) {
+            Some(Entry::Open(worker)) => Ok(Arc::clone(worker)),
+            Some(Entry::Unavailable(_)) => Err(unavailable(name)),
+            None => Err(not_found("database", name)),
+        }
+    }
+
+    /// The databases that could not be opened, and why.
+    pub(crate) fn unavailable(&self) -> Vec<(String, EngineError)> {
         self.lock()
-            .get(name)
-            .cloned()
-            .ok_or_else(|| not_found("database", name))
+            .iter()
+            .filter_map(|(name, entry)| match entry {
+                Entry::Open(_) => None,
+                Entry::Unavailable(e) => Some((name.clone(), e.clone())),
+            })
+            .collect()
     }
 
     /// Runs `f` on the thread of database `name`.
@@ -804,14 +843,17 @@ impl Resources {
                 return Err(access_error(e));
             }
         }
-        self.lock().insert(name.to_owned(), Arc::new(worker));
+        self.lock()
+            .insert(name.to_owned(), Entry::Open(Arc::new(worker)));
         Ok(())
     }
 
     /// Ends the backups and compactions of every database.
     pub(crate) fn end_copies(&self) {
-        for worker in self.lock().values() {
-            worker.end_copies();
+        for entry in self.lock().values() {
+            if let Entry::Open(worker) = entry {
+                worker.end_copies();
+            }
         }
     }
 
@@ -820,9 +862,9 @@ impl Resources {
         self.check(user, &Action::DropDatabase(name))?;
         // Its name is kept until its directory is gone, so that a new
         // database of that name does not meet it.
-        let (worker, _reserved) = {
+        let (entry, _reserved) = {
             let mut dbs = self.lock();
-            let worker = dbs
+            let entry = dbs
                 .remove(name)
                 .ok_or_else(|| not_found("database", name))?;
             let mut changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
@@ -831,19 +873,24 @@ impl Resources {
                 names: &self.changing,
                 name: name.to_owned(),
             };
-            (worker, reserved)
+            (entry, reserved)
         };
         // Grants go first: if the drop fails half-way, access is tighter,
         // never looser, and a database created later under this name
         // does not inherit them.
         self.access.forget(name, None).map_err(access_error)?;
-        // Wait for running jobs, then close the files before removing them.
-        worker.stop();
-        // Its kept documents can never be asked for again. One a request
-        // still decoding keeps after this is found by nobody either, and
-        // goes when the cache needs its room.
-        self.documents.forget(worker.incarnation);
-        let dir = worker.dir().to_path_buf();
+        let dir = if let Entry::Open(worker) = entry {
+            // Wait for running jobs, then close the files before removing
+            // them.
+            worker.stop();
+            // Its kept documents can never be asked for again. One a
+            // request still decoding keeps after this is found by nobody
+            // either, and goes when the cache needs its room.
+            self.documents.forget(worker.incarnation);
+            worker.dir().to_path_buf()
+        } else {
+            self.root.join(names::directory(name)?)
+        };
         let mut id = [0u8; 8];
         getrandom::fill(&mut id).map_err(|e| storage_error(format!("no random name: {e}")))?;
         let temp = self
@@ -1376,12 +1423,22 @@ impl Resources {
     /// The databases `user` can see: all of them for a user who may
     /// manage them or read any of their collections.
     pub(crate) fn databases(&self, user: &str) -> Result<Vec<String>, EngineError> {
-        let all: Vec<String> = self.lock().keys().cloned().collect();
+        let all: Vec<(String, bool)> = self
+            .lock()
+            .iter()
+            .map(|(name, entry)| (name.clone(), matches!(entry, Entry::Open(_))))
+            .collect();
         let mut out = Vec::new();
-        for name in all {
+        for (name, open) in all {
             // A database dropped meanwhile, or one with nothing to read,
-            // is left out.
-            if self.collections(user, &name).is_ok() {
+            // is left out. One that is unavailable is shown to those who
+            // can do something about it.
+            let seen = if open {
+                self.collections(user, &name).is_ok()
+            } else {
+                self.access.allowed(user, &Action::DropDatabase(&name))
+            };
+            if seen {
                 out.push(name);
             }
         }

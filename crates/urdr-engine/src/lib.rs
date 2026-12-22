@@ -232,7 +232,9 @@ impl Engine {
 
     /// Opens the engine whose databases live under `root`, creating the
     /// directory if needed. Every database in it is opened, and recovered
-    /// if the last run crashed. Only one engine may use a directory at a
+    /// if the last run crashed. One that cannot be opened does not keep the
+    /// others from opening ([`Engine::unavailable_databases`]), unless it
+    /// needs an upgrade. Only one engine may use a directory at a
     /// time: another, in this process or a different one, is refused with
     /// `urdr:STOR0001` before it touches a database, until every clone of
     /// the first is dropped or its process ends. `access` holds the users,
@@ -422,6 +424,16 @@ impl Engine {
     #[must_use]
     pub fn database_names(&self) -> Vec<String> {
         self.resources.all_databases()
+    }
+
+    /// The databases that could not be opened when the engine was, by
+    /// name, each with the reason: for the log of the program that runs
+    /// the engine. Requests to them fail with `urdr:STOR0001`; they can be
+    /// dropped, to restore a backup in their place, and opening the engine
+    /// again tries again.
+    #[must_use]
+    pub fn unavailable_databases(&self) -> Vec<(String, EngineError)> {
+        self.resources.unavailable()
     }
 
     /// Sets the memory and result-size limits every query runs under,

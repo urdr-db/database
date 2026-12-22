@@ -405,6 +405,30 @@ fn serve_refuses_a_data_directory_in_use() {
     served.wait_listening(next);
 }
 
+/// A database that cannot be opened is reported in the log, and the server
+/// starts with the others.
+#[test]
+fn serve_starts_beside_a_damaged_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    assert!(init(&data).status.success());
+    let broken = data.join("databases/broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("data.urdr"), b"not a database").unwrap();
+    let listen = free_addr();
+    let mut served = Served::start(
+        &data,
+        dir.path().join("server.log"),
+        &["--listen", &listen.to_string()],
+    );
+    served.wait_listening(listen);
+    let log = served.log();
+    assert!(
+        log.contains("ERROR database broken is unavailable"),
+        "{log}"
+    );
+}
+
 /// Ctrl-C stops the server cleanly, with a log line and a zero exit code.
 #[cfg(unix)]
 #[test]
