@@ -208,7 +208,8 @@ to the database files and closes them. One that is killed leaves the
 next start to replay its log first: that is safe, nothing acknowledged
 is lost, but after a big import it can take a minute or more (30 to 80 s
 after a 1 GB import). Urdr stops cleanly on Ctrl-C and on `SIGTERM`, the
-signal `docker stop`, `systemctl stop` and a plain `kill` send. What
+signal `docker stop`, `systemctl stop` and a plain `kill` send. Queries
+that run then are cancelled rather than waited for. What
 matters is that the service manager waits long enough before it gives
 up and kills the process:
 

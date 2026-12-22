@@ -1,0 +1,1 @@
+- `urdr-http-api`, `urdr-server`: a query or transformation sent over HTTP stops when its client closes the connection; it used to run on until its time limit. A server that is stopped cancels the queries that run instead of waiting for them, so `docker stop` no longer has to kill it.

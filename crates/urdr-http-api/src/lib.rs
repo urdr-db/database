@@ -36,8 +36,8 @@ use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tower::ServiceExt as _;
 use urdr_engine::{
-    AccessControl, Engine, EngineError, ErrorCode, Resource, ResourceKind, StoreMode, Transaction,
-    Version,
+    AccessControl, CancelToken, Engine, EngineError, ErrorCode, Resource, ResourceKind, StoreMode,
+    Transaction, Version,
 };
 
 use crate::auth::{Caller, Peer, stored_key};
@@ -379,6 +379,30 @@ where
         .await
         .map_err(|_| ApiError::internal("the request failed"))?
         .map_err(ApiError::from)
+}
+
+/// Cancels its request when dropped. After the request's end that changes
+/// nothing.
+struct CancelOnDrop(CancelToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// [`blocking`] for a query or transformation: `f` gets a token that is
+/// cancelled when nobody waits for the answer any more, because the
+/// client closed the connection or the server stops. It would otherwise
+/// run on until its time limit, and hold a stopping server up.
+async fn cancellable<T, F>(f: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce(&CancelToken) -> Result<T, EngineError> + Send + 'static,
+{
+    let cancel = CancelOnDrop(CancelToken::new());
+    let token = cancel.0.clone();
+    blocking(move || f(&token)).await
 }
 
 fn answer(format: Format, json: String, xml: String) -> Response {

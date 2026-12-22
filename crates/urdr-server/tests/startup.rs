@@ -85,6 +85,31 @@ impl Served {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+
+    /// Sends `signal` and waits for the server to end by itself, with a
+    /// zero exit code. Returns how long that took.
+    #[cfg(unix)]
+    fn stop(&mut self, signal: &str) -> Duration {
+        let start = Instant::now();
+        let sent = Command::new("kill")
+            .args([signal, &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the server did not stop: {}",
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(status.success(), "exit status {status}: {}", self.log());
+        start.elapsed()
+    }
 }
 
 impl Drop for Served {
@@ -394,25 +419,47 @@ fn serve_stops_cleanly_on_interrupt() {
         &["--listen", &listen.to_string()],
     );
     served.wait_listening(listen);
-    let killed = Command::new("kill")
-        .args(["-INT", &served.child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = served.child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "the server did not stop: {}",
-            served.log()
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert!(status.success(), "exit status {status}: {}", served.log());
+    served.stop("-INT");
     assert!(served.log().contains("shutting down"), "{}", served.log());
+}
+
+/// `docker stop` kills the server after 10 s, so a query that runs must not
+/// hold it up: it is cancelled, and the databases are closed as usual.
+#[cfg(unix)]
+#[test]
+fn serve_stops_promptly_while_a_query_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    assert!(init(&data).status.success());
+    let listen = free_addr();
+    let mut served = Served::start(
+        &data,
+        dir.path().join("server.log"),
+        &["--listen", &listen.to_string()],
+    );
+    served.wait_listening(listen);
+    let mut client = Command::new(URDR)
+        .args(["shell", "--server-name", "localhost", "--host"])
+        .arg(listen.to_string())
+        .arg("--ca")
+        .arg(data.join("tls/server.crt"))
+        .args(["-c", "sum(for $i in 1 to 100000000000 return $i mod 7)"])
+        .env("URDR_PASSWORD", PASSWORD)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Long enough to log in and begin the query, which runs for hours.
+    std::thread::sleep(Duration::from_secs(2));
+    if client.try_wait().unwrap().is_some() {
+        let out = client.wait_with_output().unwrap();
+        panic!("the query ended: {}", text(&out.stderr));
+    }
+    let took = served.stop("-TERM");
+    let _ = client.kill();
+    let _ = client.wait();
+    assert!(took < Duration::from_secs(10), "stopping took {took:?}");
 }
 
 #[test]

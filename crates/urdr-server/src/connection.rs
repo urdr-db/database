@@ -374,6 +374,20 @@ fn lock(requests: &Requests) -> std::sync::MutexGuard<'_, HashMap<u32, InFlight>
     requests.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Cancels the requests in flight on a connection when dropped: when the
+/// connection ends, and when the server stops, which drops its task
+/// wherever that is. A stopping server waits for the queries that run, so
+/// without the latter a long one held it up until its time limit.
+struct CancelAll(Requests);
+
+impl Drop for CancelAll {
+    fn drop(&mut self) {
+        for r in lock(&self.0).values() {
+            r.cancel.cancel();
+        }
+    }
+}
+
 /// Serves one connection until it closes.
 ///
 /// `binding` is the TLS channel binding of the connection, or
@@ -462,6 +476,7 @@ where
         buf: Vec::new(),
     };
     let requests: Requests = Arc::default();
+    let cancel_all = CancelAll(Arc::clone(&requests));
 
     let result = run(
         &mut reader,
@@ -485,9 +500,7 @@ where
         )
         .await;
     }
-    for r in lock(&requests).values() {
-        r.cancel.cancel();
-    }
+    drop(cancel_all);
     if let Some(journal) = out.journal.get() {
         journal.close();
     }
