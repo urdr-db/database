@@ -1,0 +1,48 @@
+name: Rust
+description: >-
+  Installs the Rust release named in rust-toolchain.toml with the runner's
+  own rustup, so no action from another repository runs for it. Expects the
+  repository to be checked out.
+
+inputs:
+  toolchain:
+    description: Another toolchain than the one in rust-toolchain.toml, such as nightly.
+    required: false
+    default: ""
+  components:
+    description: Extra components, separated by commas.
+    required: false
+    default: ""
+  targets:
+    description: Extra targets, separated by commas.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        COMPONENTS: ${{ inputs.components }}
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        set -euo pipefail
+        if [ -z "$TOOLCHAIN" ]; then
+          TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+        fi
+        [ -n "$TOOLCHAIN" ] || { echo "::error::rust-toolchain.toml names no channel"; exit 1; }
+        args=(--profile minimal --no-self-update)
+        for c in ${COMPONENTS//,/ }; do args+=(--component "$c"); done
+        for t in ${TARGETS//,/ }; do args+=(--target "$t"); done
+        # The download can fail for a moment; what is there is kept.
+        for try in 1 2 3; do
+          if rustup toolchain install "$TOOLCHAIN" "${args[@]}"; then break; fi
+          [ "$try" -lt 3 ] || exit 1
+          sleep 10
+        done
+        rustup default "$TOOLCHAIN"
+        rustc "+$TOOLCHAIN" --version --verbose
+        # A fresh checkout gains nothing from incremental builds.
+        echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"

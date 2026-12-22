@@ -56,9 +56,5 @@ updates:
     groups:
       actions:
         update-types: [minor, patch, major]
-    ignore:
-      # Names the pinned Rust release, which moves with
-      # `scripts/rust-toolchain.py bump` (decision `rust-toolchain-pin`).
-      - dependency-name: dtolnay/rust-toolchain
     commit-message:
       prefix: ci
