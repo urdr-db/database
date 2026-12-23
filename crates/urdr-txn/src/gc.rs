@@ -15,6 +15,8 @@
 //! before the horizon hides the key from every snapshot in use and from
 //! every later one, so the record itself is removed then.
 
+use std::collections::VecDeque;
+
 use urdr_bufmgr::btree::BTree;
 use urdr_io::Fs;
 use urdr_storage_api::PageId;
@@ -23,6 +25,9 @@ use crate::db::Database;
 use crate::error::Result;
 use crate::pages::{STATUS_ABORTED, STATUS_NONE};
 use crate::vtree::Version;
+
+/// Undo pages listed at a time.
+const PAGES_LISTED: usize = 64;
 
 /// The lock owner used while collection removes a record. No transaction
 /// gets this ID: the clock would need 2^64 values.
@@ -37,6 +42,9 @@ pub struct GcStats {
     pub tombstones_removed: u64,
     /// Undo pages still in use after the run.
     pub undo_pages_left: u64,
+    /// Whether the run ended because the caller said that it was enough:
+    /// another run may find more to reclaim at once.
+    pub more: bool,
 }
 
 impl<F: Fs + Clone> Database<F> {
@@ -53,6 +61,18 @@ impl<F: Fs + Clone> Database<F> {
     /// [`checkpoint`](Self::checkpoint); a snapshot that is never dropped
     /// holds it back.
     pub async fn collect_garbage(&self) -> Result<GcStats> {
+        let mut stats = self.collect_garbage_until(|_| false).await?;
+        stats.undo_pages_left = self.undo_page_entries(usize::MAX).await?.len() as u64;
+        Ok(stats)
+    }
+
+    /// Does part of [`collect_garbage`](Self::collect_garbage), from the
+    /// oldest page on, until `enough` says so, which is asked after every
+    /// page with the number of pages freed so far. A server runs it between
+    /// requests: when a snapshot that was held for long is dropped, such as
+    /// a backup's, there can be gigabytes to reclaim, and doing that at
+    /// once would make every request wait. Does not count the pages left.
+    pub async fn collect_garbage_until(&self, enough: impl FnMut(u64) -> bool) -> Result<GcStats> {
         {
             let mut s = self.inner.state.borrow_mut();
             if s.collecting {
@@ -60,17 +80,23 @@ impl<F: Fs + Clone> Database<F> {
             }
             s.collecting = true;
         }
-        let r = self.collect().await;
+        let r = self.collect(enough).await;
         self.inner.state.borrow_mut().collecting = false;
         r
     }
 
-    async fn collect(&self) -> Result<GcStats> {
+    async fn collect(&self, mut enough: impl FnMut(u64) -> bool) -> Result<GcStats> {
         let horizon = self.horizon();
         let mut stats = GcStats::default();
-        let pages = self.undo_page_entries().await?;
-        let mut left = pages.len() as u64;
-        for (key, page) in pages {
+        let mut pages = VecDeque::new();
+        loop {
+            // Every page before the ones listed next is freed.
+            if pages.is_empty() {
+                pages.extend(self.undo_page_entries(PAGES_LISTED).await?);
+            }
+            let Some((key, page)) = pages.pop_front() else {
+                break;
+            };
             {
                 let s = self.inner.state.borrow();
                 // The page being appended to, or one that may be about to
@@ -105,9 +131,11 @@ impl<F: Fs + Clone> Database<F> {
             self.inner.meta.delete(&self.inner.trees, &key).await?;
             self.inner.trees.buffers().free(page).await?;
             stats.undo_pages_freed += 1;
-            left -= 1;
+            if enough(stats.undo_pages_freed) {
+                stats.more = true;
+                break;
+            }
         }
-        stats.undo_pages_left = left;
         Ok(stats)
     }
 

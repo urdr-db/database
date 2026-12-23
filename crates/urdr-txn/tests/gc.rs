@@ -216,6 +216,56 @@ fn a_held_snapshot_holds_collection_back() {
         .unwrap();
 }
 
+/// Collecting a few pages at a time ends with the same as collecting all
+/// at once, and says while there is more; a snapshot taken on the way
+/// keeps what it needs.
+#[test]
+fn collection_in_parts_ends_like_collection_at_once() {
+    let sim = Sim::new(12);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let db = create(&fs).await;
+            let t = VTree::named(&db, "t").await.unwrap();
+            let write = async |i: u32| {
+                let w = db.begin().await.unwrap();
+                t.put(&w, b"k", &[i as u8; 500]).await.unwrap();
+                t.put(&w, &i.to_be_bytes(), b"gone soon").await.unwrap();
+                if i > 0 {
+                    t.delete(&w, &(i - 1).to_be_bytes()).await.unwrap();
+                }
+                w.commit().await.unwrap();
+            };
+            for i in 0..1500 {
+                write(i).await;
+            }
+            // More pages than are listed at a time.
+            let s = db.collect_garbage_until(|freed| freed >= 70).await.unwrap();
+            assert_eq!((s.undo_pages_freed, s.more), (70, true), "{s:?}");
+            let snapshot = db.snapshot();
+            for i in 1500..1600 {
+                write(i).await;
+            }
+            loop {
+                let s = db.collect_garbage_until(|freed| freed >= 3).await.unwrap();
+                if !s.more {
+                    break;
+                }
+                assert_eq!(s.undo_pages_freed, 3, "{s:?}");
+            }
+            let old = t.get(&db, &snapshot, b"k").await.unwrap();
+            assert_eq!(old, Some(vec![1499u32 as u8; 500]));
+            drop(snapshot);
+            while db.collect_garbage_until(|_| true).await.unwrap().more {}
+            let s = db.collect_garbage().await.unwrap();
+            assert_eq!(s.undo_pages_freed, 0, "{s:?}");
+            assert!(s.undo_pages_left <= 1, "{s:?}");
+            let records = t.range(&db, &db.snapshot(), &[], None).await.unwrap();
+            assert_eq!(records.len(), 2);
+        })
+        .unwrap();
+}
+
 #[test]
 fn deleted_records_are_removed_for_good() {
     let sim = Sim::new(9);

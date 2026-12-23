@@ -2,9 +2,10 @@
 //!
 //! A backup used to be one job on the database's thread, so every other
 //! request waited until the whole copy was written: about a minute for a
-//! gigabyte of XML. Now the thread only reads the records, for about
-//! [`READ_TIME`] in one job, and the thread that asked for the backup
-//! writes them into the copy. Other callers' jobs run between two reads.
+//! gigabyte of XML. Now the thread only reads the records, for a few
+//! milliseconds in one job ([`crate::turns`]), and the thread that asked
+//! for the backup writes them into the copy. Other callers' jobs run
+//! between two reads.
 //!
 //! The database's thread keeps the reader ([`OpenCopies`]), whose snapshot
 //! makes every piece show the same moment. While one is open no index is
@@ -16,7 +17,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
 
 use urdr_io::PoolFs;
 use urdr_txn::{CompactStats, CopyPiece, CopyReader, CopyWriter, DbConfig};
@@ -25,17 +25,12 @@ use crate::error::EngineError;
 use crate::resources::{storage_error, txn_error};
 use crate::worker::{Ctx, LocalFuture, Worker, block_on};
 
-/// How long one job reads records before the next caller's job runs. Long
-/// enough that a copy spends little on switching threads, short enough
-/// that a request that waits for one hardly notices.
-const READ_TIME: Duration = Duration::from_millis(2);
-
 /// Bytes of records read between two looks at the clock.
 const READ_SLICE: usize = 64 * 1024;
 
 /// Bytes of records one job reads at most: the copy's thread holds what
 /// two jobs read.
-const READ_BYTES: usize = 4 * 1024 * 1024;
+const READ_BYTES: usize = 16 * 1024 * 1024;
 
 /// The copies being read on a database's thread.
 #[derive(Default)]
@@ -125,7 +120,7 @@ impl<'a> Copy<'a> {
 
 /// Reads the next pieces of copy `id`, on the database's thread.
 async fn read(ctx: &Ctx, id: u64) -> Result<Read, EngineError> {
-    let began = Instant::now();
+    let turn = ctx.turns.begin();
     let taken = ctx.copies.open.borrow_mut().remove(&id);
     let mut reader = taken.ok_or_else(|| storage_error("the copy was given up"))?;
     let mut pieces = Vec::new();
@@ -143,7 +138,7 @@ async fn read(ctx: &Ctx, id: u64) -> Result<Read, EngineError> {
                 return Err(txn_error(e));
             }
         }
-        if bytes >= READ_BYTES || began.elapsed() >= READ_TIME {
+        if bytes >= READ_BYTES || turn.is_over() {
             ctx.copies.put(id, reader);
             return Ok(Read {
                 pieces,
@@ -260,7 +255,7 @@ mod tests {
                     .unwrap();
                 a.retrieve_document("d", &path).unwrap();
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(100));
             assert!(!built.load(Ordering::Relaxed) && !compacted.load(Ordering::Relaxed));
             drop(copy);
         });
