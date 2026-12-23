@@ -17,6 +17,7 @@ mod counted;
 mod doc_reads;
 mod explain;
 mod fn_transform;
+mod folder_lock;
 mod format_upgrade;
 mod fulltext;
 mod import;

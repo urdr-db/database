@@ -29,6 +29,7 @@ use urdr_xq_plan::{
 
 use crate::available::{self, Available};
 use crate::error::{EngineError, ErrorCode};
+use crate::folder_lock::FolderLock;
 use crate::keys;
 use crate::names;
 use crate::txns::{Scope, in_scope};
@@ -254,6 +255,9 @@ pub(crate) struct Resources {
     /// (decision `query-memory-budget`); set by
     /// `Engine::with_query_memory_budget`. `None` for no such limit.
     budget: RwLock<Option<Arc<urdr_xq_exec::MemoryBudget>>>,
+    /// Keeps other engines out of `root`. The last field, so that it is
+    /// dropped after `databases`, whose threads close their files then.
+    _lock: FolderLock,
 }
 
 /// The paths of every collection of the database, as one snapshot shows
@@ -527,6 +531,8 @@ impl Resources {
         let cache_pages = cache_pages(options.cache_bytes);
         let build_threads = options.index_build_threads;
         fs::create_dir_all(root).map_err(|e| io_error("create", root, &e))?;
+        // Before anything in the folder is opened or removed.
+        let lock = FolderLock::take(root)?;
         let fs = PoolFs::new(IO_THREADS)
             .map_err(|e| storage_error(format!("cannot start the I/O pool: {e}")))?;
         let mut databases = BTreeMap::new();
@@ -573,6 +579,7 @@ impl Resources {
                 urdr_xq_exec::SharedCores::new(default_helper_threads()),
             )),
             budget: RwLock::new(None),
+            _lock: lock,
         })
     }
 
