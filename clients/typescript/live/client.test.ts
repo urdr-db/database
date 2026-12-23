@@ -541,6 +541,20 @@ test("reads the server log", async () => {
   assert.deepEqual(newest.entries.map((e) => e.id), [lastId]);
 });
 
+test("reads the server's metrics and health", async () => {
+  await db.createDatabase("measured");
+  const m = await db.readMetrics();
+  await db.dropDatabase("measured");
+  assert.ok(m.databases.some((d) => d.database === "measured"));
+  for (const d of m.databases) {
+    assert.equal(d.writable, true, d.database);
+    assert.ok(d.logBytes !== undefined && d.logBytes <= d.bytes, d.database);
+  }
+  assert.deepEqual(m.disks.map((d) => d.folder), ["databases", "backups"]);
+  for (const d of m.disks) assert.ok(d.sizeBytes > 0 && d.freeBytes <= d.sizeBytes);
+  if (process.platform === "linux") assert.ok(m.memoryBytes! > 0);
+});
+
 test("runs a stylesheet and returns every result", async () => {
   await db.createDatabase("xslt");
   await db.createCollection("xslt", "c");

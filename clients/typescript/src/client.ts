@@ -845,6 +845,29 @@ export interface SandboxState {
   addedHosts: string[];
 }
 
+/** One database's files and state. */
+export interface DatabaseMetrics {
+  /** Its folder name, which is its name unless that needs escaping. */
+  database: string;
+  /** Bytes of its files. */
+  bytes: number;
+  /** Bytes of them that are the write-ahead log (protocol 1.20). */
+  logBytes?: number;
+  /** False when it takes no changes: its disk was full or failed, or it
+   * cannot be opened. Unset when the server does not say (before protocol
+   * 1.20). */
+  writable?: boolean;
+}
+
+/** The disk that holds one of the server's folders (protocol 1.20). */
+export interface DiskSpace {
+  /** `databases` or `backups`; both give the same numbers on one disk. */
+  folder: string;
+  /** Bytes the server can still write there. */
+  freeBytes: number;
+  sizeBytes: number;
+}
+
 export interface ServerMetrics {
   /** When these were read. */
   read: Date;
@@ -861,7 +884,12 @@ export interface ServerMetrics {
   /** HTTP API request durations. */
   http: Durations;
   /** Each database's size on disk, by its folder name. */
-  databases: { database: string; bytes: number }[];
+  databases: DatabaseMetrics[];
+  /** The disks of the server's folders; empty before protocol 1.20. */
+  disks: DiskSpace[];
+  /** Memory the server uses now; unset before protocol 1.20 and where the
+   * system does not tell (Linux does). */
+  memoryBytes?: number;
 }
 
 function metricsFromWire(m: v1.Metrics): ServerMetrics {
@@ -887,7 +915,14 @@ function metricsFromWire(m: v1.Metrics): ServerMetrics {
     }),
     httpStatuses: m.httpStatuses.map((s) => ({ status: s.status, count: Number(s.count) })),
     http: { count: httpCount, totalMs: Number(m.httpTotalMicros) / 1000, buckets: m.httpBuckets.map(Number) },
-    databases: m.databases.map((d) => ({ database: d.database, bytes: Number(d.bytes) })),
+    databases: m.databases.map((d) => ({
+      database: d.database,
+      bytes: Number(d.bytes),
+      ...(d.logBytes !== undefined ? { logBytes: Number(d.logBytes) } : {}),
+      ...(d.writable !== undefined ? { writable: d.writable } : {}),
+    })),
+    disks: m.disks.map((d) => ({ folder: d.folder, freeBytes: Number(d.freeBytes), sizeBytes: Number(d.sizeBytes) })),
+    ...(m.memoryBytes !== undefined ? { memoryBytes: Number(m.memoryBytes) } : {}),
   };
 }
 

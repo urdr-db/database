@@ -1,4 +1,4 @@
-# Ratatoskr wire protocol, version 1.18
+# Ratatoskr wire protocol, version 1.20
 
 Status: **draft for maintainer review** (work package P0-19). Nothing here is stable until the maintainer approves it.
 
@@ -356,7 +356,7 @@ From 1.3 an administrator can also read what the server has counted since it sta
 | --- | --- | --- |
 | `ReadMetrics` | the `admin` role | `Metrics`, then `ResourceDone` |
 
-`Metrics` gives the server's version and uptime; for each transport (`ratatoskr`, and `http` for HTTP/1.1 and WebSocket) the connections open now and accepted since the start; for each kind of Ratatoskr request the server log counts, logins included as `AUTH_START` (HTTP API requests are not among them), how many ended with each outcome, their durations added up, and how many fell in each duration bucket; HTTP API requests by status code with the same duration figures; and each database's size on disk, named by its folder in the data directory. Buckets are not cumulative: entry *i* counts durations above bound *i*−1 and at most bound *i* of `bucket_bounds_seconds`, and one more entry counts those above every bound. Like `ReadServerLog`, a `ReadMetrics` that succeeds is not logged, so a client may poll. A client MUST NOT send `ReadMetrics` unless the negotiated version is 1.3 or later.
+`Metrics` gives the server's version and uptime; for each transport (`ratatoskr`, and `http` for HTTP/1.1 and WebSocket) the connections open now and accepted since the start; for each kind of Ratatoskr request the server log counts, logins included as `AUTH_START` (HTTP API requests are not among them), how many ended with each outcome, their durations added up, and how many fell in each duration bucket; HTTP API requests by status code with the same duration figures; and each database's size on disk, named by its folder in the data directory. Buckets are not cumulative: entry *i* counts durations above bound *i*−1 and at most bound *i* of `bucket_bounds_seconds`, and one more entry counts those above every bound. From 1.20 it also gives the server's health as it is now: for each database, the bytes of its write-ahead log (`log_bytes`, part of `bytes`) and whether it takes changes (`writable`, false after its disk was full or failed, or if it cannot be opened); the free space and size of the disks that hold the `databases` and the `backups` (`disks`); and the memory the server uses (`memory_bytes`). A value the server cannot tell is unset, as all of them are from a server before 1.20, so a client MUST NOT read an unset one as zero or false. Like `ReadServerLog`, a `ReadMetrics` that succeeds is not logged, so a client may poll. A client MUST NOT send `ReadMetrics` unless the negotiated version is 1.3 or later.
 
 ### Schemas from the web
 
@@ -508,3 +508,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.17 | The limit administrators set (§4d, decision `kept-limits`): `ManageLimits` and `LimitsState` (frame types 123 and 124) |
 | 1.18 | Listing in a transaction (§4, decision `xml-export`): `ListCollection.transaction` |
 | 1.19 | Copying backups (§4c, decision `backup-transfer`): `TransferBackup` and `BackupTransfer` (frame types 125 and 126), `BackupFile` and the enum `BackupTransferAction` |
+| 1.20 | The server's health in the metrics (§4d, decision `server-metrics`): `Metrics.disks` with `DiskSpace`, `Metrics.memory_bytes`, `DatabaseSize.log_bytes` and `DatabaseSize.writable` |

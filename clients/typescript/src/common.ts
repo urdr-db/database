@@ -100,6 +100,8 @@ export {
   type SandboxState,
   type Durations,
   type RequestMetrics,
+  type DatabaseMetrics,
+  type DiskSpace,
   type ServerMetrics,
   type OutlineAttribute,
   type OutlineElement,

@@ -46,9 +46,11 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * `ListCollection.transaction`, listing as an open transaction sees the
  * database (decision `xml-export`); minor 19 added `TransferBackup` and
  * `BackupTransfer`, which copy a backup's files to a client and back
- * (decision `backup-transfer`).
+ * (decision `backup-transfer`); minor 20 added the server's health to
+ * `Metrics`: disks, memory, and each database's log and whether it takes
+ * changes (decision `server-metrics`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 19 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 20 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.

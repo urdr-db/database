@@ -33,7 +33,10 @@ The server counts, from the moment it starts:
 - requests and logins over its own protocol, by kind and outcome, with
   how long they took;
 - HTTP API requests by status code, with how long they took;
-- the size on disk of each database;
+- the size on disk of each database, how much of it is its log, and
+  whether the database takes changes;
+- the free space and size of the disks with the databases and the
+  backups, and, on Linux, the memory the server uses;
 - its version and how long it has been running.
 
 The counts hold no query text, document content or user name; databases
@@ -42,7 +45,9 @@ are named as their folders are (decision `server-metrics`).
 **In Studio:** administrators see them on the **Logs** page under
 **Metrics**. The TypeScript client reads them with `readMetrics()`
 (protocol 1.3), the Rust client with `read_metrics()`, and the shell
-shows them with `\metrics`.
+shows them with `\metrics`. Disks, memory, log sizes and whether a
+database takes changes need protocol 1.20 on both ends; from an older
+server they are missing, not zero.
 
 **For Prometheus:** Prometheus is a widely used monitoring system that
 asks servers for numbers every few seconds, keeps their history, draws
@@ -94,8 +99,7 @@ and also when a database takes no changes for any reason:
 lines give the same numbers. The size of the log is part of the size of
 the database. It grows while changes come in and shrinks at the next
 checkpoint, so one that only grows is worth a look at the server's log.
-The memory is given on Linux, which includes the Docker image. These
-numbers are on this page only, not in Studio or the clients.
+The memory is given on Linux, which includes the Docker image.
 
 With a [backup schedule](backups.md#scheduled-backups), alert when a
 backup fails, or when none succeeded for longer than the schedule's

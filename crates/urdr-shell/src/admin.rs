@@ -169,7 +169,26 @@ pub(crate) fn print_metrics(m: &v1::Metrics, out: &mut dyn Write) -> std::io::Re
         )?;
     }
     for d in &m.databases {
-        writeln!(out, "database {}: {}", d.database, size(d.bytes))?;
+        write!(out, "database {}: {}", d.database, size(d.bytes))?;
+        if let Some(log) = d.log_bytes {
+            write!(out, ", {} of it log", size(log))?;
+        }
+        if d.writable == Some(false) {
+            write!(out, "; takes no changes, the server's log says why")?;
+        }
+        writeln!(out)?;
+    }
+    for d in &m.disks {
+        writeln!(
+            out,
+            "disk of the {}: {} free of {}",
+            d.folder,
+            size(d.free_bytes),
+            size(d.size_bytes)
+        )?;
+    }
+    if let Some(bytes) = m.memory_bytes {
+        writeln!(out, "memory: {}", size(bytes))?;
     }
     Ok(())
 }
@@ -413,10 +432,32 @@ mod tests {
             ],
             http_total_micros: 4_000,
             http_buckets: vec![4, 0],
-            databases: vec![v1::DatabaseSize {
-                database: "dict".into(),
-                bytes: 2_500_000,
+            databases: vec![
+                v1::DatabaseSize {
+                    database: "dict".into(),
+                    bytes: 2_500_000,
+                    log_bytes: Some(500_000),
+                    writable: Some(true),
+                },
+                v1::DatabaseSize {
+                    database: "full".into(),
+                    bytes: 2_500_000,
+                    log_bytes: Some(500_000),
+                    writable: Some(false),
+                },
+                // As a server before protocol 1.20 answers.
+                v1::DatabaseSize {
+                    database: "old".into(),
+                    bytes: 2_500_000,
+                    ..v1::DatabaseSize::default()
+                },
+            ],
+            disks: vec![v1::DiskSpace {
+                folder: "databases".into(),
+                free_bytes: 3_000_000,
+                size_bytes: 9_000_000,
             }],
+            memory_bytes: Some(4_000_000),
         };
         let text = printed(|o| print_metrics(&m, o));
         let lines: Vec<&str> = text.lines().collect();
@@ -426,7 +467,15 @@ mod tests {
         assert!(lines[3].starts_with("Execute "), "{text}");
         assert!(lines[3].ends_with("2.0 ms"), "{text}");
         assert_eq!(lines[4], "HTTP API: 200 x3, 401 x1; average 1.0 ms");
-        assert_eq!(lines[5], "database dict: 2.5 MB");
+        assert_eq!(lines[5], "database dict: 2.5 MB, 500.0 kB of it log");
+        assert_eq!(
+            lines[6],
+            "database full: 2.5 MB, 500.0 kB of it log; takes no changes, \
+             the server's log says why"
+        );
+        assert_eq!(lines[7], "database old: 2.5 MB");
+        assert_eq!(lines[8], "disk of the databases: 3.0 MB free of 9.0 MB");
+        assert_eq!(lines[9], "memory: 4.0 MB");
     }
 
     #[test]
