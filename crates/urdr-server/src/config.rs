@@ -340,6 +340,7 @@ struct FileWebSocket {
 struct FileStorage {
     cache: Option<Size>,
     document_cache: Option<Size>,
+    disk_reserve: Option<Size>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -452,6 +453,8 @@ pub struct Overrides {
     pub cache: Option<u64>,
     /// `--document-cache`.
     pub document_cache: Option<u64>,
+    /// `--disk-reserve`.
+    pub disk_reserve: Option<u64>,
     /// `--max-document-size`.
     pub document_size: Option<u64>,
     /// `--transaction-idle-time`.
@@ -545,6 +548,9 @@ pub struct Config {
     /// Bytes the read documents kept between requests take at most, for
     /// all databases together; 0 to keep none (decision `document-cache`).
     pub document_cache: u64,
+    /// Free disk space requests that add data leave, in bytes; 0 for none
+    /// (decision `disk-reserve`).
+    pub disk_reserve: u64,
     /// Largest document stored, over Ratatoskr or HTTP, and largest HTTP
     /// request body, in bytes; 0 for no limit.
     pub document_size: u64,
@@ -754,6 +760,12 @@ pub fn load(
         urdr_engine::DEFAULT_DOCUMENT_CACHE_BYTES,
         "storage.document_cache",
     )?;
+    let disk_reserve = size(
+        overrides.disk_reserve,
+        file.storage.disk_reserve.as_ref(),
+        urdr_engine::DEFAULT_DISK_RESERVE_BYTES,
+        "storage.disk_reserve",
+    )?;
     let document_size = size(
         overrides.document_size,
         file.limits.document_size.as_ref(),
@@ -923,6 +935,7 @@ pub fn load(
         upload_timeout,
         cache,
         document_cache,
+        disk_reserve,
         document_size,
         transaction_idle_time,
         build_threads,
@@ -1062,6 +1075,7 @@ mod tests {
         assert_eq!(c.upload_timeout, Duration::from_secs(60));
         assert_eq!(c.cache, urdr_engine::DEFAULT_CACHE_BYTES);
         assert_eq!(c.document_cache, urdr_engine::DEFAULT_DOCUMENT_CACHE_BYTES);
+        assert_eq!(c.disk_reserve, 256 << 20);
         assert_eq!(c.timezone, 0);
         assert!(c.folders.is_empty() && c.hosts.is_empty() && c.file.is_none());
         assert!(c.studio.is_none() && c.origins.is_empty());
@@ -1194,6 +1208,7 @@ transaction_idle_time = "30m"
 [storage]
 cache = "256MiB"
 document_cache = "64MiB"
+disk_reserve = "1GiB"
 
 [indexes]
 build_threads = 2
@@ -1245,6 +1260,7 @@ listen = "127.0.0.1:9187"
         assert_eq!(c.upload_timeout, Duration::from_secs(30));
         assert_eq!(c.cache, 256 << 20);
         assert_eq!(c.document_cache, 64 << 20);
+        assert_eq!(c.disk_reserve, 1 << 30);
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.write_folders, [dir.path().join("export")]);
         assert_eq!(c.folder_roots, [dir.path().join("editions")]);
@@ -1273,6 +1289,7 @@ listen = "127.0.0.1:9187"
                 connections: Some(7),
                 cache: Some(1 << 20),
                 document_cache: Some(0),
+                disk_reserve: Some(0),
                 timezone: Some(-300),
                 hosts: vec!["api.test".into()],
                 origins: vec!["http://localhost:5173".into()],
@@ -1297,6 +1314,7 @@ listen = "127.0.0.1:9187"
         assert_eq!(c.requests_per_connection, 8, "the file's");
         assert_eq!(c.cache, 1 << 20);
         assert_eq!(c.document_cache, 0, "kept documents turned off");
+        assert_eq!(c.disk_reserve, 0, "no reserve");
         assert_eq!(c.timezone, -300);
         assert_eq!(c.hosts, ["api.test"]);
         assert_eq!(c.origins, ["http://localhost:5173"]);
@@ -1326,6 +1344,7 @@ listen = "127.0.0.1:9187"
                 "[storage]\ndocument_cache = \"some\"",
                 "storage.document_cache",
             ),
+            ("[storage]\ndisk_reserve = \"5%\"", "storage.disk_reserve"),
             ("[limits]\nquery_time = \"5 days\"", "limits.query_time"),
             (
                 "[limits]\nupload_timeout = \"soon\"",

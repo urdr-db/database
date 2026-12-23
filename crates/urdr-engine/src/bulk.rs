@@ -125,15 +125,14 @@ impl Resources {
                 ),
             ));
         }
+        let worker = self.worker(database)?;
+        let dir = worker.dir().to_path_buf();
+        let disk = std::sync::Arc::clone(&self.disk);
         // A build changes what a running backup still has to read, so it
         // waits for the backup to end (decision `copy-in-pieces`).
-        crate::copies::when_not_copied(&*self.worker(database)?, |ctx| {
-            Box::pin(async move {
-                ctx.catalog
-                    .build_value_indexes()
-                    .await
-                    .map_err(catalog_error)
-            })
+        crate::copies::when_not_copied(&worker, move |ctx| {
+            let (disk, dir) = (std::sync::Arc::clone(&disk), dir.clone());
+            Box::pin(async move { crate::worker::build_indexes(ctx, &disk, &dir).await })
         })
     }
 
@@ -153,6 +152,9 @@ impl Resources {
                 path: collection,
             },
         )?;
+        if on == Some(true) {
+            self.disk.check(self.root(), 0)?;
+        }
         let path = collection.to_owned();
         let changed = self.call(database, move |ctx| {
             Box::pin(crate::resources::in_txn(ctx, async move |txn| match on {

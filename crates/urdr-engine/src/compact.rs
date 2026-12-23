@@ -28,6 +28,7 @@ use urdr_storage_api::PAGE_SIZE;
 use urdr_txn::{CompactStats, CopyChanges, CopyWriter};
 
 use crate::copies::Copy;
+use crate::disk_reserve::CopyWatch;
 use crate::resources::{Resources, storage_error, txn_error};
 use crate::worker::{
     COMPACT_DIR, Switch, Switched, Worker, block_on, copy_pages, db_config, remove_copy,
@@ -191,7 +192,9 @@ fn pack_fulltext(worker: &Worker) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Copies the database and puts the copy in its place.
+/// Copies the database and puts the copy in its place. Gives up when less
+/// than half of what must stay free on the disk is left: the size of the
+/// copy is not known before, because it leaves out what was deleted.
 fn copy_and_switch(
     worker: &Worker,
     fs: &PoolFs,
@@ -203,14 +206,16 @@ fn copy_and_switch(
     remove_copy(worker.dir())?;
     std::fs::create_dir(&target)
         .map_err(|e| storage_error(format!("{}: {e}", target.display())))?;
+    let mut watch = CopyWatch::new(&target, worker.disk().bytes() / 2);
     let written = block_on(async {
         let config = db_config(copy_pages(cache_pages));
-        let mut writer = copy.write(fs, &target, config).await?;
-        catch_up(&copy, &mut writer, LAST_CHANGES)?;
+        let mut writer = copy.write(fs, &target, config, &mut watch).await?;
+        catch_up(&copy, &mut writer, &mut watch, LAST_CHANGES)?;
         writer.write_out().await.map_err(txn_error)?;
         Ok(writer)
     });
-    let ended = written.and_then(|writer| wait_and_switch(worker, &copy, writer, patience));
+    let ended =
+        written.and_then(|writer| wait_and_switch(worker, &copy, writer, &mut watch, patience));
     match ended {
         Ok(Ended::Switched(stats)) => Ok(stats),
         // The database's thread has cleaned up, or the next start does.
@@ -240,6 +245,7 @@ enum Ended {
 fn catch_up(
     copy: &Copy<'_>,
     writer: &mut CopyWriter<PoolFs>,
+    watch: &mut CopyWatch,
     most: usize,
 ) -> Result<usize, EngineError> {
     let gathered = Gathered::default();
@@ -254,7 +260,8 @@ fn catch_up(
             };
             let came = changes.len() + left;
             put += changes.len();
-            if let Err(e) = block_on(writer.apply(changes)) {
+            let room = watch.copying(changes.bytes());
+            if let Err(e) = room.and_then(|()| block_on(writer.apply(changes))) {
                 break Err(txn_error(e));
             }
             if came < fewest / 4 * 3 {
@@ -361,19 +368,20 @@ fn wait_and_switch(
     worker: &Worker,
     copy: &Copy<'_>,
     mut writer: CopyWriter<PoolFs>,
+    watch: &mut CopyWatch,
     patience: Duration,
 ) -> Result<Ended, EngineError> {
     let began = Instant::now();
     let mut most = LAST_CHANGES;
     let mut put = 0;
     loop {
-        put += catch_up(copy, &mut writer, most)?;
+        put += catch_up(copy, &mut writer, watch, most)?;
         if put > most && most == LAST_CHANGES {
             // Or the last step would have all of it to write. That is half
             // the copy's cache at most: beside someone who changes a lot,
             // more would come while it is written than that saves.
             block_on(writer.write_out()).map_err(txn_error)?;
-            put = catch_up(copy, &mut writer, most)?;
+            put = catch_up(copy, &mut writer, watch, most)?;
         }
         let (changes_tx, changes_rx) = mpsc::sync_channel(1);
         let (copied_tx, copied_rx) = mpsc::sync_channel(1);

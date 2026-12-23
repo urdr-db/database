@@ -41,6 +41,7 @@ the file's folder.
 | `--transaction-idle-time TIME` | `[limits] transaction_idle_time` | `5m` | How long an open transaction may go unused before the server rolls it back, so a client that went away cannot hold up compaction or keep old versions of changed data on disk. At least `1s`; `0` is refused for that reason. |
 | `--cache-size SIZE` | `[storage] cache` | `1GiB` | Most memory each database keeps its pages in. Memory is taken only as pages are read, so small databases use little. Lower it on a small machine with several large databases; raise it if loads of very large databases are slow. |
 | `--document-cache SIZE` | `[storage] document_cache` | `256MiB` | Most memory the server keeps read documents in between requests, for all databases together, so that a query or a transformation of a whole document does not read it from disk and build its tree again. The documents used longest ago go first. Lower it on a small machine; raise it if the same large documents are transformed or queried again and again. `0` keeps none. |
+| `--disk-reserve SIZE` | `[storage] disk_reserve` | `256MiB` | Free disk space to keep, like a car's reserve tank. While less is free, nothing new is stored, but you can still read, delete and compact, so you can always make room from inside Urdr ([When the disk gets full](compaction.md#when-the-disk-gets-full)). Lower it on a very small disk. `0` keeps nothing. |
 | `--index-build-threads N` | `[indexes] build_threads` | `0` (automatic) | Threads that building a full-text index, or rebuilding a value index after a bulk import, may use. `0` uses as many as the machine runs at once, up to 8; at most 64. Fewer leave more of the CPU to queries while an index is built; more finish the build sooner. The index comes out the same either way. |
 | `--allow-folder DIR` | `[sandbox] folders` | none | A folder queries may read, by `file:` URI or with the EXPath `file:` functions, but not change ([Sandbox](security.md#sandbox-what-queries-can-reach)). Repeatable. |
 | `--allow-folder-write DIR` | `[sandbox] write_folders` | none | A folder queries may also write in: create, change, move and delete files and folders with `file:write` and its relatives ([Writing files](security.md#writing-files-with-file)). Repeatable. |
@@ -89,6 +90,7 @@ transaction_idle_time = "5m"
 
 [storage]
 cache = "1GiB"
+disk_reserve = "256MiB"
 
 [indexes]
 build_threads = 0

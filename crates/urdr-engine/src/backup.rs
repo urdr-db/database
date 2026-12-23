@@ -404,9 +404,11 @@ impl Resources {
     fn make_backup(&self, name: &str, scheduled: bool) -> Result<BackupInfo, EngineError> {
         let worker = self.worker(name)?;
         let parent = self.backups_dir()?.join(names::directory(name)?);
+        self.disk.check(self.backups_dir()?, 0)?;
+        let keep = self.disk.bytes();
         let fs_handle = self.fs.clone();
         store_backup(&parent, name, scheduled, move |into| {
-            crate::copies::copy(&worker, &fs_handle, into, DbConfig::default())
+            crate::copies::copy(&worker, &fs_handle, into, DbConfig::default(), keep)
                 .map(|stats| stats.records)
         })
     }
@@ -514,6 +516,7 @@ impl Resources {
         if self.worker(name).is_ok() {
             return Err(exists("database", name));
         }
+        self.disk.check(self.root(), size_of(&dir))?;
         self.create_database_with(user, name, |new, _| {
             copy_files(&dir.join(DATABASE), new)?;
             // Opened once before it gets its name, so a copy that does not
@@ -591,6 +594,7 @@ impl Resources {
 
     pub(crate) fn start_upload(&self, user: &str, database: &str) -> Result<String, EngineError> {
         self.check_admin(user, "upload backups")?;
+        self.disk.check(self.backups_dir()?, 0)?;
         let parent = self.backups_dir()?.join(names::directory(database)?);
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(|e| storage_error(format!("no random name: {e}")))?;
@@ -612,6 +616,7 @@ impl Resources {
         self.check_admin(user, "upload backups")?;
         let dir = self.upload_dir(database, token)?;
         let file = file_in(&dir, path)?;
+        self.disk.check(self.backups_dir()?, data.len() as u64)?;
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent).map_err(|e| io_error("create", parent, &e))?;
         }

@@ -28,6 +28,7 @@ use urdr_xq_plan::{
 };
 
 use crate::available::{self, Available};
+use crate::disk_reserve::{DiskReserve, on_disk};
 use crate::error::{EngineError, ErrorCode};
 use crate::folder_lock::FolderLock;
 use crate::keys;
@@ -233,6 +234,8 @@ pub(crate) struct Resources {
     /// Held while a database is opened again, and when it was last tried
     /// ([`crate::reopen`]). Taken before `databases` where both are held.
     pub(crate) reopening: Mutex<HashMap<String, std::time::Instant>>,
+    /// The free disk space work that adds data leaves.
+    pub(crate) disk: Arc<DiskReserve>,
     /// Most pages each database keeps in memory.
     pub(crate) cache_pages: usize,
     /// The documents the last requests read, kept as trees (decision
@@ -571,6 +574,7 @@ impl Resources {
     ) -> Result<Self, EngineError> {
         let cache_pages = cache_pages(options.cache_bytes);
         let build_threads = options.index_build_threads;
+        let disk = Arc::new(DiskReserve::new(options.disk_reserve_bytes));
         fs::create_dir_all(root).map_err(|e| io_error("create", root, &e))?;
         // Before anything in the folder is opened or removed.
         let lock = FolderLock::take(root)?;
@@ -600,14 +604,15 @@ impl Resources {
             // keep the others from being used. A database that needs an
             // upgrade does stop the start: it is whole, and what to do is
             // up to the administrator.
-            let entry = match Worker::start(&fs, &dir, Open::Existing, cache_pages, build_threads) {
-                Ok(worker) => Entry::Open(Arc::new(worker)),
-                Err(e) if e.code == ErrorCode::STOR0002 => return Err(e),
-                Err(e) => {
-                    tried.insert(name.clone(), std::time::Instant::now());
-                    Entry::Unavailable(e)
-                }
-            };
+            let entry =
+                match Worker::start(&fs, &dir, Open::Existing, cache_pages, build_threads, &disk) {
+                    Ok(worker) => Entry::Open(Arc::new(worker)),
+                    Err(e) if e.code == ErrorCode::STOR0002 => return Err(e),
+                    Err(e) => {
+                        tried.insert(name.clone(), std::time::Instant::now());
+                        Entry::Unavailable(e)
+                    }
+                };
             databases.insert(name, entry);
         }
         Ok(Self {
@@ -618,6 +623,7 @@ impl Resources {
             databases: Mutex::new(databases),
             changing: Mutex::default(),
             reopening: Mutex::new(tried),
+            disk,
             cache_pages,
             documents: Arc::new(crate::doc_cache::DocCache::new(
                 options.document_cache_bytes,
@@ -759,6 +765,7 @@ impl Resources {
     pub(crate) fn create_database(&self, user: &str, name: &str) -> Result<(), EngineError> {
         names::directory(name)?;
         self.check(user, &Action::CreateDatabase)?;
+        self.disk.check(&self.root, 0)?;
         self.create_database_with(user, name, |dir, id| {
             self.start(dir, Open::Create(id)).map(drop)
         })
@@ -766,7 +773,14 @@ impl Resources {
 
     /// Starts the thread of the database in `dir`.
     pub(crate) fn start(&self, dir: &Path, open: Open) -> Result<Worker, EngineError> {
-        Worker::start(&self.fs, dir, open, self.cache_pages, self.build_threads)
+        Worker::start(
+            &self.fs,
+            dir,
+            open,
+            self.cache_pages,
+            self.build_threads,
+            &self.disk,
+        )
     }
 
     /// Keeps `name` for a new database until the result is dropped.
@@ -924,6 +938,7 @@ impl Resources {
         let segments = names::path("collection", path)?;
         names::database(database)?;
         self.check(user, &Action::ManageCollection { database, path })?;
+        self.disk.check(&self.root, 0)?;
         let parent = parent(&segments, path).map(str::to_owned);
         let path = path.to_owned();
         self.call(database, move |ctx| {
@@ -1106,6 +1121,8 @@ impl Resources {
                 collection: &collection,
             },
         )?;
+        let size = on_disk(data.len(), kind == DocumentKind::Xml);
+        self.disk.check(&self.root, size)?;
         let path = path.to_owned();
         let expected = expected.cloned();
         // XML is parsed here, on the caller's thread, so the database
@@ -1205,6 +1222,11 @@ impl Resources {
                     collection: &collection,
                 },
             )?;
+        }
+        // Deleting whole documents makes room; everything else writes.
+        if !(changes.documents.is_empty() && changes.renames.is_empty() && changes.puts.is_empty())
+        {
+            self.disk.check(&self.root, 0)?;
         }
         let user = user.to_owned();
         self.call(&database, move |ctx| {
@@ -1916,6 +1938,7 @@ impl Resources {
                 path: collection,
             },
         )?;
+        self.disk.check(&self.root, 0)?;
         let collection = collection.to_owned();
         let name = name.to_owned();
         self.call(database, move |ctx| {
@@ -1946,6 +1969,7 @@ impl Resources {
                 path: collection,
             },
         )?;
+        self.disk.check(&self.root, 0)?;
         let collection = collection.to_owned();
         let name = name.to_owned();
         self.call(database, move |ctx| {

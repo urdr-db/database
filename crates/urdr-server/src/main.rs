@@ -190,6 +190,12 @@ enum Command {
         /// [default: 256MiB].
         #[arg(long, value_name = "SIZE", value_parser = parse_size)]
         document_cache: Option<u64>,
+        /// Free disk space to leave: with less, requests that add data
+        /// are refused, and reading, deleting and compacting go on.
+        /// Bytes, or with KiB, MiB or GiB; 0 to use the disk to the end
+        /// [default: 256MiB].
+        #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+        disk_reserve: Option<u64>,
         /// Largest document that may be stored, over Ratatoskr or HTTP,
         /// and largest HTTP request body: bytes, or with KiB, MiB or GiB;
         /// 0 for no limit. The whole document is held in memory while it
@@ -448,6 +454,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             upload_timeout,
             cache_size,
             document_cache,
+            disk_reserve,
             max_document_size,
             transaction_idle_time,
             index_build_threads,
@@ -488,6 +495,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     upload_timeout,
                     cache: cache_size,
                     document_cache,
+                    disk_reserve,
                     document_size: max_document_size,
                     transaction_idle_time,
                     build_threads: index_build_threads,
@@ -556,6 +564,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     cache_bytes: settings.cache,
                     index_build_threads: settings.build_threads,
                     document_cache_bytes: settings.document_cache,
+                    disk_reserve_bytes: settings.disk_reserve,
                 },
             )?
             .with_backups(&settings.backups_folder)?
@@ -718,11 +727,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     shown_time(settings.upload_timeout),
                 );
                 tracing::info!(
-                    "documents up to {}; {}; unused transactions rolled back after {:?}; index build threads {}; {} log entries kept in memory",
+                    "documents up to {}; {}; {}; unused transactions rolled back after {:?}; index build threads {}; {} log entries kept in memory",
                     shown(settings.document_size),
                     match settings.document_cache {
                         0 => "no read documents kept".to_owned(),
                         n => format!("read documents kept in up to {}", shown(n)),
+                    },
+                    match settings.disk_reserve {
+                        0 => "no free disk space reserved".to_owned(),
+                        n => format!("{} of free disk space reserved", shown(n)),
                     },
                     settings.transaction_idle_time,
                     match settings.build_threads {

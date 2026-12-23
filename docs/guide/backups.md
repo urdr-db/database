@@ -191,7 +191,9 @@ urdr shell -c '\restore dict 20261128T020000Z dict'
 A backup is about the size of the database after compaction: in the
 nightly dictionary benchmark, about 3 times the size of the XML (see
 [How Urdr is measured](measurements.md#disk-size)). Making one also
-needs that much free space while the copy is written. A schedule keeping
+needs that much free space while the copy is written, besides the 256 MiB
+Urdr always leaves free ([When the disk gets full](compaction.md#when-the-disk-gets-full));
+without it the backup stops with an error and leaves nothing behind. A schedule keeping
 seven needs seven times that, per database.
 
 ## Exporting as plain files

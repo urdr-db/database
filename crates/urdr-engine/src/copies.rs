@@ -25,6 +25,7 @@ use std::time::Duration;
 use urdr_io::PoolFs;
 use urdr_txn::{CompactStats, CopyChanges, CopyPiece, CopyReader, CopyWriter, DbConfig};
 
+use crate::disk_reserve::CopyWatch;
 use crate::error::EngineError;
 use crate::resources::{storage_error, txn_error};
 use crate::worker::{Ctx, LocalFuture, Worker, block_on};
@@ -205,12 +206,14 @@ impl<'a> Copy<'a> {
     }
 
     /// Reads everything and writes it into `target`, an existing empty
-    /// directory, on this thread.
+    /// directory, on this thread. Stops when `watch` says that the disk
+    /// gets too full.
     pub(crate) async fn write(
         &self,
         fs: &PoolFs,
         target: &Path,
         config: DbConfig,
+        watch: &mut CopyWatch,
     ) -> Result<CopyWriter<PoolFs>, EngineError> {
         let mut writer = CopyWriter::create(fs, target, self.database_id, self.pages, config)
             .await
@@ -225,6 +228,7 @@ impl<'a> Copy<'a> {
                 asked = Some(self.ask()?);
             }
             for piece in read.pieces {
+                watch.copying(piece.bytes()).map_err(txn_error)?;
                 writer.add(piece).await.map_err(txn_error)?;
             }
         }
@@ -312,16 +316,19 @@ async fn read_changes(ctx: &Ctx, id: u64) -> Result<ReadChanges, EngineError> {
 /// Copies the database of `worker`, packed, as it is now, into `target`,
 /// an existing empty directory. Other jobs run on the database meanwhile;
 /// what they change is not in the copy. The copy is written on this
-/// thread. If it fails, delete what was written.
+/// thread, and stops when less than `keep` bytes of the disk are free. If
+/// it fails, delete what was written.
 pub(crate) fn copy(
     worker: &Worker,
     fs: &PoolFs,
     target: &Path,
     config: DbConfig,
+    keep: u64,
 ) -> Result<CompactStats, EngineError> {
+    let mut watch = CopyWatch::new(target, keep);
     let copy = Copy::begin(worker)?;
     block_on(async {
-        let writer = copy.write(fs, target, config).await?;
+        let writer = copy.write(fs, target, config, &mut watch).await?;
         let copied = writer.finish().await.map_err(txn_error)?;
         Ok(copied.stats)
     })

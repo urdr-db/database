@@ -24,7 +24,7 @@ use crate::turns::Turns;
 /// the last one began, which keeps crash recovery short. Not much less: the first change to each page after a checkpoint logs the whole
 /// page, so frequent checkpoints multiply the log (decision 62: every 64 MB
 /// made a bulk load three times slower).
-const LOG_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const LOG_BYTES: u64 = 256 * 1024 * 1024;
 
 type Running = Pin<Box<dyn Future<Output = Result<(), TxnError>>>>;
 
@@ -93,9 +93,10 @@ impl Checkpoints {
     }
 
     /// Goes on after a job: without waiting, or for a turn when so much was
-    /// logged meanwhile that the checkpoint must get ahead.
-    pub(crate) async fn after_job<F: Fs + Clone + 'static>(&self, db: &Database<F>) {
-        self.begin_after(db, LOG_BYTES);
+    /// logged meanwhile that the checkpoint must get ahead. Begins one once
+    /// `due` bytes were logged: [`LOG_BYTES`], or less.
+    pub(crate) async fn after_job<F: Fs + Clone + 'static>(&self, db: &Database<F>, due: u64) {
+        self.begin_after(db, due);
         if !self.is_going() {
             return;
         }
@@ -106,8 +107,8 @@ impl Checkpoints {
         })
         .await;
         let logged = db.log_since_checkpoint();
-        if logged >= LOG_BYTES / 4 * 3 {
-            self.go_on(logged >= LOG_BYTES * 2).await;
+        if logged >= due / 4 * 3 {
+            self.go_on(logged >= due * 2).await;
         } else {
             // Time that was not needed is not saved up for one long turn.
             drop(self.turns.begin());
@@ -189,7 +190,7 @@ mod tests {
             let mut jobs = 0;
             while checkpoints.is_going() {
                 checkpoints.beside(change(jobs * 100 % 5000, 2)).await;
-                checkpoints.after_job(&db).await;
+                checkpoints.after_job(&db, LOG_BYTES).await;
                 jobs += 1;
                 assert!(jobs < 10_000, "the checkpoint does not end");
             }
