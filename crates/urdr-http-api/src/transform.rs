@@ -8,12 +8,12 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
-use urdr_engine::{CancelToken, DocumentRef, OutputDocument, TransformRequest};
+use urdr_engine::{DocumentRef, OutputDocument, TransformRequest};
 
 use crate::auth::Caller;
 use crate::error::ApiError;
 use crate::query::{is_json, split_name, values};
-use crate::{Api, WholeBody, blocking};
+use crate::{Api, WholeBody, cancellable};
 
 /// The response header that counts the result documents a principal-only
 /// answer leaves out.
@@ -145,9 +145,9 @@ pub(crate) async fn run(
         cores: body.cores,
     };
     let session = api.engine.session(&caller.user);
-    let (output, messages) = blocking(move || {
+    let (output, messages) = cancellable(move |cancel| {
         let mut messages = Vec::new();
-        let output = session.transform_with_messages(&request, &CancelToken::new(), &mut messages);
+        let output = session.transform_with_messages(&request, cancel, &mut messages);
         Ok((output, messages))
     })
     .await?;

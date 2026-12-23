@@ -9,14 +9,13 @@ use axum::response::Response;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
 use urdr_engine::{
-    CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryRequest, SerializedItem,
-    Value,
+    DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryRequest, SerializedItem, Value,
 };
 
 use crate::auth::Caller;
 use crate::error::ApiError;
 use crate::format::{Format, escape};
-use crate::{Api, WholeBody, answer, blocking};
+use crate::{Api, WholeBody, answer, cancellable};
 
 /// The response header that says how many stored documents a query
 /// created, changed, renamed or deleted (U-06).
@@ -154,12 +153,9 @@ pub(crate) async fn run(
     let step = api.txns.step(&caller.user, &headers, None)?;
     let session = api.engine.session(&caller.user);
     if raw {
-        let (document, changed) = blocking(move || {
-            let cancel = CancelToken::new();
-            match step {
-                Some((id, open)) => open.run(&id, |txn| txn.execute_document(&request, &cancel)),
-                None => session.execute_document(&request, &cancel),
-            }
+        let (document, changed) = cancellable(move |cancel| match step {
+            Some((id, open)) => open.run(&id, |txn| txn.execute_document(&request, cancel)),
+            None => session.execute_document(&request, cancel),
         })
         .await?;
         if let Some(note) = caller.note() {
@@ -167,11 +163,10 @@ pub(crate) async fn run(
         }
         return Ok(raw_answer(document, changed));
     }
-    let (items, changed) = blocking(move || {
-        let cancel = CancelToken::new();
+    let (items, changed) = cancellable(move |cancel| {
         let executed = match step {
-            Some((id, open)) => open.run(&id, |txn| txn.execute(&request, &cancel))?,
-            None => session.execute_update(&request, &cancel)?,
+            Some((id, open)) => open.run(&id, |txn| txn.execute(&request, cancel))?,
+            None => session.execute_update(&request, cancel)?,
         };
         let items = executed.items.collect::<Result<Vec<_>, _>>()?;
         Ok((items, executed.documents_changed))

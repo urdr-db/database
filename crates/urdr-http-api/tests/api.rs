@@ -1463,3 +1463,65 @@ async fn a_query_over_the_servers_memory_budget_is_503() {
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
 }
+
+/// A query stops when its client goes away. The server runs one query at a
+/// time here, so the next one gets an answer only if the first has ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abandoned_query_or_transformation_stops() {
+    const ENDLESS: &str = "sum(for $i in 1 to 100000000000 return $i mod 7)";
+    let dir = tempfile::tempdir().unwrap();
+    let access = Arc::new(AccessControl::in_memory(
+        ScramCredential::new(PASSWORD, 4096).unwrap(),
+    ));
+    let engine = Engine::open(dir.path(), Arc::clone(&access))
+        .unwrap()
+        .with_max_running(1)
+        // Only so that a failure of this test ends.
+        .with_limits(urdr_engine::QueryLimits {
+            time: Some(std::time::Duration::from_secs(60)),
+            ..Default::default()
+        });
+    let session = engine.session("admin");
+    session.create_database("d").unwrap();
+    session.create_collection("d", "c").unwrap();
+    let api = Api::new(
+        engine.clone(),
+        access,
+        b"fake key".to_vec(),
+        1 << 20,
+        Default::default(),
+    );
+    let s = Setup {
+        _dir: dir,
+        engine,
+        router: api.router(),
+    };
+    let stylesheet = format!(
+        "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>\
+         <xsl:template name='xsl:initial-template'><xsl:value-of select='{ENDLESS}'/>\
+         </xsl:template></xsl:stylesheet>"
+    );
+    let transform = serde_json::json!({
+        "stylesheet": { "database": "d", "path": "c/a.xsl", "text": stylesheet }
+    });
+    let endless = [
+        ("/v1/query", serde_json::json!({ "query": ENDLESS })),
+        (
+            "/v1/query?output=raw",
+            serde_json::json!({ "query": ENDLESS }),
+        ),
+        ("/v1/transform", transform),
+    ];
+    let json = [("content-type", "application/json")];
+    for (uri, body) in endless {
+        let auth = admin();
+        let request = call(&s, "POST", uri, &auth, &json, body.to_string().into());
+        let gone = tokio::time::timeout(std::time::Duration::from_millis(500), request).await;
+        assert!(gone.is_err(), "{uri} answered");
+        let next = query(&s, "application/json", serde_json::json!({ "query": "1" }));
+        let next = tokio::time::timeout(std::time::Duration::from_secs(30), next)
+            .await
+            .unwrap_or_else(|_| panic!("{uri} runs on without its client"));
+        assert_eq!(next.status, StatusCode::OK);
+    }
+}
