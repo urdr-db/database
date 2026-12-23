@@ -20,7 +20,7 @@ Types named `v1::...` are the protocol's own messages, re-exported as
 | Call | What it does |
 | --- | --- |
 | `Client::connect(&options)` | Opens a TLS connection and logs in. [Connecting](connecting.md#every-connection-setting) |
-| `ConnectOptions::new(address, username, password)` | Options with the defaults: the system's certificates, 16 MiB frames, a 30 s timeout (not async). |
+| `ConnectOptions::new(address, username, password)` | Options with the defaults: the system's certificates, 16 MiB frames, 30 s to connect and log in (not async). |
 | `db.close()` | Says goodbye and closes the connection; takes the client by value. |
 | `db.user()` | The logged-in user (not async). |
 | `db.welcome()` | What the server said when connecting: `version` (protocol), `server_version`, `languages`, `auth_mechanisms` and more (not async). |

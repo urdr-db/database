@@ -23,7 +23,7 @@ differently:
 | --- | --- | --- |
 | `Server(ServerError)` | The server answered with an error code. | Usable, unless `fatal` is `true`. |
 | `Config(String)` | Bad options or arguments, found before anything was sent; or the server lacks the feature. | Usable. |
-| `Io(String)` | The network failed, or no answer came within the client's `timeout`. | Do not use it again: open a new one. |
+| `Io(String)` | The network failed, the server vanished, or connecting and logging in took longer than the client's `timeout`. | Do not use it again: open a new one. |
 | `Tls(String)` | TLS failed, such as an untrusted certificate. | There is none. |
 | `Auth(String)` | The login failed on the client's side, such as a server that could not prove it knows your credential. | There is none. |
 | `Protocol(String)` | The server sent something the client did not expect. | Do not use it again. |
@@ -88,7 +88,7 @@ The codes a program meets most often:
 | `urdr:TXN0003` | The transaction is over (committed, rolled back, or idle for 5 minutes). | Begin a new one. |
 | `urdr:TIME0001` | Over the time limit. | Make the query cheaper, or raise `timeout_ms`. |
 | `urdr:CANC0001` | Cancelled. `QueryStream::cancel` reads it for you. | Nothing; you asked for it. |
-| `urdr:LIMT0001` | The query held more items in memory than the server allows (2 GiB by default). | Make the query hold less at once. |
+| `urdr:LIMT0001` | The query held more in memory than the server allows (2 GiB by default). | Make the query hold less at once. |
 | `urdr:LIMT0005` | The server is busy: the queries running at the same time hold all the memory it lets queries hold together. Nothing was changed. `is_server_busy()` tells it apart. | Send the same request again a little later. |
 | `urdr:LIMT0002` | The result is bigger than the server sends (256 MiB by default), or function calls were nested too deeply; the message says which. | Return less, or page through it. Check that a recursive function ends. |
 | `err:XPST0003` | The query is not valid XQuery. | Fix the query; `span` points at the place. |

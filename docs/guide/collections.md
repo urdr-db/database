@@ -50,8 +50,8 @@ In the shell, `\bind shelf library/books` gives it a value (see
 [the shell reference](../shell.md#passing-input-to-a-query)).
 
 A collection name built inside the query, such as
-`collection(concat("lib", "rary"))`, raises `FODC0002`, because Urdr reads
-collections before the query starts.
+`collection(concat("lib", "rary"))`, raises `FODC0002`, because Urdr looks
+up collections before the query starts.
 
 Single documents are different: `doc()` and `doc-available()` also accept
 an address the query builds, such as `doc(concat("library/books/", $id,
@@ -190,9 +190,15 @@ slowly. To keep it fast, take what you need from each document before you
 sort or return it, such as `string($d/doc/@id)`: a text does not hold its
 document.
 
-A query in an open transaction and one that changes stored documents
-still read everything before they start. If that does not fit in the
-limit, they stop with `urdr:LIMT0001`.
+Queries in an open transaction, queries that change stored documents and
+stylesheets still read everything before they start. If that does not fit
+in the limit, they stop with `urdr:LIMT0001`. So does any query that
+needs a single document larger, as stored, than the limit.
+
+Fetch a large result without long breaks. If Urdr put documents back, the
+result reads them again as you fetch it, and it can do so only while you
+keep going: after five minutes in which nothing was read, the rest of
+the result may end with an error, and you run the query again.
 
 `EXPLAIN` shows which kind you have: a fast lookup shows an `IndexScan`
 with `From` and `Value-index` lines.

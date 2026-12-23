@@ -157,6 +157,30 @@ its target, a regression of more than 5% blocks merging.
 Full list: [`docs/benchmarks.md`](../benchmarks.md); how to run them:
 [`docs/testing/benchmarks.md`](../testing/benchmarks.md).
 
+### Queries over a whole collection
+
+Some queries no index can answer, so they read every document. Since
+22 Dec 2026 Urdr reads a collection one document at a time for them, and
+puts documents back when a query holds too many
+([Searching collections](collections.md#which-lookups-stay-fast)). These
+numbers were measured by hand on generated dictionary XML when the two
+changes were made (commits `dcad8e9` and `083a5e2`), on a machine with
+4 cores. They are not part of `urdr-dictbench` and have no target.
+Memory is the server's peak.
+
+| Query | Before | After |
+| --- | --- | --- |
+| 1 GB, a loop over the documents | 8.5 GB, 33 s | 1.2 GB, 15 s |
+| 1 GB, a path over the collection | 9.3 GB, 36 s | 1.4 GB, 38 s |
+| 1 GB, sorting its 5,827 documents, limit 2 GiB (default) | 8.5 GB, 23 s | 3.3 GB, 29 s |
+| 1 GB, sorting its 5,827 documents, limit 512 MiB | not measured | 1.4 GB, 29 s |
+| 100 MB, eight loops at once | 6.2 GB, 6.1 s | 0.6 GB, 3.5 s |
+| 100 MB, five scans in one loop | 3.8 s | 5.4 s |
+
+The last row and the sorts got slower, because they read documents twice:
+that is the price for the lower memory. "Limit" is `query_memory`
+([Memory](configuration.md#memory)).
+
 ## Correctness: W3C QT3 pass rate
 
 **QT3** is the W3C's official test suite for XPath and XQuery, about
@@ -186,8 +210,9 @@ of 3,177 and 2,273 of 2,273). The latest successful runs on `main`
 (CI run 1862, late on 26 Nov 2026, commit `56c25e4`, CI run 1943,
 28 Nov 2026, commit `da003b3`, CI run 2098, 29 Nov 2026, commit
 `381a044`, CI run 2128, late on 29 Nov 2026, commit `4ea8c0a`, and
-CI run 2179 of urdr-db/database, 30 Nov 2026, commit `17c238b`, and
-CI run 2181, 1 Dec 2026, commit `8bcec9e`) give
+CI run 2179 of urdr-db/database, 30 Nov 2026, commit `17c238b`,
+CI run 2181, 1 Dec 2026, commit `8bcec9e`, and CI run 2208, late on
+22 Dec 2026, commit `4e768cb`) give
 exactly the same numbers, holdout included. Since
 28 Nov the runner gives each test's query as many threads as a server
 would by default (the machine's cores, up to four; see
@@ -225,7 +250,8 @@ Details: [`docs/testing/qt3.md`](../testing/qt3.md).
   every difference is reported
   ([`docs/testing/difftest.md`](../testing/difftest.md)).
 - **Speed and size next to BaseX and eXist-db:** the same dictionary is
-  loaded into all three every Saturday, and load time, size on disk and
+  loaded into all three when the comparison is started by hand (until
+  30 Nov 2026 every week), and load time, size on disk and
   lookup latency are compared, with the same indexes and over each server's
   network interface. MySQL 8.4 runs beside them as a relational reference
   for the exact, prefix and fetch lookups: it cannot query XML, so it shows

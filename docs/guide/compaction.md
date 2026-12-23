@@ -44,7 +44,13 @@ URDR_PASSWORD=... urdr compact --ca server.crt library
 - It starts once the queries that are going through a whole collection
   one document at a time have ended, and the results that still read
   documents were fetched; queries that start meanwhile do not
-  hold it up (decision `collection-pieces`).
+  hold it up (decision `collection-pieces`). A result nobody has read
+  from for five minutes no longer holds it up either.
+- It is **refused**, with an error that says why, while a transaction is
+  open on the database, while a streamed transformation reads it, or
+  while a query runs that opens documents by an address it builds itself
+  ([Naming documents and collections](collections.md#naming-documents-and-collections)).
+  Try again when that has ended.
 - Exit code 0 on success, 2 with the error on standard error.
 
 A [backup](backups.md) is the same packed copy, kept aside in the data

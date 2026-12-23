@@ -109,7 +109,10 @@ Why these values, and what each costs:
 - **Memory per query: keep 2 GiB.** Typical queries on an edition or a
   dictionary hold a few megabytes. 2 GiB leaves room for large reports
   over a whole corpus and for reading an XML file of about 280 MB with
-  `doc()`. If a legitimate query fails with `urdr:LIMT0001`, raise it:
+  `doc()`. A query that sorts or returns more stored documents than fit
+  does not fail; it gets slower
+  ([Searching collections](collections.md#which-lookups-stay-fast)).
+  If a legitimate query fails with `urdr:LIMT0001`, raise the limit:
   the total stays at `query_memory_total` whatever you pick, so a larger
   number only lets fewer such queries run at once.
 - **Memory for all queries: keep the default.** Half the machine's
