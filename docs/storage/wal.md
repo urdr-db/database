@@ -117,6 +117,12 @@ A failed `sync_data` poisons the log: every later call returns
 data, so retrying could report data as durable when it is not. Reopening
 the log recovers from what reached the disk.
 
+A write the disk had no room for poisons the log too. `Wal::failure` tells
+the two apart: after a write that found the disk full, nothing that was
+accepted is in doubt, and the engine opens the database again by itself
+once there is room. After any other error, or any failed sync, it leaves
+that to the administrator.
+
 ## Recovery
 
 `Wal::open` reads segments in order, starting from the first live segment

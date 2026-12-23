@@ -16,7 +16,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use urdr_io::Fs;
-use urdr_txn::Database;
+use urdr_txn::{Database, TxnError};
 
 use crate::turns::Turns;
 
@@ -26,12 +26,14 @@ use crate::turns::Turns;
 /// made a bulk load three times slower).
 const LOG_BYTES: u64 = 256 * 1024 * 1024;
 
-type Running = Pin<Box<dyn Future<Output = ()>>>;
+type Running = Pin<Box<dyn Future<Output = Result<(), TxnError>>>>;
 
 /// The checkpoint that runs, if one does.
 #[derive(Default)]
 pub(crate) struct Checkpoints {
     running: RefCell<Option<Running>>,
+    /// How the last one ended, until somebody asked.
+    ended: RefCell<Option<Result<(), TxnError>>>,
     turns: Turns,
     going: Cell<bool>,
 }
@@ -40,6 +42,13 @@ impl Checkpoints {
     /// Whether one runs.
     pub(crate) fn is_going(&self) -> bool {
         self.going.get()
+    }
+
+    /// How the last checkpoint ended, once for each. A failed one is safe
+    /// to skip: the log still holds every change, and the next one tries
+    /// again.
+    pub(crate) fn ended(&self) -> Option<Result<(), TxnError>> {
+        self.ended.take()
     }
 
     /// Counts a job that took `time`.
@@ -54,11 +63,7 @@ impl Checkpoints {
             return;
         }
         let db = db.clone();
-        // A failed checkpoint is safe to skip: the log still holds every
-        // change, and the next one tries again.
-        *self.running.borrow_mut() = Some(Box::pin(async move {
-            let _ = db.write_checkpoint().await;
-        }));
+        *self.running.borrow_mut() = Some(Box::pin(async move { db.write_checkpoint().await }));
         self.going.set(true);
     }
 
@@ -66,9 +71,10 @@ impl Checkpoints {
     fn poll(&self, cx: &mut Context<'_>) {
         let mut running = self.running.borrow_mut();
         if let Some(r) = running.as_mut()
-            && r.as_mut().poll(cx).is_ready()
+            && let Poll::Ready(ended) = r.as_mut().poll(cx)
         {
             *running = None;
+            self.ended.replace(Some(ended));
             self.going.set(false);
         }
     }
@@ -187,6 +193,8 @@ mod tests {
                 jobs += 1;
                 assert!(jobs < 10_000, "the checkpoint does not end");
             }
+            assert!(matches!(checkpoints.ended(), Some(Ok(()))));
+            assert!(checkpoints.ended().is_none());
             // What the jobs logged counts for the next one.
             assert!(db.log_since_checkpoint() > 0);
             // Alone, with nothing else to log, it leaves nothing.

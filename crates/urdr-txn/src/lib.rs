@@ -35,6 +35,7 @@ pub use error::{Result, TxnError};
 pub use gc::GcStats;
 pub use rebuild::Rebuild;
 pub use txn::{Snapshot, Txn};
+pub use urdr_wal::Failure as LogFailure;
 pub use vtree::{VERSION_HEADER, VTree, prefix_end};
 
 /// A source of wall-clock time, so creation and change times are

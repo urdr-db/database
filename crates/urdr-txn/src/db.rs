@@ -16,7 +16,7 @@ use urdr_bufmgr::{BufferConfig, BufferManager};
 use urdr_io::Fs;
 use urdr_storage_api::{Features, PAGE_SIZE, PageId, PageType};
 use urdr_storage_page::PageStore;
-use urdr_wal::{Wal, WalConfig};
+use urdr_wal::{Failure as LogFailure, Wal, WalConfig};
 
 use crate::error::{Result, TxnError, corrupt};
 use crate::pages::{
@@ -394,6 +394,12 @@ impl<F: Fs + Clone> Database<F> {
     /// be to collect.
     pub fn undo_pages_begun(&self) -> u64 {
         self.inner.state.borrow().undo_seq
+    }
+
+    /// Why the database takes no more writes until it is opened again: a
+    /// flush of its log failed. `None` while it works.
+    pub fn log_failure(&self) -> Option<LogFailure> {
+        self.inner.trees.wal().failure()
     }
 
     /// Checkpoints if at least `log_bytes` were logged since the last

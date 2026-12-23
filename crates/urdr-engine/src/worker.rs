@@ -25,6 +25,10 @@
 //! opens it again, which swaps the copy in. It does so at a moment when
 //! nobody is in the middle of something that closing the database would
 //! end, such as an open transaction or a read between two batches.
+//!
+//! When the log could not be flushed, or the thread ended, the worker says
+//! so ([`Worker::failure`]), and [`crate::reopen`] opens the database again
+//! once that can help. Reads go on until then.
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -33,14 +37,16 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use urdr_catalog::Catalog;
 use urdr_io::PoolFs;
-use urdr_txn::{CompactStats, CopyChanges, CopyFiles, Database, DbConfig, SystemClock, TxnError};
+use urdr_txn::{
+    CompactStats, CopyChanges, CopyFiles, Database, DbConfig, LogFailure, SystemClock, TxnError,
+};
 
 use crate::checkpoints::Checkpoints;
 use crate::error::EngineError;
@@ -76,6 +82,91 @@ pub(crate) const BUILD_IDLE: Duration = Duration::from_secs(300);
 /// It is removed once the copy has been swapped in, and whatever an
 /// interrupted copy left there is removed before the next one starts.
 pub(crate) const COMPACT_DIR: &str = "compact";
+
+/// Free disk space a database that ran out of it needs before it is
+/// opened again, beside room for the log that is replayed then: two new
+/// log segments and some for the pages that change.
+const REOPEN_SPACE: u64 = 64 << 20;
+
+/// Why a database takes no more writes until it is opened again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// Its disk is full. It can be opened again with this many bytes free.
+    DiskFull {
+        /// Bytes that must be free.
+        needs: u64,
+    },
+    /// Its disk failed a write. What reached the disk is not known, so
+    /// opening it again is left to the administrator.
+    Disk,
+    /// Its thread ended: a job panicked, or the database could not be
+    /// opened after a compaction.
+    Stopped,
+}
+
+/// Sets [`Failure::Stopped`] when its thread ends, however that happens.
+struct Ended(Arc<OnceLock<Failure>>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let _ = self.0.set(Failure::Stopped);
+    }
+}
+
+/// The thread's own work between jobs. Nobody waits for its result, so a
+/// failure goes to the log: once, until the same work succeeds again.
+struct Background<'a> {
+    dir: &'a Path,
+    failing: std::collections::BTreeSet<&'static str>,
+}
+
+impl Background<'_> {
+    fn note<T, E: std::fmt::Display>(&mut self, what: &'static str, result: Result<T, E>) {
+        let database = self.dir.display();
+        match result {
+            Ok(_) => {
+                if self.failing.remove(what) {
+                    tracing::info!("database in {database}: {what} works again");
+                }
+            }
+            Err(e) => {
+                if self.failing.insert(what) {
+                    tracing::warn!(
+                        "database in {database}: {what} failed and will be tried again: {e}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Records and logs a failure of the database's log, once. Returns whether
+/// it has failed.
+fn log_failed(ctx: &Ctx, dir: &Path, failure: &OnceLock<Failure>) -> bool {
+    let Some(cause) = ctx.db.log_failure() else {
+        return false;
+    };
+    let needs = ctx.db.log_since_checkpoint().saturating_add(REOPEN_SPACE);
+    let why = match cause {
+        LogFailure::DiskFull => Failure::DiskFull { needs },
+        LogFailure::Disk(_) => Failure::Disk,
+    };
+    if failure.set(why).is_ok() {
+        let database = dir.display();
+        match cause {
+            LogFailure::DiskFull => tracing::error!(
+                "database in {database}: the disk is full. Writes are refused, reads go on. \
+                 It takes writes again by itself once {} MB are free",
+                needs.div_ceil(1_000_000)
+            ),
+            LogFailure::Disk(kind) => tracing::error!(
+                "database in {database}: a write to the disk failed ({kind}). Writes are \
+                 refused, reads go on. Check the disk, then restart the server"
+            ),
+        }
+    }
+    true
+}
 
 /// What a job sees: the open database and its catalog.
 pub(crate) struct Ctx {
@@ -240,9 +331,24 @@ pub(crate) struct Worker {
     thread: Mutex<Option<JoinHandle<()>>>,
     /// Wakes the thread, which may wait for the disk and not for jobs.
     wake: Thread,
+    failure: Arc<OnceLock<Failure>>,
 }
 
 impl Worker {
+    /// Why the database takes no more writes, or `None` while it does.
+    /// Reading a database whose disk failed still works, unless it is
+    /// [`Failure::Stopped`].
+    pub(crate) fn failure(&self) -> Option<Failure> {
+        self.failure.get().copied()
+    }
+
+    /// Marks the database as failed, which a test cannot make a real disk
+    /// do.
+    #[cfg(test)]
+    pub(crate) fn fail(&self, failure: Failure) {
+        assert!(self.failure.set(failure).is_ok(), "failed already");
+    }
+
     /// Starts a thread for the database in `dir` and waits until it is
     /// open.
     /// `cache_pages` is the most pages its buffer manager keeps in memory;
@@ -258,10 +364,19 @@ impl Worker {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), EngineError>>(1);
         let fs = fs.clone();
         let thread_dir = dir.to_path_buf();
+        let failure = Arc::new(OnceLock::new());
+        let failed = Arc::clone(&failure);
         let thread = thread::Builder::new()
             .name(format!("urdr-db {}", dir.display()))
             .stack_size(DATABASE_THREAD_STACK)
             .spawn(move || {
+                // Dropped last, when the database's files are closed.
+                let ended = Ended(failed);
+                let failed = &ended.0;
+                let mut background = Background {
+                    dir: &thread_dir,
+                    failing: std::collections::BTreeSet::new(),
+                };
                 urdr_xq_exec::set_thread_stack(DATABASE_THREAD_STACK);
                 let mut ctx = match block_on(open_database(
                     &fs,
@@ -301,6 +416,9 @@ impl Worker {
                     if let Some(s) = &switching {
                         wait = wait.min(s.until.saturating_duration_since(Instant::now()));
                     }
+                    if let Some(ended) = ctx.checkpoints.ended() {
+                        background.note("a checkpoint", ended);
+                    }
                     let received = jobs_rx.recv_timeout(wait);
                     ctx.doc_reads.expire();
                     ctx.pins.expire();
@@ -313,17 +431,26 @@ impl Worker {
                             // Large documents stored in batches get their
                             // full-text and range entries now; a failure
                             // leaves them waiting for the next job.
-                            if ctx.txns.is_empty() {
+                            if !log_failed(&ctx, &thread_dir, failed) && ctx.txns.is_empty() {
                                 let pending = ctx.catalog.index_pending();
-                                let _ = block_on(ctx.checkpoints.beside(pending));
+                                background.note(
+                                    "indexing stored documents",
+                                    block_on(ctx.checkpoints.beside(pending)),
+                                );
                             }
                             let took = began.elapsed();
                             ctx.turns.ran(took);
                             ctx.cleaning.ran(took);
                             ctx.checkpoints.ran(took);
                             // What fails is tried again after later changes.
-                            let _ = block_on(ctx.checkpoints.beside(ctx.cleaning.piece(&ctx.db)));
-                            block_on(ctx.checkpoints.after_job(&ctx.db));
+                            if !log_failed(&ctx, &thread_dir, failed) {
+                                let piece = ctx.cleaning.piece(&ctx.db);
+                                background.note(
+                                    "collecting old versions",
+                                    block_on(ctx.checkpoints.beside(piece)),
+                                );
+                                block_on(ctx.checkpoints.after_job(&ctx.db));
+                            }
                             if ctx.copies.all_changes_left() > missing {
                                 thread::sleep(ctx.copies.pause_after(took));
                             }
@@ -333,9 +460,15 @@ impl Worker {
                         }
                         Ok(Msg::Switch(s)) => switching = Some(s),
                         Err(mpsc::RecvTimeoutError::Timeout) if ctx.cleaning.is_going() => {
-                            let _ = block_on(ctx.checkpoints.beside(ctx.cleaning.piece(&ctx.db)));
+                            let piece = ctx.cleaning.piece(&ctx.db);
+                            background.note(
+                                "collecting old versions",
+                                block_on(ctx.checkpoints.beside(piece)),
+                            );
                             // Collecting much logs much.
-                            block_on(ctx.checkpoints.after_job(&ctx.db));
+                            if !log_failed(&ctx, &thread_dir, failed) {
+                                block_on(ctx.checkpoints.after_job(&ctx.db));
+                            }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) if ctx.checkpoints.is_going() => {
                             block_on(ctx.checkpoints.until_woken());
@@ -392,12 +525,18 @@ impl Worker {
                     }
                     // The idle work waits until the thread was idle for
                     // the whole of CHECKPOINT_IDLE.
-                    if timed_out && last_job.elapsed() >= CHECKPOINT_IDLE {
+                    if timed_out
+                        && last_job.elapsed() >= CHECKPOINT_IDLE
+                        && !log_failed(&ctx, &thread_dir, failed)
+                    {
                         // Nothing deferred costs one read of an empty
                         // tree; a failed build leaves the indexes
                         // deferred for the next try or open.
                         if last_job.elapsed() >= BUILD_IDLE {
-                            let _ = block_on(ctx.catalog.build_value_indexes());
+                            background.note(
+                                "building deferred value indexes",
+                                block_on(ctx.catalog.build_value_indexes()),
+                            );
                         }
                         if ctx.db.log_since_checkpoint() > 0 {
                             ctx.checkpoints.begin_after(&ctx.db, 1);
@@ -409,9 +548,17 @@ impl Worker {
                 // A checkpoint shortens recovery at the next start; the log
                 // makes it safe to skip if it fails.
                 block_on(ctx.checkpoints.go_on(true));
-                let until = Instant::now() + LAST_CLEANING;
-                let _ = block_on(ctx.db.collect_garbage_until(|_| Instant::now() >= until));
-                let _ = block_on(ctx.db.write_checkpoint());
+                if !log_failed(&ctx, &thread_dir, failed) {
+                    let until = Instant::now() + LAST_CLEANING;
+                    background.note(
+                        "collecting old versions",
+                        block_on(ctx.db.collect_garbage_until(|_| Instant::now() >= until)),
+                    );
+                    background.note(
+                        "the closing checkpoint",
+                        block_on(ctx.db.write_checkpoint()),
+                    );
+                }
             })
             .map_err(|e| storage_error(format!("cannot start a database thread: {e}")))?;
         let opened = ready_rx
@@ -430,6 +577,7 @@ impl Worker {
             jobs: Mutex::new(Some(jobs_tx)),
             wake: thread.thread().clone(),
             thread: Mutex::new(Some(thread)),
+            failure,
         })
     }
 
