@@ -8,7 +8,9 @@ A compaction or a backup builds every tree of its copy with
 `btree::BulkLoad`: the records arrive in key order, each page is filled
 to 90%, written once, and nothing about it is logged. The levels above
 the leaves are built the same way, and the top page becomes the tree's
-root. Every other change to a tree is still logged first.
+root. Every other change to a tree is still logged first. (Since decision
+`online-compaction`, no change to the copy's trees is: what changed while
+it was made is put in unlogged too, before the same checkpoint.)
 
 Why it is safe: nothing reads the copy before `copy_files` has
 checkpointed it, which writes every page back and syncs the data file.

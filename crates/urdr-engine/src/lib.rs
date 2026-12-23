@@ -221,6 +221,14 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// Makes the backups and compactions that run end with an error, and
+    /// later ones fail: for a server that shuts down, which would otherwise
+    /// wait minutes for them. The databases are as they were, and nothing
+    /// is left of the copies.
+    pub fn end_copies(&self) {
+        self.resources.end_copies();
+    }
+
     /// Opens the engine whose databases live under `root`, creating the
     /// directory if needed. Every database in it is opened, and recovered
     /// if the last run crashed. Only one engine may use a directory at a

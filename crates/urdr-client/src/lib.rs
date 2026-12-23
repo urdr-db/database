@@ -890,9 +890,10 @@ impl Client {
 
     /// Compacts a database: the server copies the newest version of every
     /// record, packed, into fresh files that replace the old ones, so the
-    /// files shrink to what the data needs (decision 77). Writes to the
-    /// database wait meanwhile. Needs `manage` on the database. Returns the
-    /// records copied and the data file's size before and after.
+    /// files shrink to what the data needs (decision 77). Reads and writes
+    /// go on meanwhile. Refused while a transaction is open. Needs `manage`
+    /// on the database. Returns the records copied and the data file's size
+    /// before and after.
     pub async fn compact_database(
         &mut self,
         name: &str,
@@ -1120,8 +1121,7 @@ impl Client {
 
     /// Backs up a database into the server's backups folder: a packed
     /// copy of its newest committed data, taken at one moment (decision
-    /// `database-backup`). Writes to the database wait meanwhile; reads go
-    /// on. Needs `manage` on the database. Fails with `urdr:NIMP0001` when
+    /// `database-backup`). Reads and writes go on meanwhile. Needs `manage` on the database. Fails with `urdr:NIMP0001` when
     /// the server keeps no backups.
     pub async fn backup_database(&mut self, name: &str) -> Result<v1::BackupInfo, ClientError> {
         let message = Message::BackupDatabase(v1::BackupDatabase { name: name.into() });

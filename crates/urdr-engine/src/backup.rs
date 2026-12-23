@@ -736,8 +736,8 @@ fn remove_backup(dir: &Path) -> Result<(), EngineError> {
 impl Session {
     /// Backs up a database into the backups folder (decision
     /// `database-backup`): a packed copy of its newest committed data,
-    /// taken at one moment. Writes to the database wait meanwhile; reads go
-    /// on. Needs `manage` on the database.
+    /// taken at one moment. Reads and writes go on meanwhile (decision
+    /// `copy-in-pieces`). Needs `manage` on the database.
     ///
     /// # Errors
     /// `urdr:PERM0001` without `manage`, `urdr:RES0001` if the database

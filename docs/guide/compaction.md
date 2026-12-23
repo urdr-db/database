@@ -25,8 +25,8 @@ Decision `compaction-schedule`:
 | After a big import | When `urdr import` stored **16 MB of XML or more**, and the user has `manage` on the database. |
 
 `urdr import --compact` compacts after any import; `--no-compact` never
-does. Urdr does not compact on its own when idle, so pauses only happen
-when someone chose them.
+does. Urdr does not compact on its own when idle, so the extra work only
+happens when someone chose it.
 
 ```sh
 URDR_PASSWORD=... urdr compact --ca server.crt library
@@ -40,17 +40,22 @@ URDR_PASSWORD=... urdr compact --ca server.crt library
 - **Memory**: up to 128 MiB for the copy's pages, on top of the
   database's own page cache (`--cache-size`). The copy fills each page
   once and never reads it again, so it needs no larger cache.
-- **Writes wait** until it finishes; **queries go on**.
-- It starts once the queries that are going through a whole collection
-  one document at a time have ended, and the results that still read
-  documents were fetched; queries that start meanwhile do not
-  hold it up (decision `collection-pieces`). A result nobody has read
-  from for five minutes no longer holds it up either.
-- It is **refused**, with an error that says why, while a transaction is
-  open on the database, while a streamed transformation reads it, or
-  while a query runs that opens documents by an address it builds itself
-  ([Naming documents and collections](collections.md#naming-documents-and-collections)).
-  Try again when that has ended.
+- **Queries and changes go on** while the copy is made, a little more
+  slowly. What changes meanwhile is added to the copy. Only at the end,
+  when the new files take the place of the old ones, requests wait for a
+  moment: about a tenth of a second for 1 GB of XML in our test (decision
+  `online-compaction`).
+- That moment has to be **quiet**: no open transaction, no backup under
+  way, no query that is still going through a collection, no result that
+  still reads documents. (A result nobody has read from for five minutes
+  no longer counts.) The compaction waits for it. If none comes for
+  **10 minutes**, it stops with an error, throws the copy away, and leaves
+  the database as it was. Try again at a quieter time.
+- It is **refused at once** while a transaction is open, because that is
+  most often your own.
+- Beside someone who saves large documents without a break it takes
+  several times longer, because it gets about a fifth of the database's
+  time, and the wait at the end can take a few seconds.
 - Exit code 0 on success, 2 with the error on standard error.
 
 A [backup](backups.md) is the same packed copy, kept aside in the data

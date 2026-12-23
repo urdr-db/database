@@ -18,16 +18,20 @@
 //! idle for [`CHECKPOINT_IDLE`] after any change. Idle for [`BUILD_IDLE`],
 //! it also builds the value indexes a bulk import left deferred.
 //!
-//! A compaction (decision 77) also runs between jobs: the thread copies
-//! its database into [`COMPACT_DIR`], closes it, and opens it again, which
-//! swaps the copy in. It waits for the reads that are between two
-//! batches, whose snapshots closing the database would end.
+//! A compaction (decision 77) copies the database into [`COMPACT_DIR`]
+//! while jobs go on ([`crate::compact`], decision `online-compaction`). At
+//! the end the thread puts the copy in place ([`Switch`]): between two
+//! jobs it reads the last changes for the copy, closes the database and
+//! opens it again, which swaps the copy in. It does so at a moment when
+//! nobody is in the middle of something that closing the database would
+//! end, such as an open transaction or a read between two batches.
 
 use std::cell::RefCell;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
@@ -36,7 +40,7 @@ use std::time::{Duration, Instant};
 
 use urdr_catalog::Catalog;
 use urdr_io::PoolFs;
-use urdr_txn::{CompactStats, Database, DbConfig, SystemClock};
+use urdr_txn::{CompactStats, CopyChanges, CopyFiles, Database, DbConfig, SystemClock, TxnError};
 
 use crate::error::EngineError;
 use crate::keys::XQueryKeys;
@@ -96,7 +100,7 @@ pub(crate) struct Ctx {
     /// `late-reads`).
     pub(crate) pins: crate::late::Pins,
     /// Copies of the database being read for backups (decision
-    /// `copy-in-pieces`).
+    /// `copy-in-pieces`) and compactions.
     pub(crate) copies: crate::copies::OpenCopies,
     /// How long the jobs of those copies may take.
     pub(crate) turns: crate::turns::Turns,
@@ -113,8 +117,99 @@ type Job = Box<dyn for<'a> FnOnce(&'a Ctx) -> LocalFuture<'a, ()> + Send>;
 enum Msg {
     /// Run a job.
     Job(Job),
-    /// Compact the database and send back what it copied.
-    Compact(mpsc::SyncSender<Result<CompactStats, EngineError>>),
+    /// Put a compaction's copy in place of the database.
+    Switch(Switch),
+}
+
+/// The end of a compaction: its thread has written the copy, and asks the
+/// database's thread to put it in place.
+pub(crate) struct Switch {
+    /// The copy's number among [`Ctx::copies`].
+    pub(crate) copy: u64,
+    /// How long to wait for a quiet moment.
+    pub(crate) until: Instant,
+    /// Do not wait on once more changes than this are missing in the copy.
+    pub(crate) most_changes: usize,
+    /// Whether reads fetch in one job each while it waits, so that sooner
+    /// or later none is left between two batches.
+    pub(crate) hold: bool,
+    /// The last changes go here. The database takes no jobs from then
+    /// until the copy is in place.
+    pub(crate) changes: mpsc::SyncSender<CopyChanges>,
+    /// The finished copy comes from here; the channel closes if it could
+    /// not be finished.
+    pub(crate) copied: mpsc::Receiver<CopyFiles>,
+    /// The outcome.
+    pub(crate) outcome: mpsc::SyncSender<Switched>,
+}
+
+/// The files that a compaction's copy replaced, kept open. The system
+/// frees a file's space when nobody has it open any more. For a few
+/// gigabytes that takes about a second, in which other reads and writes of
+/// the disk wait too, so the compaction's thread frees them a piece at a
+/// time ([`free`](Self::free)), not the database's.
+#[derive(Debug)]
+pub(crate) struct OldFiles {
+    open: Vec<std::fs::File>,
+}
+
+impl OldFiles {
+    /// Keeps the files in `dir` open: none where a file cannot be replaced
+    /// while it is open, and none that cannot be opened. Those are freed at
+    /// once.
+    fn keep(dir: &Path) -> Self {
+        let mut open = Vec::new();
+        if cfg!(unix)
+            && let Ok(entries) = std::fs::read_dir(dir)
+        {
+            for path in entries.flatten().map(|e| e.path()) {
+                if path.is_file() {
+                    open.extend(std::fs::File::options().write(true).open(path));
+                }
+            }
+        }
+        Self { open }
+    }
+
+    /// Frees the space of those files that have no name any more, which
+    /// nobody can open again, a piece at a time.
+    pub(crate) fn free(self) {
+        #[cfg(unix)]
+        for file in &self.open {
+            use std::os::unix::fs::MetadataExt;
+            const PIECE: u64 = 16 << 20;
+            let Ok(about) = file.metadata() else {
+                continue;
+            };
+            if about.nlink() != 0 {
+                continue;
+            }
+            let mut len = about.len();
+            while len > 0 {
+                len = len.saturating_sub(PIECE);
+                // What fails here is freed when the file is closed.
+                if file.set_len(len).and_then(|()| file.sync_all()).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        drop(self.open);
+    }
+}
+
+/// What came of a [`Switch`].
+pub(crate) enum Switched {
+    /// The copy is the database now. [`OldFiles::free`] what comes with it,
+    /// on a thread that nobody waits for.
+    Done(OldFiles),
+    /// There was no quiet moment, for this reason; ask again.
+    NotYet(EngineError),
+    /// More changes are missing in the copy than [`Switch::most_changes`].
+    TooMany,
+    /// The compaction is over without a switch. The database goes on as it
+    /// was, unless the error says that it could not be opened again.
+    Failed(EngineError),
 }
 
 /// How a database thread opens its database.
@@ -123,6 +218,9 @@ pub(crate) enum Open {
     Create([u8; 16]),
     /// Open an existing database, recovering from a crash if needed.
     Existing,
+    /// Open a database again after a compaction, which jobs wait for: a
+    /// value index left deferred stays so until the thread is idle.
+    Again,
 }
 
 /// A handle to a database thread. Dropping the last handle stops the
@@ -133,6 +231,11 @@ pub(crate) struct Worker {
     /// database dropped and created again under the same name is told
     /// apart from the old one, whose document IDs it may reuse.
     pub(crate) incarnation: u64,
+    /// Held by the compaction that runs. When the last one that succeeded
+    /// began, and what it did.
+    pub(crate) compacting: Mutex<Option<(Instant, CompactStats)>>,
+    /// Set when backups and compactions are to end.
+    ending: AtomicBool,
     dir: PathBuf,
     jobs: Mutex<Option<mpsc::Sender<Msg>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -176,10 +279,8 @@ impl Worker {
                     }
                 };
                 let mut last_job = Instant::now();
-                // Compactions asked for while queries' reads waited for
-                // their next batches: they run once those reads are done.
-                let mut waiting: Vec<mpsc::SyncSender<Result<CompactStats, EngineError>>> =
-                    Vec::new();
+                // A compaction's switch waiting for a quiet moment.
+                let mut switching: Option<Switch> = None;
                 loop {
                     // Idle transactions are rolled back before waiting, not
                     // after a job arrived: a step that reached the thread
@@ -189,13 +290,16 @@ impl Worker {
                     // holds every change, and the next one tries again.
                     // Wakes up in time to roll back an open transaction
                     // that was idle too long.
-                    let wait = if ctx.cleaning.is_going() {
+                    let mut wait = if ctx.cleaning.is_going() {
                         Duration::ZERO
                     } else {
                         ctx.txns
                             .next_timeout()
                             .map_or(CHECKPOINT_IDLE, |t| t.min(CHECKPOINT_IDLE))
                     };
+                    if let Some(s) = &switching {
+                        wait = wait.min(s.until.saturating_duration_since(Instant::now()));
+                    }
                     let received = jobs_rx.recv_timeout(wait);
                     ctx.doc_reads.expire();
                     ctx.pins.expire();
@@ -222,12 +326,7 @@ impl Worker {
                             ctx.txns.touch_used();
                             last_job = Instant::now();
                         }
-                        Ok(Msg::Compact(reply)) => match cannot_compact(&ctx) {
-                            Some(e) => {
-                                let _ = reply.send(Err(e));
-                            }
-                            None => waiting.push(reply),
-                        },
+                        Ok(Msg::Switch(s)) => switching = Some(s),
                         Err(mpsc::RecvTimeoutError::Timeout) if ctx.cleaning.is_going() => {
                             let _ = block_on(ctx.cleaning.piece(&ctx.db));
                             // Collecting much logs much.
@@ -238,58 +337,40 @@ impl Worker {
                         Err(mpsc::RecvTimeoutError::Timeout) => timed_out = true,
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-                    // A compaction closes the database, which would end
-                    // the snapshots of the reads waiting for batches: it
-                    // waits for them, and new reads meanwhile leave none
-                    // open (decision `caller-thread-decode`). So it does
-                    // for queries that read their collections as they come
-                    // to them (decision `collection-pieces`), and for
-                    // backups (decision `copy-in-pieces`). Those can take
-                    // minutes, so reads go on in batches beside them.
-                    let copied = !ctx.copies.is_empty();
-                    ctx.doc_reads.hold(!waiting.is_empty() && !copied);
-                    if !waiting.is_empty()
-                        && !copied
-                        && ctx.doc_reads.is_empty()
-                        && ctx.pins.none_for(PinFor::Pieces)
-                        && ctx.pins.none_for(PinFor::Results)
-                    {
-                        ctx.doc_reads.hold(false);
-                        let mut replies = std::mem::take(&mut waiting).into_iter();
-                        let Some(reply) = replies.next() else {
+                    if let Some(s) = switching.take() {
+                        if ctx.copies.changes_left(s.copy) > s.most_changes {
+                            let _ = s.outcome.send(Switched::TooMany);
                             continue;
-                        };
-                        // A transaction or a streamed read may have begun
-                        // while the compaction waited.
-                        let result = if let Some(e) = cannot_compact(&ctx) {
-                            Err(e)
-                        } else {
-                            let (reopened, result) = block_on(compact(
-                                &fs,
-                                &thread_dir,
-                                ctx,
-                                cache_pages,
-                                build_threads,
-                            ));
-                            match reopened {
-                                Some(c) => ctx = c,
-                                // The database could not be opened again;
-                                // queued jobs fail as if the thread stopped,
-                                // and the next start tries again.
-                                None => {
-                                    let _ = reply.send(result);
-                                    return;
-                                }
-                            }
-                            result
-                        };
-                        // Several asked while the reads finished: the one
-                        // compaction answers them all.
-                        for other in replies {
-                            let _ = other.send(result.clone());
                         }
-                        let _ = reply.send(result);
-                        continue;
+                        match not_quiet(&ctx) {
+                            None => {
+                                match block_on(switch(
+                                    &fs,
+                                    &thread_dir,
+                                    ctx,
+                                    s,
+                                    cache_pages,
+                                    build_threads,
+                                )) {
+                                    Some(c) => ctx = c,
+                                    // The database could not be opened
+                                    // again; queued jobs fail as if the
+                                    // thread stopped, and the next start
+                                    // tries again.
+                                    None => return,
+                                }
+                                continue;
+                            }
+                            Some(why) if Instant::now() >= s.until => {
+                                let _ = s.outcome.send(Switched::NotYet(why));
+                            }
+                            Some(_) => {
+                                // A backup can take minutes, so reads go
+                                // on in batches beside it.
+                                ctx.doc_reads.hold(s.hold && ctx.copies.len() < 2);
+                                switching = Some(s);
+                            }
+                        }
                     }
                     // The idle work waits until the thread was idle for
                     // the whole of CHECKPOINT_IDLE.
@@ -321,13 +402,30 @@ impl Worker {
             let _ = thread.join();
             return Err(e);
         }
-        static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static OPENED: AtomicU64 = AtomicU64::new(0);
         Ok(Self {
-            incarnation: OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            incarnation: OPENED.fetch_add(1, Ordering::Relaxed),
+            compacting: Mutex::new(None),
+            ending: AtomicBool::new(false),
             dir: dir.to_path_buf(),
             jobs: Mutex::new(Some(jobs_tx)),
             thread: Mutex::new(Some(thread)),
         })
+    }
+
+    /// Makes the backups and compactions that run end with an error, and
+    /// later ones fail, so that nobody waits minutes for them to finish.
+    /// Does not wait until they have.
+    pub(crate) fn end_copies(&self) {
+        self.ending.store(true, Ordering::Relaxed);
+    }
+
+    /// An error when backups and compactions are to end.
+    pub(crate) fn check_goes_on(&self) -> Result<(), EngineError> {
+        if self.ending.load(Ordering::Relaxed) {
+            return Err(storage_error("the database is being closed"));
+        }
+        Ok(())
     }
 
     /// The database directory.
@@ -367,14 +465,11 @@ impl Worker {
         Ok(rx)
     }
 
-    /// Compacts the database between jobs and waits until the copy is
-    /// swapped in (decision 77). Jobs queued meanwhile run afterwards, on
-    /// the compacted database.
-    pub(crate) fn compact(&self) -> Result<CompactStats, EngineError> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        self.send(Msg::Compact(tx))?;
-        rx.recv()
-            .unwrap_or_else(|_| Err(storage_error("the database thread stopped")))
+    /// Asks for a compaction's copy to be put in place. The outcome comes
+    /// through the channels of `switch`; jobs queued meanwhile run
+    /// afterwards, on the compacted database.
+    pub(crate) fn switch(&self, switch: Switch) -> Result<(), EngineError> {
+        self.send(Msg::Switch(switch))
     }
 
     fn send(&self, msg: Msg) -> Result<(), EngineError> {
@@ -390,12 +485,15 @@ impl Worker {
     }
 
     /// Stops the thread after its queued jobs and waits for it, so the
-    /// database's files are closed when this returns.
+    /// database's files are closed when this returns. A compaction that
+    /// runs ends too, and has removed its copy.
     pub(crate) fn stop(&self) {
+        self.end_copies();
         drop(self.jobs.lock().unwrap_or_else(|e| e.into_inner()).take());
         if let Some(t) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = t.join();
         }
+        drop(self.compacting.lock().unwrap_or_else(|e| e.into_inner()));
     }
 }
 
@@ -405,25 +503,30 @@ impl Drop for Worker {
     }
 }
 
-/// Why the database cannot be compacted now, if it cannot: compacting
-/// closes it, which would roll the open transactions back and end the
-/// snapshots of streamed reads and of queries that read documents late.
-fn cannot_compact(ctx: &Ctx) -> Option<EngineError> {
-    if !ctx.txns.is_empty() {
-        Some(storage_error(
-            "the database cannot be compacted while a transaction is open",
-        ))
+/// Why a compaction's copy cannot take the place of the database now, if
+/// it cannot: that closes the database, which would roll open transactions
+/// back and end the snapshots of reads that are not finished.
+fn not_quiet(ctx: &Ctx) -> Option<EngineError> {
+    let why = if !ctx.txns.is_empty() {
+        "a transaction is open"
     } else if !ctx.reads.is_empty() {
-        Some(storage_error(
-            "the database cannot be compacted while a streamed transformation reads it",
-        ))
+        "a streamed transformation reads it"
     } else if !ctx.pins.none_for(PinFor::Late) {
-        Some(storage_error(
-            "the database cannot be compacted while a query that reads documents late runs",
-        ))
+        "a query that reads documents late runs"
+    } else if !ctx.pins.none_for(PinFor::Pieces) {
+        "a query that reads a collection piece by piece runs"
+    } else if !ctx.pins.none_for(PinFor::Results) {
+        "the result of a query is still being read"
+    } else if !ctx.doc_reads.is_empty() {
+        "a query reads documents"
+    } else if ctx.copies.len() > 1 {
+        "a backup copies it"
     } else {
-        None
-    }
+        return None;
+    };
+    Some(storage_error(format!(
+        "the database cannot be compacted while {why}"
+    )))
 }
 
 /// The settings a database is opened with: the buffer manager keeps at
@@ -443,9 +546,10 @@ async fn open_database(
 ) -> Result<Ctx, EngineError> {
     let config = db_config(cache_pages);
     let creating = matches!(open, Open::Create(_));
+    let again = matches!(open, Open::Again);
     let db = match open {
         Open::Create(id) => Database::create(fs, dir, id, config).await,
-        Open::Existing => Database::open(fs, dir, config).await,
+        Open::Existing | Open::Again => Database::open(fs, dir, config).await,
     }
     .map_err(|e| storage_error(format!("database in {}: {e}", dir.display())))?;
     // Opening finished any swap, so what is left of a copy is not needed.
@@ -458,9 +562,14 @@ async fn open_database(
         let version = crate::format::version_of(&db, dir).await?;
         crate::format::check(version, crate::DATA_FORMAT_VERSION, dir)?;
     }
-    let catalog = Catalog::open_with_threads(&db, Rc::new(SystemClock), build_threads)
-        .await
-        .map_err(|e| storage_error(format!("catalog in {}: {e}", dir.display())))?;
+    let clock = Rc::new(SystemClock);
+    let opened = if again {
+        Catalog::open_unbuilt(&db, clock, build_threads).await
+    } else {
+        Catalog::open_with_threads(&db, clock, build_threads).await
+    };
+    let catalog =
+        opened.map_err(|e| storage_error(format!("catalog in {}: {e}", dir.display())))?;
     // Key expressions of declared indexes are XQuery (decision 51).
     catalog.set_key_evaluator(Rc::new(XQueryKeys::default()));
     Ok(Ctx {
@@ -496,43 +605,72 @@ pub(crate) fn copy_pages(cache_pages: usize) -> usize {
     cache_pages.min(DbConfig::default().buffer.capacity)
 }
 
-/// Copies the database into [`COMPACT_DIR`], closes it and opens it
-/// again, which swaps the copy in. Returns the database to go on with,
-/// or `None` if it could not be opened again, and the outcome.
-async fn compact(
+/// Puts a compaction's copy in place of the database: reads the last
+/// changes for it, waits until the compaction's thread has finished it,
+/// closes the database and opens it again, which swaps the copy in.
+/// Returns the database to go on with, or `None` if it could not be opened
+/// again.
+async fn switch(
     fs: &PoolFs,
     dir: &Path,
     ctx: Ctx,
+    s: Switch,
     cache_pages: usize,
     build_threads: usize,
-) -> (Option<Ctx>, Result<CompactStats, EngineError>) {
-    let target = dir.join(COMPACT_DIR);
-    let prepared = remove_copy(dir).and_then(|()| {
-        std::fs::create_dir(&target)
-            .map_err(|e| storage_error(format!("{}: {e}", target.display())))
-    });
-    if let Err(e) = prepared {
-        return (Some(ctx), Err(e));
-    }
-    let copied = ctx
-        .db
-        .compact_into(fs, &target, db_config(copy_pages(cache_pages)))
-        .await
-        .map_err(|e| storage_error(format!("compacting {}: {e}", dir.display())));
-    let stats = match copied {
-        Ok(stats) => stats,
-        // The database stays as it was and takes transactions again.
+) -> Option<Ctx> {
+    let error = |e: TxnError| storage_error(format!("compacting {}: {e}", dir.display()));
+    let mut reader = match ctx.copies.take(s.copy) {
+        Ok(reader) => reader,
         Err(e) => {
-            let _ = remove_copy(dir);
-            return (Some(ctx), Err(e));
+            let _ = s.outcome.send(Switched::Failed(e));
+            return Some(ctx);
         }
+    };
+    let failed = match reader.last_changes().await {
+        Err(TxnError::Busy(why)) => {
+            ctx.copies.put(s.copy, reader);
+            let _ = s.outcome.send(Switched::NotYet(error(TxnError::Busy(why))));
+            return Some(ctx);
+        }
+        Err(e) => Some(error(e)),
+        Ok(changes) => {
+            // The compaction's thread puts them into the copy.
+            let copied = match s.changes.send(changes) {
+                Ok(()) => s.copied.recv().ok(),
+                Err(_) => None,
+            };
+            match copied {
+                Some(copy) => ctx.db.use_copy(fs, &copy).await.err().map(error),
+                None => Some(storage_error("the copy could not be finished")),
+            }
+        }
+    };
+    drop(reader);
+    ctx.copies.close(s.copy);
+    ctx.doc_reads.hold(false);
+    // If what marks the copy cannot be taken back, the database is opened
+    // again as after a success: that swaps the copy in, or goes on as is.
+    let failed = match failed {
+        Some(e) if ctx.db.go_on_without_copy(fs).await.is_ok() => {
+            let _ = remove_copy(dir);
+            let _ = s.outcome.send(Switched::Failed(e));
+            return Some(ctx);
+        }
+        failed => failed,
     };
     // Every file must be closed before the copy's files replace them.
     drop(ctx);
-    match open_database(fs, dir, Open::Existing, cache_pages, build_threads).await {
-        Ok(ctx) => (Some(ctx), Ok(stats)),
-        Err(e) => (None, Err(e)),
-    }
+    let old = OldFiles::keep(dir);
+    let (ctx, outcome) = match open_database(fs, dir, Open::Again, cache_pages, build_threads).await
+    {
+        Ok(ctx) => (
+            Some(ctx),
+            failed.map_or(Switched::Done(old), Switched::Failed),
+        ),
+        Err(e) => (None, Switched::Failed(e)),
+    };
+    let _ = s.outcome.send(outcome);
+    ctx
 }
 
 /// Wakes a parked thread.

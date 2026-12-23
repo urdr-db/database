@@ -1715,8 +1715,8 @@ export const ResourceDoneSchema: GenMessage<ResourceDone> = /*@__PURE__*/
 /**
  * Compacts a database: copies the newest version of every record, packed,
  * into fresh files that replace the old ones, so the files shrink to what
- * the data needs. Writes to the database wait meanwhile. Needs `manage` on
- * the database. Answered with DatabaseCompacted or Error.
+ * the data needs. Reads and writes go on meanwhile. Needs `manage` on the
+ * database. Answered with DatabaseCompacted or Error.
  *
  * @generated from message urdr.ratatoskr.v1.CompactDatabase
  */

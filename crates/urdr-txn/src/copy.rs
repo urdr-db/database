@@ -14,13 +14,22 @@
 //!   its own and touches nothing of the one being read, so it can run on
 //!   another thread: pieces are plain data.
 //!
+//! A compaction must hold everything at its end, not its beginning. So the
+//! database also notes which records change while it is copied
+//! ([`Database::begin_compaction`]); the reader reads those again
+//! ([`CopyReader::changes`]) and the writer puts them in place
+//! ([`CopyWriter::apply`]). Each round leaves less to do. The last one is
+//! read with the database closed to transactions
+//! ([`CopyReader::last_changes`]), so nothing is missing (decision
+//! `online-compaction`).
+//!
 //! Trees that are not versioned have no older versions to read later. They
 //! are small (names, paths, marks), so the reader copies them whole when
 //! it begins. What an unfinished transaction added to them may be in the
 //! copy, as it stays in the database when a transaction is rolled back.
 
-use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 
 use urdr_bufmgr::btree::{BTree, BulkLoad};
 use urdr_io::Fs;
@@ -31,10 +40,13 @@ use crate::compact::{CompactStats, RecordMap};
 use crate::db::{DATA_FILE, Database, DbConfig};
 use crate::error::{Result, TxnError, corrupt};
 use crate::txn::Snapshot;
-use crate::vtree::{SETTLED, Version, resolve};
+use crate::vtree::{SETTLED, VTree, Version, resolve};
 
 /// The copy checkpoints after this much log, like the server (decision 62).
 const CHECKPOINT_LOG_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Changed records put into the copy before its log may be written.
+const RECORDS_AT_ONCE: usize = 1024;
 
 /// How many writers a [`CopyReader`] remembers whether it sees. Forgetting
 /// them only costs looking their outcomes up again.
@@ -58,6 +70,72 @@ pub struct CopyPiece {
     last: bool,
     /// Keys, and values as the copy stores them.
     records: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// Records of one tree that changed: each key with what the copy stores
+/// for it, or `None` where the record is gone.
+type Changed = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+
+/// What changed in the database since a [`CopyReader`] made by
+/// [`Database::begin_compaction`] read it, for [`CopyWriter::apply`].
+#[derive(Debug, Default)]
+pub struct CopyChanges {
+    /// Changed records of versioned trees, by tree name.
+    records: BTreeMap<String, Changed>,
+    /// Bytes of keys and values in `records`.
+    bytes: usize,
+    /// The trees that are not versioned, whole.
+    plain: Vec<CopyPiece>,
+}
+
+impl CopyChanges {
+    /// Records that changed.
+    pub fn len(&self) -> usize {
+        self.records.values().map(BTreeMap::len).sum()
+    }
+
+    /// Bytes of their keys and values.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Adds changes read later, which take the place of earlier ones of the
+    /// same records.
+    pub fn add(&mut self, later: CopyChanges) {
+        for (tree, records) in later.records {
+            let mine = self.records.entry(tree).or_default();
+            for (key, value) in records {
+                self.bytes += bytes_of(&key, value.as_ref());
+                if let Some(old) = mine.insert(key, value) {
+                    self.bytes -= old.map_or(0, |v| v.len());
+                }
+            }
+        }
+        if !later.plain.is_empty() {
+            self.plain = later.plain;
+        }
+    }
+
+    /// Whether nothing changed.
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty() && self.plain.is_empty()
+    }
+}
+
+/// Bytes of a changed record.
+fn bytes_of(key: &[u8], value: Option<&Vec<u8>>) -> usize {
+    key.len() + value.map_or(0, Vec::len)
+}
+
+/// A finished copy: a database of its own, closed and durable.
+#[derive(Debug)]
+pub struct CopyFiles {
+    /// What was copied.
+    pub stats: CompactStats,
+    /// The copy's directory.
+    pub(crate) target: PathBuf,
+    /// The names of its files.
+    pub(crate) names: Vec<String>,
 }
 
 impl CopyPiece {
@@ -85,6 +163,9 @@ pub struct CopyReader<F: Fs + Clone> {
     seen: HashMap<u64, bool>,
     pages: u64,
     database_id: [u8; 16],
+    /// Whether this copy is for a compaction, which follows the changes
+    /// made since it began ([`State::changed`](crate::db::State)).
+    follows: bool,
 }
 
 impl<F: Fs + Clone> std::fmt::Debug for CopyReader<F> {
@@ -160,19 +241,7 @@ impl<F: Fs + Clone> Database<F> {
                 trees.push_back(Source::Versioned(name, tree));
                 continue;
             }
-            let mut records = Vec::new();
-            tree.scan_owned(self.trees(), &[], None, |k, v| {
-                records.push((k, v));
-                true
-            })
-            .await?;
-            trees.push_back(Source::Plain(CopyPiece {
-                tree: name,
-                versioned: false,
-                first: true,
-                last: true,
-                records,
-            }));
+            trees.push_back(Source::Plain(plain_tree(self, name, tree).await?));
         }
         let backend = self.trees().buffers().backend();
         // From here on the reader counts the copy.
@@ -186,7 +255,52 @@ impl<F: Fs + Clone> Database<F> {
             seen: HashMap::new(),
             pages: backend.page_count(),
             database_id: backend.header().database_id,
+            follows: false,
         })
+    }
+
+    /// Begins copying the database for a compaction beside which
+    /// transactions go on. Read it like any copy
+    /// ([`CopyReader::next`]), then read what changed meanwhile with
+    /// [`CopyReader::changes`] as often as needed, and the rest with
+    /// [`CopyReader::last_changes`]. Then [`use_copy`](Self::use_copy)
+    /// makes the copy the database's files.
+    ///
+    /// # Errors
+    /// As for [`begin_copy`](Self::begin_copy), and [`TxnError::Busy`]
+    /// while another compaction is copying or a commit is on its way to
+    /// the disk.
+    pub async fn begin_compaction(&self) -> Result<CopyReader<F>> {
+        if !self.commits_landed() {
+            return Err(TxnError::Busy("a transaction is being committed".into()));
+        }
+        {
+            let mut s = self.inner.state.borrow_mut();
+            if s.changed.is_some() {
+                return Err(TxnError::Busy("another compaction is running".into()));
+            }
+            if s.retired {
+                return Err(TxnError::Retired);
+            }
+            if s.rebuilding {
+                return Err(TxnError::Busy("a tree is being rebuilt".into()));
+            }
+            s.copying += 1;
+            // From the moment of the reader's snapshot on, which is taken
+            // before anything else runs.
+            s.changed = Some(Vec::new());
+        }
+        let reader = self.read_for_copy(Copying(Some(self))).await;
+        match reader {
+            Ok(mut r) => {
+                r.follows = true;
+                Ok(r)
+            }
+            Err(e) => {
+                self.inner.state.borrow_mut().changed = None;
+                Err(e)
+            }
+        }
     }
 
     /// Whether a copy of the database is being read
@@ -198,7 +312,11 @@ impl<F: Fs + Clone> Database<F> {
 
 impl<F: Fs + Clone> Drop for CopyReader<F> {
     fn drop(&mut self) {
-        self.db.inner.state.borrow_mut().copying -= 1;
+        let mut s = self.db.inner.state.borrow_mut();
+        s.copying -= 1;
+        if self.follows {
+            s.changed = None;
+        }
     }
 }
 
@@ -267,6 +385,105 @@ impl<F: Fs + Clone> CopyReader<F> {
         Ok(Some(piece))
     }
 
+    /// How many changes were committed since the copy began and not read
+    /// yet. A record changed twice counts twice.
+    pub fn changes_left(&self) -> usize {
+        let s = self.db.inner.state.borrow();
+        s.changed.as_ref().map_or(0, Vec::len)
+    }
+
+    /// Reads records that changed since the copy began, for up to `limit`
+    /// changes, as they are now. Apply every answer to the copy in order,
+    /// after its pieces: a record that changes again comes again. Nothing
+    /// comes while a commit is on its way to the disk, nor from a reader
+    /// that [`begin_copy`](Database::begin_copy) made.
+    ///
+    /// # Errors
+    /// Storage errors. The copy cannot go on after one.
+    pub async fn changes(&mut self, limit: usize) -> Result<CopyChanges> {
+        if !self.db.commits_landed() {
+            return Ok(CopyChanges::default());
+        }
+        let snapshot = self.db.snapshot();
+        let taken = {
+            let mut s = self.db.inner.state.borrow_mut();
+            match &mut s.changed {
+                Some(c) if self.follows => c.split_off(c.len().saturating_sub(limit)),
+                _ => Vec::new(),
+            }
+        };
+        // The reader's own snapshot keeps the undo records from being
+        // collected: they are of commits it does not see.
+        let mut keys: BTreeMap<u64, BTreeSet<Vec<u8>>> = BTreeMap::new();
+        for ptr in taken {
+            let undo = self.db.read_undo(ptr).await?;
+            keys.entry(undo.tree).or_default().insert(undo.key);
+        }
+        let mut out = CopyChanges::default();
+        if keys.is_empty() {
+            return Ok(out);
+        }
+        for (name, root, versioned) in self.db.named_trees().await? {
+            let Some(keys) = keys.remove(&root.0) else {
+                continue;
+            };
+            if !versioned {
+                return Err(corrupt(format!("tree {name} has versions unexpectedly")));
+            }
+            let tree = VTree::new(BTree::open(root));
+            let refs: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+            tree.prefetch(&self.db, &refs).await?;
+            let mut records = Changed::new();
+            for key in keys {
+                let value = tree.get(&self.db, &snapshot, &key).await?.map(settled);
+                out.bytes += bytes_of(&key, value.as_ref());
+                records.insert(key, value);
+            }
+            out.records.insert(name, records);
+        }
+        if !keys.is_empty() {
+            return Err(corrupt("a change is in a tree without a name"));
+        }
+        Ok(out)
+    }
+
+    /// Reads everything that changed and is not read yet, and the trees
+    /// that are not versioned. From here on the database takes no
+    /// transactions: finish the copy with these changes and call
+    /// [`Database::use_copy`], or
+    /// [`Database::go_on_without_copy`] to give the copy up.
+    ///
+    /// # Errors
+    /// [`TxnError::Busy`] while a transaction or another copy runs; the
+    /// copy may go on then, and ask again later. Storage errors.
+    pub async fn last_changes(&mut self) -> Result<CopyChanges> {
+        self.db.reap().await?;
+        {
+            let mut s = self.db.inner.state.borrow_mut();
+            if s.retired {
+                return Err(TxnError::Retired);
+            }
+            if !s.active.is_empty() {
+                return Err(TxnError::Busy(format!(
+                    "{} transactions are running",
+                    s.active.len()
+                )));
+            }
+            if s.copying > 1 {
+                return Err(TxnError::Busy("a backup is copying the database".into()));
+            }
+            s.retired = true;
+        }
+        let mut out = self.changes(usize::MAX).await?;
+        for (name, root, versioned) in self.db.named_trees().await? {
+            if !versioned {
+                out.plain
+                    .push(plain_tree(&self.db, name, BTree::open(root)).await?);
+            }
+        }
+        Ok(out)
+    }
+
     /// What the copy stores for a record that is `stored` as given: its
     /// version of the copy's moment, settled, or `None` if it had none.
     async fn settled(&mut self, stored: Vec<u8>) -> Result<Option<Vec<u8>>> {
@@ -290,6 +507,27 @@ impl<F: Fs + Clone> CopyReader<F> {
         let v = resolve(&self.db, &self.snapshot, Version::decode_owned(stored)?).await?;
         Ok(v.map(settled))
     }
+}
+
+/// All of a tree that is not versioned.
+async fn plain_tree<F: Fs + Clone>(
+    db: &Database<F>,
+    name: String,
+    tree: BTree,
+) -> Result<CopyPiece> {
+    let mut records = Vec::new();
+    tree.scan_owned(db.trees(), &[], None, |k, v| {
+        records.push((k, v));
+        true
+    })
+    .await?;
+    Ok(CopyPiece {
+        tree: name,
+        versioned: false,
+        first: true,
+        last: true,
+        records,
+    })
 }
 
 /// `value` as a settled record stores it.
@@ -341,9 +579,13 @@ impl<F: Fs + Clone> CopyWriter<F> {
         pages: u64,
         config: DbConfig,
     ) -> Result<Self> {
+        let copy = Database::create(fs, target, database_id, config).await?;
+        // The copy is not used before its final checkpoint, and a crash
+        // before then discards it, so its pages need no log.
+        copy.trees().stop_logging();
         Ok(Self {
             fs: fs.clone(),
-            copy: Database::create(fs, target, database_id, config).await?,
+            copy,
             load: None,
             dirty: config.buffer.capacity / 2,
             stats: CompactStats {
@@ -373,8 +615,6 @@ impl<F: Fs + Clone> CopyWriter<F> {
             if piece.versioned {
                 copy.mark_versioned(&piece.tree).await?;
             }
-            // The copy is not used before its final checkpoint, and a
-            // crash before then discards it, so its pages need no log.
             self.load = Some(BulkLoad::new(copy.trees(), to).await?);
             self.stats.trees += 1;
         }
@@ -401,16 +641,7 @@ impl<F: Fs + Clone> CopyWriter<F> {
             load.push(copy.trees(), &key, &stored).await?;
             self.stats.records += 1;
         }
-        // The copy never reads its pages again. Write them back in runs of
-        // neighbours, several runs at once, while half the cache is still
-        // free: a full cache evicts them one page and one wait at a time,
-        // which made compacting the 1 GB dictionary with a 128 MiB cache
-        // for the copy 15 s slower.
-        let pages = copy.trees().buffers();
-        if pages.dirty_pages() >= self.dirty {
-            pages.flush_all().await?;
-        }
-        copy.checkpoint_if_due(CHECKPOINT_LOG_BYTES).await?;
+        write_back(copy, self.dirty).await?;
         if piece.last {
             if let Some(load) = self.load.take() {
                 load.finish(copy.trees()).await?;
@@ -419,17 +650,55 @@ impl<F: Fs + Clone> CopyWriter<F> {
         Ok(())
     }
 
+    /// Brings the copy up to date with `changes`, after every piece was
+    /// written.
+    ///
+    /// # Errors
+    /// Storage errors, or a tree that is not whole yet.
+    pub async fn apply(&mut self, changes: CopyChanges) -> Result<()> {
+        if self.load.is_some() {
+            return Err(corrupt("changes came before the end of a copy"));
+        }
+        let copy = &self.copy;
+        for (name, records) in changes.records {
+            let tree = VTree::named(copy, &name).await?;
+            change(copy, tree.tree(), &records, self.dirty).await?;
+        }
+        for piece in changes.plain {
+            let tree = copy.named_tree(&piece.tree).await?;
+            let mut old: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+            tree.scan_owned(copy.trees(), &[], None, |k, v| {
+                old.insert(k, v);
+                true
+            })
+            .await?;
+            let mut changed = Changed::new();
+            for (k, v) in piece.records {
+                if old.remove(&k).as_ref() != Some(&v) {
+                    changed.insert(k, Some(v));
+                }
+            }
+            changed.extend(old.into_keys().map(|k| (k, None)));
+            change(copy, tree, &changed, self.dirty).await?;
+        }
+        Ok(())
+    }
+
+    /// Writes everything so far to the disk, so that little is left for
+    /// [`finish`](Self::finish) to do.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn write_out(&mut self) -> Result<()> {
+        self.copy.checkpoint().await
+    }
+
     /// Makes the copy durable and closes it. It is then a database that
     /// [`Database::open`] opens.
     ///
     /// # Errors
     /// Storage errors.
-    pub async fn finish(self) -> Result<CompactStats> {
-        self.finish_files().await.map(|(stats, _)| stats)
-    }
-
-    /// [`finish`](Self::finish), with the names of the copy's files.
-    pub(crate) async fn finish_files(self) -> Result<(CompactStats, Vec<String>)> {
+    pub async fn finish(self) -> Result<CopyFiles> {
         let Self {
             fs,
             copy,
@@ -450,6 +719,52 @@ impl<F: Fs + Clone> CopyWriter<F> {
         fs.sync_dir(&target)
             .await
             .map_err(|e| TxnError::Storage(e.into()))?;
-        Ok((stats, names))
+        Ok(CopyFiles {
+            stats,
+            target,
+            names,
+        })
     }
+}
+
+/// Writes the changed pages of `copy` once there are `dirty` of them, in
+/// runs of neighbours, several runs at once. A full cache evicts them one
+/// page and one wait at a time, which made compacting the 1 GB dictionary
+/// with a 128 MiB cache for the copy 15 s slower.
+async fn write_back<F: Fs + Clone>(copy: &Database<F>, dirty: usize) -> Result<()> {
+    let pages = copy.trees().buffers();
+    if pages.dirty_pages() >= dirty {
+        pages.flush_all().await?;
+    }
+    // New pages are still logged.
+    copy.checkpoint_if_due(CHECKPOINT_LOG_BYTES).await?;
+    Ok(())
+}
+
+/// Makes `tree` of `copy` hold `records`, in key order, and drops those
+/// that are gone. Writes changed pages once there are `dirty` of them.
+async fn change<F: Fs + Clone>(
+    copy: &Database<F>,
+    tree: BTree,
+    records: &Changed,
+    dirty: usize,
+) -> Result<()> {
+    let records: Vec<(&[u8], Option<&[u8]>)> = records
+        .iter()
+        .map(|(k, v)| (k.as_slice(), v.as_deref()))
+        .collect();
+    for records in records.chunks(RECORDS_AT_ONCE) {
+        let keys: Vec<&[u8]> = records.iter().map(|&(k, _)| k).collect();
+        tree.prefetch(copy.trees(), &keys).await?;
+        let puts: Vec<(&[u8], &[u8])> =
+            records.iter().filter_map(|&(k, v)| Some((k, v?))).collect();
+        tree.put_sorted(copy.trees(), &puts).await?;
+        for (key, value) in records {
+            if value.is_none() {
+                tree.delete(copy.trees(), key).await?;
+            }
+        }
+        write_back(copy, dirty).await?;
+    }
+    Ok(())
 }

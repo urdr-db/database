@@ -238,7 +238,7 @@ impl<F: Fs + Clone> Txn<F> {
         // transaction, so once it is durable, all of them are.
         self.db.set_outcome(self.id, cts).await?;
         self.db.trees().flush_log().await?;
-        self.db.commit_done(cts);
+        self.db.commit_done(cts, &self.undo.borrow());
         self.db.release(self.id, &locks);
         Ok(())
     }

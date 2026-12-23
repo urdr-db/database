@@ -261,8 +261,8 @@ impl Client {
     /// database as it was when it began, whatever is stored meanwhile
     /// (protocol 1.18). An older server lists what is committed at each
     /// step, and [`ExportReport::one_moment`] says so. While the export
-    /// runs, the database cannot be compacted or backed up. Only what the
-    /// user may read is exported.
+    /// runs, the database cannot be compacted. Only what the user may read
+    /// is exported.
     ///
     /// # Errors
     /// The connection failed, the server refused (a missing database or

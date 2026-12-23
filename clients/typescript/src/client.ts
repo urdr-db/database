@@ -1129,9 +1129,10 @@ export class Client {
   /**
    * Compacts a database: the server copies the newest version of every
    * record, packed, into fresh files that replace the old ones, so the
-   * files shrink to what the data needs. Writes to the database wait
-   * meanwhile. Needs `manage` on the database. Resolves with the records
-   * copied and the data file's size before and after, in bytes.
+   * files shrink to what the data needs. Reads and writes go on
+   * meanwhile. Refused while a transaction is open. Needs `manage` on the
+   * database. Resolves with the records copied and the data file's size
+   * before and after, in bytes.
    */
   compactDatabase(name: string): Promise<v1.DatabaseCompacted> {
     return new Promise((resolve, reject) => {
@@ -1882,8 +1883,8 @@ export class Client {
 
   /**
    * Backs up a database into the server's backups folder: a packed copy of
-   * its newest committed data, taken at one moment. Writes to the database
-   * wait meanwhile; reads go on. Needs `manage` on the database.
+   * its newest committed data, taken at one moment. Reads and writes go on
+   * meanwhile. Needs `manage` on the database.
    */
   backupDatabase(name: string): Promise<BackupInfo> {
     return new Promise((resolve, reject) => {

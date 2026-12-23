@@ -226,7 +226,7 @@ pub(crate) struct Resources {
     /// dropped, never while a job runs.
     databases: Mutex<BTreeMap<String, Arc<Worker>>>,
     /// Most pages each database keeps in memory.
-    cache_pages: usize,
+    pub(crate) cache_pages: usize,
     /// The documents the last requests read, kept as trees (decision
     /// `document-cache`).
     pub(crate) documents: Arc<crate::doc_cache::DocCache>,
@@ -787,6 +787,13 @@ impl Resources {
         }
         dbs.insert(name.to_owned(), Arc::new(worker));
         Ok(())
+    }
+
+    /// Ends the backups and compactions of every database.
+    pub(crate) fn end_copies(&self) {
+        for worker in self.lock().values() {
+            worker.end_copies();
+        }
     }
 
     pub(crate) fn drop_database(&self, user: &str, name: &str) -> Result<(), EngineError> {

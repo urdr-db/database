@@ -9,17 +9,20 @@
 //!
 //! The database's thread keeps the reader ([`OpenCopies`]), whose snapshot
 //! makes every piece show the same moment. While one is open no index is
-//! rebuilt ([`when_not_copied`]) and no compaction runs, because both
-//! would take the records away from under the snapshot.
+//! rebuilt ([`when_not_copied`]) and no compaction takes the place of the
+//! database, because both would take the records away from under the
+//! snapshot. A compaction copies the same way ([`crate::compact`]), and
+//! follows what changes meanwhile ([`Copy::changes`]).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
 use urdr_io::PoolFs;
-use urdr_txn::{CompactStats, CopyPiece, CopyReader, CopyWriter, DbConfig};
+use urdr_txn::{CompactStats, CopyChanges, CopyPiece, CopyReader, CopyWriter, DbConfig};
 
 use crate::error::EngineError;
 use crate::resources::{storage_error, txn_error};
@@ -32,27 +35,62 @@ const READ_SLICE: usize = 64 * 1024;
 /// two jobs read.
 const READ_BYTES: usize = 16 * 1024 * 1024;
 
+/// Changes read between two looks at the clock: at first, and at most. More
+/// at a time are read faster, as many are in the same places.
+const CHANGES_SLICE: usize = 64;
+const MOST_CHANGES_SLICE: usize = 4096;
+
+/// A copy just begun: its number, the database's ID and its pages.
+type Begun = (u64, [u8; 16], u64);
+
 /// The copies being read on a database's thread.
 #[derive(Default)]
 pub(crate) struct OpenCopies {
     open: RefCell<HashMap<u64, CopyReader<PoolFs>>>,
-    next: Cell<u64>,
     /// Callers waiting until no copy is being read.
     waiting: RefCell<Vec<mpsc::SyncSender<()>>>,
 }
 
 impl OpenCopies {
+    /// Keeps `reader` as a new copy.
+    fn add(&self, reader: CopyReader<PoolFs>) -> Begun {
+        // No number comes twice, not even after the database was closed and
+        // opened again: a copy that ends late must not end another one.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let begun = (id, reader.database_id(), reader.pages());
+        self.put(id, reader);
+        begun
+    }
+
     /// Whether no copy is being read.
     pub(crate) fn is_empty(&self) -> bool {
         self.open.borrow().is_empty()
     }
 
-    fn put(&self, id: u64, reader: CopyReader<PoolFs>) {
+    pub(crate) fn put(&self, id: u64, reader: CopyReader<PoolFs>) {
         self.open.borrow_mut().insert(id, reader);
     }
 
+    /// The reader of copy `id`, taken out. Put it back or close the copy.
+    pub(crate) fn take(&self, id: u64) -> Result<CopyReader<PoolFs>, EngineError> {
+        let taken = self.open.borrow_mut().remove(&id);
+        taken.ok_or_else(|| storage_error("the copy was given up"))
+    }
+
+    /// How many changes copy `id` has not read yet.
+    pub(crate) fn changes_left(&self, id: u64) -> usize {
+        let open = self.open.borrow();
+        open.get(&id).map_or(0, CopyReader::changes_left)
+    }
+
+    /// How many copies are being read.
+    pub(crate) fn len(&self) -> usize {
+        self.open.borrow().len()
+    }
+
     /// Ends copy `id`, if it is still being read.
-    fn close(&self, id: u64) {
+    pub(crate) fn close(&self, id: u64) {
         drop(self.open.borrow_mut().remove(&id));
         if self.is_empty() {
             for w in self.waiting.borrow_mut().drain(..) {
@@ -65,25 +103,38 @@ impl OpenCopies {
 /// What one job read of a copy.
 struct Read {
     pieces: Vec<CopyPiece>,
-    /// Whether that was all; the reader is closed then.
+    /// Whether that was all. A backup's reader is closed then; a
+    /// compaction's goes on to read what changed.
     done: bool,
 }
 
+/// What one job read of the changes made since a copy began.
+pub(crate) struct ReadChanges {
+    pub(crate) changes: CopyChanges,
+    /// Changes not read yet.
+    pub(crate) left: usize,
+}
+
 /// A copy being read. Dropping it lets go of the reader.
-struct Copy<'a> {
+pub(crate) struct Copy<'a> {
     worker: &'a Worker,
-    id: u64,
+    pub(crate) id: u64,
     database_id: [u8; 16],
     pages: u64,
+    /// Whether it is for a compaction, which follows the changes.
+    follows: bool,
 }
 
 impl Drop for Copy<'_> {
     fn drop(&mut self) {
-        let id = self.id;
+        let (id, follows) = (self.id, self.follows);
         // Nobody waits for it: the thread may be busy, or stopped.
         let _ = self.worker.ask(move |ctx| {
             Box::pin(async move {
                 ctx.copies.close(id);
+                if follows {
+                    ctx.doc_reads.hold(false);
+                }
                 Ok(())
             })
         });
@@ -92,37 +143,85 @@ impl Drop for Copy<'_> {
 
 impl<'a> Copy<'a> {
     fn begin(worker: &'a Worker) -> Result<Self, EngineError> {
-        let (id, database_id, pages) = worker.call(|ctx| {
+        let begun = worker.call(|ctx| {
             Box::pin(async move {
                 let reader = ctx.db.begin_copy().await.map_err(txn_error)?;
-                let id = ctx.copies.next.get() + 1;
-                ctx.copies.next.set(id);
-                let about = (id, reader.database_id(), reader.pages());
-                ctx.copies.put(id, reader);
-                Ok(about)
+                Ok(ctx.copies.add(reader))
             })
         })?;
-        Ok(Self {
+        Ok(Self::of(worker, begun, false))
+    }
+
+    /// Begins a copy for a compaction, once no other copy is being read.
+    pub(crate) fn begin_compaction(worker: &'a Worker) -> Result<Self, EngineError> {
+        let begun = when_not_copied(worker, |ctx| {
+            Box::pin(async move {
+                let reader = ctx.db.begin_compaction().await.map_err(txn_error)?;
+                Ok(ctx.copies.add(reader))
+            })
+        })?;
+        Ok(Self::of(worker, begun, true))
+    }
+
+    fn of(worker: &'a Worker, (id, database_id, pages): Begun, follows: bool) -> Self {
+        Self {
             worker,
             id,
             database_id,
             pages,
-        })
+            follows,
+        }
+    }
+
+    /// Reads everything and writes it into `target`, an existing empty
+    /// directory, on this thread.
+    pub(crate) async fn write(
+        &self,
+        fs: &PoolFs,
+        target: &Path,
+        config: DbConfig,
+    ) -> Result<CopyWriter<PoolFs>, EngineError> {
+        let mut writer = CopyWriter::create(fs, target, self.database_id, self.pages, config)
+            .await
+            .map_err(txn_error)?;
+        let mut asked = Some(self.ask()?);
+        while let Some(answer) = asked.take() {
+            let read = answer
+                .recv()
+                .map_err(|_| storage_error("the database was closed while it was copied"))??;
+            // The next pieces are read while these are written.
+            if !read.done {
+                asked = Some(self.ask()?);
+            }
+            for piece in read.pieces {
+                writer.add(piece).await.map_err(txn_error)?;
+            }
+        }
+        Ok(writer)
+    }
+
+    /// Reads changes made since the copy began, in one job.
+    pub(crate) fn changes(&self) -> Result<ReadChanges, EngineError> {
+        self.worker.check_goes_on()?;
+        let id = self.id;
+        self.worker
+            .call(move |ctx| Box::pin(async move { read_changes(ctx, id).await }))
     }
 
     /// Asks for the next pieces.
     fn ask(&self) -> Result<mpsc::Receiver<Result<Read, EngineError>>, EngineError> {
-        let id = self.id;
+        self.worker.check_goes_on()?;
+        let (id, follows) = (self.id, self.follows);
         self.worker
-            .ask(move |ctx| Box::pin(async move { read(ctx, id).await }))
+            .ask(move |ctx| Box::pin(async move { read(ctx, id, follows).await }))
     }
 }
 
-/// Reads the next pieces of copy `id`, on the database's thread.
-async fn read(ctx: &Ctx, id: u64) -> Result<Read, EngineError> {
+/// Reads the next pieces of copy `id`, on the database's thread. The
+/// reader stays open after the last ones if `follows`.
+async fn read(ctx: &Ctx, id: u64, follows: bool) -> Result<Read, EngineError> {
     let turn = ctx.turns.begin();
-    let taken = ctx.copies.open.borrow_mut().remove(&id);
-    let mut reader = taken.ok_or_else(|| storage_error("the copy was given up"))?;
+    let mut reader = ctx.copies.take(id)?;
     let mut pieces = Vec::new();
     let mut bytes = 0;
     loop {
@@ -146,9 +245,36 @@ async fn read(ctx: &Ctx, id: u64) -> Result<Read, EngineError> {
             });
         }
     }
-    drop(reader);
-    ctx.copies.close(id);
+    ctx.copies.put(id, reader);
+    if !follows {
+        ctx.copies.close(id);
+    }
     Ok(Read { pieces, done: true })
+}
+
+/// Reads changes for copy `id`, on the database's thread.
+async fn read_changes(ctx: &Ctx, id: u64) -> Result<ReadChanges, EngineError> {
+    let turn = ctx.turns.begin();
+    let mut reader = ctx.copies.take(id)?;
+    let mut changes = CopyChanges::default();
+    let mut slice = CHANGES_SLICE;
+    loop {
+        let before = reader.changes_left();
+        match reader.changes(slice).await {
+            Ok(later) => changes.add(later),
+            Err(e) => {
+                drop(reader);
+                ctx.copies.close(id);
+                return Err(txn_error(e));
+            }
+        }
+        let left = reader.changes_left();
+        if left == 0 || left == before || turn.is_over() {
+            ctx.copies.put(id, reader);
+            return Ok(ReadChanges { changes, left });
+        }
+        slice = (slice * 2).min(MOST_CHANGES_SLICE);
+    }
 }
 
 /// Copies the database of `worker`, packed, as it is now, into `target`,
@@ -162,23 +288,10 @@ pub(crate) fn copy(
     config: DbConfig,
 ) -> Result<CompactStats, EngineError> {
     let copy = Copy::begin(worker)?;
-    let stopped = |_| storage_error("the database was closed while it was copied");
     block_on(async {
-        let mut writer = CopyWriter::create(fs, target, copy.database_id, copy.pages, config)
-            .await
-            .map_err(txn_error)?;
-        let mut asked = Some(copy.ask()?);
-        while let Some(answer) = asked.take() {
-            let read = answer.recv().map_err(stopped)??;
-            // The next pieces are read while these are written.
-            if !read.done {
-                asked = Some(copy.ask()?);
-            }
-            for piece in read.pieces {
-                writer.add(piece).await.map_err(txn_error)?;
-            }
-        }
-        writer.finish().await.map_err(txn_error)
+        let writer = copy.write(fs, target, config).await?;
+        let copied = writer.finish().await.map_err(txn_error)?;
+        Ok(copied.stats)
     })
 }
 
@@ -214,7 +327,7 @@ where
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
 
     use urdr_security::access::AccessControl;
     use urdr_security::scram::ScramCredential;

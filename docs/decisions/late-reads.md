@@ -33,8 +33,9 @@ when named before the run.
 waits for each document it reads late: one round trip to the database's
 thread, with the document read whole and no index narrowing it. A pinned
 snapshot keeps the old versions it sees from being reclaimed until the
-query ends, and a database cannot be compacted while one is pinned. A pin
-left behind by a query that failed is dropped after 10 minutes.
+query ends, and a compaction waits for the end of queries that pinned one
+(decision `online-compaction`; before, it was refused). A pin left behind
+by a query that failed is dropped after 10 minutes.
 
 **Several at once** (28 Nov 2026, Martin, on two decision cards: "Build
 it, database and files" and "Order by address"). Where the turns of a
