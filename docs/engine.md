@@ -70,10 +70,10 @@ Between jobs the worker also does upkeep:
 | What | When |
 | --- | --- |
 | Collect old versions of changed records | A piece after every job while there are some, for a quarter of the time other jobs took since the last piece ([MVCC](storage/mvcc.md#garbage-collection)) |
-| Checkpoint (write cached pages and trim the log) | After a job once 256 MiB were logged since the last one, and after 30 s idle following a change |
+| Checkpoint (write cached pages and trim the log) | Begins after a job once 256 MiB were logged since the last one began, and after 30 s idle following a change. It goes on whenever a job waits for the disk, and between jobs; only when much is logged meanwhile do jobs wait for it (decision `checkpoints-beside-jobs`) |
 | Build value indexes a bulk import deferred | After 5 minutes idle, and when the database opens |
 | Roll back transactions left open | After their idle timeout (5 minutes by default) |
-| Put a compaction's copy in place, when its thread asks | At a moment without open transactions, streamed transformations, running backups, queries that keep a snapshot and reads between two batches: reads the last changes for the copy, closes the database and opens it again on the copy. After five seconds of waiting, reads that start are fetched in one job each; after ten minutes the compaction gives up (decision `online-compaction`) |
+| Put a compaction's copy in place, when its thread asks | At a moment without open transactions, streamed transformations, running backups or checkpoints, queries that keep a snapshot and reads between two batches: reads the last changes for the copy, closes the database and opens it again on the copy. After five seconds of waiting, reads that start are fetched in one job each; after ten minutes the compaction gives up (decision `online-compaction`) |
 | Read the next piece of a copy for a backup or a compaction, or what changed since a compaction began | When its thread asks for it: in one job, a quarter of the time other jobs took since the last piece, from 2 ms to 250 ms (decision `copy-in-pieces`) |
 | Drop document reads left open | After 5 minutes without a request for the next batch |
 

@@ -70,6 +70,29 @@ pub trait StorageBackend {
         }
     }
 
+    /// Runs of neighbouring pages [`write_runs`](Self::write_runs) writes
+    /// at once at most; callers pass no more. 1 by default.
+    fn max_runs_per_write(&self) -> usize {
+        1
+    }
+
+    /// Writes several runs of pages, each given by its first page and its
+    /// pages, as [`write_pages`](Self::write_pages) does one. A backend that
+    /// can (see [`max_runs_per_write`](Self::max_runs_per_write)) checks
+    /// them all before it starts, and writes them without coming back to
+    /// the caller in between. After an error, any of them may be written.
+    fn write_runs(
+        &self,
+        runs: &mut [(PageId, &mut [PageBuf])],
+    ) -> impl Future<Output = Result<()>> {
+        async move {
+            for (first, bufs) in runs {
+                self.write_pages(*first, bufs).await?;
+            }
+            Ok(())
+        }
+    }
+
     /// Allocates a page and returns its ID. The ID is never
     /// [`PageId::FILE_HEADER`].
     fn allocate_page(&self) -> impl Future<Output = Result<PageId>>;

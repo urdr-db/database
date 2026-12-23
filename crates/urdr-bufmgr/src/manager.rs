@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, poll_fn};
+use std::ops::Range;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,12 +31,22 @@ const LOCKED: u64 = 253;
 const MARKED: u64 = 254;
 
 /// Writes a [`BufferManager::flush_all`] keeps in flight at once.
-pub const FLUSH_DEPTH: usize = 8;
+pub const FLUSH_DEPTH: usize = 4;
 
 /// Reads a [`BufferManager::prefetch`] keeps in flight at once. While
 /// they are, the pool may hold this many pages over its capacity, as with
 /// any loads that run at the same time.
 pub const PREFETCH_DEPTH: usize = 16;
+
+/// Offset of the page LSN in the page header.
+pub(crate) const LSN_AT: usize = 16;
+
+/// The LSN of the last logged change to a page.
+pub(crate) fn page_lsn(bytes: &[u8; PAGE_SIZE]) -> Lsn {
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&bytes[LSN_AT..LSN_AT + 8]);
+    Lsn(u64::from_le_bytes(b))
+}
 
 const VERSION_BITS: u32 = 55;
 const VERSION_MASK: u64 = (1 << VERSION_BITS) - 1;
@@ -432,16 +443,16 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
     /// copied it before its latest change. Does nothing if the page is
     /// latched.
     async fn write_back(&self, id: PageId) -> Result<()> {
-        self.write_run(id.0, 1).await
+        self.write_set(&[id.0]).await
     }
 
-    /// [`write_back`](Self::write_back) for the `len` pages from `first`
-    /// on, with one log flush, and one write for each run of them left once
+    /// [`write_back`](Self::write_back) for `ids`, in ascending order, with
+    /// one log flush, and one write for each run of neighbours left once
     /// latched and changed pages are taken out.
-    async fn write_run(&self, first: u64, len: u64) -> Result<()> {
+    async fn write_set(&self, ids: &[u64]) -> Result<()> {
         let mut taken: Vec<(u64, &AtomicU64, u64)> = Vec::new();
         let mut result = Ok(());
-        for id in first..first.saturating_add(len) {
+        for &id in ids {
             let state = match self.state(PageId(id)) {
                 Ok(s) => s,
                 Err(e) => {
@@ -452,8 +463,12 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
             self.wait_while(PageId(id), || self.inner.borrow().writing.contains(&id))
                 .await;
             let before = state.load(Ordering::Acquire);
+            // A page written since the caller listed it needs no other
+            // write.
+            let mut inner = self.inner.borrow_mut();
             if matches!(state_of(before), UNLOCKED | MARKED | 2..=MAX_SHARED)
-                && self.inner.borrow_mut().writing.insert(id)
+                && inner.dirty.contains(&id)
+                && inner.writing.insert(id)
             {
                 taken.push((id, state, before));
             }
@@ -481,7 +496,7 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
         };
         for t in &taken {
             let mut copy = PageBuf::zeroed();
-            // A page evicted or freed while `write_run` waited for another
+            // A page evicted or freed while `write_set` waited for another
             // page's write is no longer in memory: its slot was released,
             // and on Windows reading it is an access violation. Its version
             // changed, so it is left out below; its copy stays zeroed.
@@ -493,34 +508,49 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
         }
         self.log.flush_to(lsn).await?;
         let max = self.backend.max_pages_per_write().max(1);
+        let max_runs = self.backend.max_runs_per_write().max(1);
         let mut at = 0;
         while at < taken.len() {
             // A page changed, evicted or freed since it was copied is left
             // out: the copy may belong to a page that no longer exists, and
             // the caller looks at the page again. This is checked right
             // before each write starts, so nothing frees a page between.
-            if !unchanged(&taken[at]) {
+            let mut runs: Vec<Range<usize>> = Vec::new();
+            while at < taken.len() {
+                if !unchanged(&taken[at]) {
+                    at += 1;
+                    continue;
+                }
+                let full = runs.len() == max_runs;
+                match runs.last_mut() {
+                    Some(r)
+                        if r.end == at && r.len() < max && taken[at].0 == taken[at - 1].0 + 1 =>
+                    {
+                        r.end += 1;
+                    }
+                    _ if full => break,
+                    _ => runs.push(at..at + 1),
+                }
                 at += 1;
-                continue;
             }
-            let mut end = at + 1;
-            while end < taken.len()
-                && end - at < max
-                && taken[end].0 == taken[end - 1].0 + 1
-                && unchanged(&taken[end])
-            {
-                end += 1;
+            let mut rest = &mut copies[..];
+            let mut skipped = 0;
+            let mut bufs: Vec<(PageId, &mut [PageBuf])> = Vec::with_capacity(runs.len());
+            for r in &runs {
+                let (run, after) = rest[r.start - skipped..].split_at_mut(r.len());
+                bufs.push((PageId(taken[r.start].0), run));
+                rest = after;
+                skipped = r.end;
             }
-            self.backend
-                .write_pages(PageId(taken[at].0), &mut copies[at..end])
-                .await?;
-            self.bump(|s| s.writes += (end - at) as u64);
-            for t in &taken[at..end] {
-                if unchanged(t) {
-                    self.inner.borrow_mut().dirty.remove(&t.0);
+            self.backend.write_runs(&mut bufs).await?;
+            for r in runs {
+                self.bump(|s| s.writes += r.len() as u64);
+                for t in &taken[r] {
+                    if unchanged(t) {
+                        self.inner.borrow_mut().dirty.remove(&t.0);
+                    }
                 }
             }
-            at = end;
         }
         Ok(())
     }
@@ -743,36 +773,105 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
     }
 
     /// Writes every dirty page back (after flushing the log to its LSN) and
-    /// syncs the backend. With a checkpoint, call this before logging the
-    /// checkpoint record.
+    /// syncs the backend.
     ///
     /// Neighbouring pages are written together, as many in one write as
-    /// the backend takes ([`StorageBackend::max_pages_per_write`]), and up
+    /// the backend takes ([`StorageBackend::max_pages_per_write`] and
+    /// [`max_runs_per_write`](StorageBackend::max_runs_per_write)), and up
     /// to [`FLUSH_DEPTH`] such writes are in flight at once:
     /// writing pages one at a time waits out the disk's latency, and the
     /// wake-up after it, for every page. Once a write fails no more are
     /// started, the ones in flight finish, and the first error is
     /// returned.
+    ///
+    /// Other tasks may use the pages meanwhile. A page that changes before
+    /// its write starts may stay dirty.
     pub async fn flush_all(&self) -> Result<()> {
-        // Runs of neighbouring dirty pages, each written at once.
-        let max = u64::try_from(self.backend.max_pages_per_write().max(1)).unwrap_or(1);
-        let mut runs: Vec<(u64, u64)> = Vec::new();
-        for &id in &self.inner.borrow().dirty {
-            match runs.last_mut() {
-                Some((first, len)) if *first + *len == id && *len < max => *len += 1,
-                _ => runs.push((id, 1)),
+        self.flush_changed_before(Lsn(0)).await
+    }
+
+    /// [`flush_all`](Self::flush_all) for a checkpoint that starts at
+    /// `start` in the log: when it returns, every page dirty at the call is
+    /// written and synced as it was then or later, or was changed since by
+    /// a record at `start` or after it. Log the checkpoint record next.
+    pub async fn flush_changed_before(&self, start: Lsn) -> Result<()> {
+        let mut ids: Vec<u64> = self.inner.borrow().dirty.iter().copied().collect();
+        loop {
+            self.write_sets(self.sets_of(&ids)).await?;
+            // A write leaves out a page that someone latched meanwhile, and
+            // they need not have changed it.
+            ids.retain(|&id| self.is_changed_before(id, start));
+            if ids.is_empty() {
+                break;
+            }
+            yield_once().await;
+        }
+        self.backend.sync().await
+    }
+
+    /// Whether page `id` is dirty and its last logged change is older than
+    /// `start`.
+    fn is_changed_before(&self, id: u64, start: Lsn) -> bool {
+        if !self.inner.borrow().dirty.contains(&id) {
+            return false;
+        }
+        let Ok(state) = self.state(PageId(id)) else {
+            return false;
+        };
+        match state_of(state.load(Ordering::Acquire)) {
+            EVICTED => false,
+            // Its owner may be changing it: look again later.
+            LOADING | LOCKED => start > Lsn(0),
+            _ => page_lsn(self.bytes(PageId(id))) < start,
+        }
+    }
+
+    /// Splits pages `ids`, in ascending order, into sets that are each
+    /// written with one call to the backend.
+    fn sets_of(&self, ids: &[u64]) -> Vec<Vec<u64>> {
+        let max = self.backend.max_pages_per_write().max(1);
+        let max_runs = self.backend.max_runs_per_write().max(1);
+        let most = max.max(max_runs);
+        let mut sets: Vec<Vec<u64>> = Vec::new();
+        let mut runs = 0;
+        let mut run = 0;
+        for &id in ids {
+            match sets.last_mut() {
+                Some(set)
+                    if set.last() == id.checked_sub(1).as_ref()
+                        && run < max
+                        && set.len() < most =>
+                {
+                    set.push(id);
+                    run += 1;
+                }
+                Some(set) if runs < max_runs && set.len() < most => {
+                    set.push(id);
+                    runs += 1;
+                    run = 1;
+                }
+                _ => {
+                    sets.push(vec![id]);
+                    runs = 1;
+                    run = 1;
+                }
             }
         }
-        let mut next = runs.into_iter();
+        sets
+    }
+
+    /// Writes `sets` of pages, up to [`FLUSH_DEPTH`] at once.
+    async fn write_sets(&self, sets: Vec<Vec<u64>>) -> Result<()> {
+        let mut next = sets.into_iter();
         let mut in_flight: Vec<Pin<Box<dyn Future<Output = Result<()>> + '_>>> = Vec::new();
         let mut failed = None;
         poll_fn(|cx| {
             loop {
                 while failed.is_none() && in_flight.len() < FLUSH_DEPTH {
-                    let Some((first, len)) = next.next() else {
+                    let Some(set) = next.next() else {
                         break;
                     };
-                    in_flight.push(Box::pin(self.write_run(first, len)));
+                    in_flight.push(Box::pin(async move { self.write_set(&set).await }));
                 }
                 if in_flight.is_empty() {
                     return Poll::Ready(());
@@ -798,10 +897,7 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
             }
         })
         .await;
-        if let Some(e) = failed {
-            return Err(e);
-        }
-        self.backend.sync().await
+        failed.map_or(Ok(()), Err)
     }
 }
 

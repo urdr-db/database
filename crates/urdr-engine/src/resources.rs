@@ -144,7 +144,7 @@ pub(crate) enum Found {
 }
 
 /// Threads of the I/O pool shared by all databases.
-pub(crate) const IO_THREADS: usize = 4;
+pub(crate) const IO_THREADS: usize = 8;
 
 /// Directories being created or dropped start with this, which
 /// [`names::directory`] never produces.

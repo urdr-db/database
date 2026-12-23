@@ -25,6 +25,10 @@ const MAX_GROWTH: u64 = 64 * 1024 * 1024;
 /// direct write of this size costs little more than one of a single page.
 pub const MAX_PAGES_PER_WRITE: usize = 32;
 
+/// Runs of pages one [`StorageBackend::write_runs`] writes at most. The
+/// thread that gives them away can do other work until all are written.
+pub const MAX_RUNS_PER_WRITE: usize = 256;
+
 #[derive(Debug)]
 struct Inner {
     groups: Vec<Group>,
@@ -555,37 +559,50 @@ impl<F: Fs> StorageBackend for PageStore<F> {
     }
 
     async fn write_pages(&self, first: PageId, bufs: &mut [PageBuf]) -> Result<()> {
-        let Some(last) = u64::try_from(bufs.len())
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .and_then(|n| first.0.checked_add(n))
-        else {
+        self.write_runs(&mut [(first, bufs)]).await
+    }
+
+    fn max_runs_per_write(&self) -> usize {
+        MAX_RUNS_PER_WRITE
+    }
+
+    async fn write_runs(&self, runs: &mut [(PageId, &mut [PageBuf])]) -> Result<()> {
+        let mut last = PageId::FILE_HEADER;
+        for (first, bufs) in runs.iter_mut() {
+            for (n, buf) in (0..).zip(bufs.iter_mut()) {
+                let id = PageId(first.0.saturating_add(n));
+                self.check_access(id)?;
+                buf.seal(id, self.checksum());
+                last = last.max(id);
+            }
+        }
+        if last == PageId::FILE_HEADER {
             return Ok(());
-        };
-        for (id, buf) in (first.0..).zip(bufs.iter_mut()) {
-            let id = PageId(id);
-            self.check_access(id)?;
-            buf.seal(id, self.checksum());
         }
-        self.ensure_len(PageId(last)).await?;
-        let mut io = IoBuf::with_len(bufs.len() * PAGE_SIZE);
-        for (to, buf) in io
-            .as_mut_slice()
-            .as_chunks_mut::<PAGE_SIZE>()
-            .0
-            .iter_mut()
-            .zip(bufs.iter())
-        {
-            to.copy_from_slice(buf.as_bytes());
+        self.ensure_len(last).await?;
+        let mut ios = Vec::with_capacity(runs.len());
+        for (first, bufs) in runs.iter() {
+            let mut io = IoBuf::with_len(bufs.len() * PAGE_SIZE);
+            for (to, buf) in io
+                .as_mut_slice()
+                .as_chunks_mut::<PAGE_SIZE>()
+                .0
+                .iter_mut()
+                .zip(bufs.iter())
+            {
+                to.copy_from_slice(buf.as_bytes());
+            }
+            ios.push((io, offset(*first)?));
         }
-        let (_, r) = self.file.write_at(io, offset(first)?).await;
-        r?;
+        self.file.write_each(ios).await?;
         // As for one page: only pages still allocated become written.
         let mut inner = lock(&self.inner);
-        for id in first.0..=last {
-            let id = PageId(id);
-            if inner.state(id)? != PageState::Free {
-                inner.set_state(id, PageState::Written);
+        for (first, bufs) in runs.iter() {
+            for id in (first.0..).take(bufs.len()) {
+                let id = PageId(id);
+                if inner.state(id)? != PageState::Free {
+                    inner.set_state(id, PageState::Written);
+                }
             }
         }
         Ok(())

@@ -171,7 +171,11 @@ recovery cuts the same way without the in-memory hint.
 **The checkpoint** (`Trees::checkpoint`): note the log's end LSN as the
 new redo start, *then* write every changed page and sync, log the
 checkpoint, and drop the log before it. The redo start moves first so a
-page changed while pages are being written still logs an image.
+page changed while pages are being written still logs an image. In the
+server, jobs go on during a checkpoint (decision
+`checkpoints-beside-jobs`). One that begins while another runs waits for
+it, because ending a checkpoint drops the log that would repair what an
+older one is still writing.
 
 **Recovery** (`btree::recover`, after `PageStore::open_with_wal` and before
 the buffer manager starts): each page starts from its latest image in the
@@ -307,6 +311,7 @@ still allocated. Nothing may use either tree meanwhile: `urdr-txn`'s
   sometimes checkpoints; a crash at a random moment drops, tears and
   reorders unsynced writes, three times per seed. After each recovery the
   tree must equal the state after some prefix of the operations that
-  includes every acknowledged one. A second sweep also fails 2% of syncs.
+  includes every acknowledged one. A second sweep also fails 2% of syncs,
+  and another takes checkpoints in two tasks beside the changes.
   Plain `cargo test` runs 300 seeds; the nightly and release workflows run
   10,000.

@@ -818,6 +818,8 @@ enum Op {
 struct Model {
     base: BTreeMap<Vec<u8>, Vec<u8>>,
     ops: Vec<Op>,
+    /// How many of them have returned.
+    done: usize,
     acked: usize,
 }
 
@@ -835,15 +837,44 @@ fn apply(state: &mut BTreeMap<Vec<u8>, Vec<u8>>, op: &Op) {
 const CRASH_CAPACITY: usize = 16;
 const CYCLES: u32 = 3;
 
+/// What a crash run does beside single puts and deletes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Plain,
+    /// Batches of sorted puts.
+    Sorted,
+    /// Checkpoints in tasks of their own.
+    Beside,
+}
+
 fn crash_cycle(
     sim: &Sim,
     t: T,
     tree: BTree,
     model: &Rc<RefCell<Model>>,
-    sorted: bool,
+    kind: Kind,
 ) -> Result<(), String> {
     let h = sim.handle();
     let t = Rc::new(t);
+    let sorted = kind == Kind::Sorted;
+    if kind == Kind::Beside {
+        // Checkpoints that go on while the tree changes, and beside those
+        // that the task below takes.
+        for _ in 0..2 {
+            let (t, model, h2) = (Rc::clone(&t), Rc::clone(model), h.clone());
+            h.spawn(async move {
+                loop {
+                    h2.sleep(Duration::from_micros(h2.random_below(3000))).await;
+                    let n = model.borrow().done;
+                    if t.checkpoint().await.is_err() {
+                        return;
+                    }
+                    let mut m = model.borrow_mut();
+                    m.acked = m.acked.max(n);
+                }
+            });
+        }
+    }
     {
         let (t, model, h2) = (Rc::clone(&t), Rc::clone(model), h.clone());
         h.spawn(async move {
@@ -879,15 +910,29 @@ fn crash_cycle(
                 } else if roll < 60 {
                     version += 1;
                     let v = value_of(n, version, h2.random_below(200) as usize);
+                    // A checkpoint beside it may make the put durable
+                    // before it returns, so the model has it first.
+                    let op = Op::Put(k.clone(), v.clone());
+                    if kind == Kind::Beside {
+                        model.borrow_mut().ops.push(op.clone());
+                    }
                     if tree.put(&t, &k, &v).await.is_err() {
                         return;
                     }
-                    model.borrow_mut().ops.push(Op::Put(k, v));
+                    if kind != Kind::Beside {
+                        model.borrow_mut().ops.push(op);
+                    }
                 } else if roll < 85 {
+                    let op = Op::Del(k.clone());
+                    if kind == Kind::Beside {
+                        model.borrow_mut().ops.push(op.clone());
+                    }
                     if tree.delete(&t, &k).await.is_err() {
                         return;
                     }
-                    model.borrow_mut().ops.push(Op::Del(k));
+                    if kind != Kind::Beside {
+                        model.borrow_mut().ops.push(op);
+                    }
                 } else if roll < 97 {
                     let n = model.borrow().ops.len();
                     if t.flush_log().await.is_err() {
@@ -900,6 +945,10 @@ fn crash_cycle(
                         return;
                     }
                     model.borrow_mut().acked = n;
+                }
+                {
+                    let mut m = model.borrow_mut();
+                    m.done = m.ops.len();
                 }
                 if h2.random_below(4) == 0 {
                     h2.sleep(Duration::from_micros(h2.random_below(100))).await;
@@ -929,7 +978,7 @@ where
     Err("too many I/O failures".into())
 }
 
-fn crash_workload(sim: &mut Sim, sorted: bool) -> Result<(), String> {
+fn crash_workload(sim: &mut Sim, kind: Kind) -> Result<(), String> {
     sim.handle().set_no_await_check(held_latches);
     let fs = sim.fs();
     // A database whose creation failed was never acknowledged: start again
@@ -952,7 +1001,7 @@ fn crash_workload(sim: &mut Sim, sorted: bool) -> Result<(), String> {
     }
     let (root, (t, tree)) = created.ok_or("too many I/O failures creating the database")?;
     let model = Rc::new(RefCell::new(Model::default()));
-    crash_cycle(sim, t, tree, &model, sorted)?;
+    crash_cycle(sim, t, tree, &model, kind)?;
     for cycle in 0..CYCLES {
         let t = retry(sim, || {
             let (fs, root) = (fs.clone(), root.clone());
@@ -976,6 +1025,43 @@ fn crash_workload(sim: &mut Sim, sorted: bool) -> Result<(), String> {
                 apply(&mut state, op);
             }
             if !ok && state != found {
+                let mut st = m.base.clone();
+                let mut best = (usize::MAX, 0, String::new());
+                for n in 0..=m.ops.len() {
+                    let d: Vec<_> = st
+                        .iter()
+                        .filter(|(k, v)| found.get(*k) != Some(*v))
+                        .map(|(k, v)| {
+                            format!(
+                                "want {:?}={:?} got {:?}",
+                                String::from_utf8_lossy(k),
+                                v.get(..12),
+                                found.get(k).map(|v| v.get(..12).map(<[u8]>::to_vec))
+                            )
+                        })
+                        .chain(
+                            found
+                                .iter()
+                                .filter(|(k, _)| !st.contains_key(*k))
+                                .map(|(k, _)| format!("extra {:?}", String::from_utf8_lossy(k))),
+                        )
+                        .collect();
+                    if n >= m.acked && d.len() < best.0 {
+                        best = (d.len(), n, d.join("\n"));
+                    }
+                    if n < m.ops.len() {
+                        apply(&mut st, &m.ops[n]);
+                    }
+                }
+                eprintln!(
+                    "ops {} done {} acked {} best {} at {}\n{}",
+                    m.ops.len(),
+                    m.done,
+                    m.acked,
+                    best.0,
+                    best.1,
+                    best.2.lines().take(30).collect::<Vec<_>>().join("\n")
+                );
                 return Err(format!(
                     "cycle {cycle}: recovered tree matches no prefix of the {} operations that includes the {} acknowledged",
                     m.ops.len(),
@@ -997,9 +1083,10 @@ fn crash_workload(sim: &mut Sim, sorted: bool) -> Result<(), String> {
             let mut m = model.borrow_mut();
             m.base = found;
             m.ops.clear();
+            m.done = 0;
             m.acked = 0;
         }
-        crash_cycle(sim, t, tree, &model, sorted)?;
+        crash_cycle(sim, t, tree, &model, kind)?;
     }
     Ok(())
 }
@@ -1009,7 +1096,7 @@ fn tree_survives_crashes() {
     Runner::new("btree_survives_crashes")
         .runs(runs(300))
         .faults(FaultConfig::default())
-        .run(|sim| crash_workload(sim, false));
+        .run(|sim| crash_workload(sim, Kind::Plain));
 }
 
 #[test]
@@ -1020,7 +1107,7 @@ fn tree_survives_failed_syncs() {
             sync_error: 0.02,
             ..FaultConfig::default()
         })
-        .run(|sim| crash_workload(sim, false));
+        .run(|sim| crash_workload(sim, Kind::Plain));
 }
 
 #[test]
@@ -1028,7 +1115,7 @@ fn tree_crash_runs_are_deterministic() {
     Runner::new("btree_crash_runs_are_deterministic")
         .runs(10)
         .check_determinism(true)
-        .run(|sim| crash_workload(sim, false));
+        .run(|sim| crash_workload(sim, Kind::Plain));
 }
 
 #[test]
@@ -1036,7 +1123,15 @@ fn tree_survives_crashes_during_sorted_puts() {
     Runner::new("btree_survives_crashes_during_sorted_puts")
         .runs(runs(300))
         .faults(FaultConfig::default())
-        .run(|sim| crash_workload(sim, true));
+        .run(|sim| crash_workload(sim, Kind::Sorted));
+}
+
+#[test]
+fn tree_survives_crashes_during_checkpoints_beside_changes() {
+    Runner::new("btree_survives_crashes_during_checkpoints_beside_changes")
+        .runs(runs(300))
+        .faults(FaultConfig::default())
+        .run(|sim| crash_workload(sim, Kind::Beside));
 }
 
 #[test]
