@@ -368,8 +368,10 @@ fn wait_and_switch(
     let mut put = 0;
     loop {
         put += catch_up(copy, &mut writer, most)?;
-        if put > most {
-            // Or the last step would have all of it to write.
+        if put > most && most == LAST_CHANGES {
+            // Or the last step would have all of it to write. That is half
+            // the copy's cache at most: beside someone who changes a lot,
+            // more would come while it is written than that saves.
             block_on(writer.write_out()).map_err(txn_error)?;
             put = catch_up(copy, &mut writer, most)?;
         }
@@ -380,6 +382,7 @@ fn wait_and_switch(
             copy: copy.id,
             until: Instant::now() + SWITCH_WAIT,
             most_changes: most,
+            slow_changes: most == MOST_LAST_CHANGES,
             hold: began.elapsed() >= HOLD_AFTER,
             changes: changes_tx,
             copied: copied_rx,

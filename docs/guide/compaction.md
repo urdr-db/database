@@ -55,7 +55,8 @@ URDR_PASSWORD=... urdr compact --ca server.crt library
   most often your own.
 - Beside someone who saves large documents without a break it takes
   several times longer, because it gets about a fifth of the database's
-  time, and the wait at the end can take a few seconds.
+  time, and the wait at the end can take a few seconds. If it cannot follow
+  the changes, it slows them down until it has ended.
 - Exit code 0 on success, 2 with the error on standard error.
 
 A [backup](backups.md) is the same packed copy, kept aside in the data

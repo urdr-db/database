@@ -54,6 +54,22 @@ pub trait File {
     /// Writes all of `buf` at `offset`, extending the file if needed.
     fn write_at(&self, buf: IoBuf, offset: u64) -> impl Future<Output = BufResult>;
 
+    /// Writes each of `bufs` at its offset, in any order, as
+    /// [`write_at`](Self::write_at) does one. After an error, any of them
+    /// may be written or not.
+    ///
+    /// By default one after the other. A backend overrides it when it can
+    /// do all of them without coming back to the caller in between, whose
+    /// thread may be busy with something else.
+    fn write_each(&self, bufs: Vec<(IoBuf, u64)>) -> impl Future<Output = io::Result<()>> {
+        async move {
+            for (buf, offset) in bufs {
+                self.write_at(buf, offset).await.1?;
+            }
+            Ok(())
+        }
+    }
+
     /// Makes every completed write durable: `fdatasync` on Linux,
     /// `F_FULLFSYNC` on macOS, `FlushFileBuffers` on Windows.
     fn sync_data(&self) -> impl Future<Output = io::Result<()>>;

@@ -57,8 +57,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::future::poll_fn;
 use std::ops::Range;
 use std::rc::Rc;
+use std::task::{Poll, Waker};
 
 use urdr_io::Fs;
 use urdr_storage_api::{
@@ -68,7 +70,7 @@ use urdr_storage_page::node::{Node, NodeError, NodeRef};
 use urdr_wal::{RecordKind, Recovered, Wal};
 
 pub use crate::bulk::{BulkLoad, FILL_PERCENT};
-use crate::manager::{BufferManager, PageWrite};
+use crate::manager::{BufferManager, LSN_AT, PageWrite, page_lsn};
 
 /// Walks that restart more often than this report an error: the tree is
 /// damaged, or a task changes it faster than another can read it.
@@ -81,8 +83,6 @@ pub const FIRST_BATCH: usize = 16;
 
 /// Marks a page that was unlinked from its tree; no walk accepts it.
 const DEAD_LEVEL: u8 = 0xff;
-
-const LSN_AT: usize = 16;
 
 pub(crate) fn corrupt(what: impl std::fmt::Display) -> StorageError {
     StorageError::Io(std::io::Error::new(
@@ -112,12 +112,6 @@ fn is_stale(e: &StorageError) -> bool {
         e,
         StorageError::PageNotAllocated(_) | StorageError::PageNotWritten(_)
     )
-}
-
-fn page_lsn(bytes: &[u8; PAGE_SIZE]) -> Lsn {
-    let mut b = [0u8; 8];
-    b.copy_from_slice(&bytes[LSN_AT..LSN_AT + 8]);
-    Lsn(u64::from_le_bytes(b))
 }
 
 /// Where to split a full leaf or inner page for an insert of `key`: near the
@@ -160,6 +154,10 @@ pub struct Trees<B: StorageBackend, F: Fs> {
     redo_start: Cell<Lsn>,
     /// Whether changes are logged; see [`stop_logging`](Trees::stop_logging).
     logged: Cell<bool>,
+    /// A checkpoint is being taken.
+    checkpointing: Cell<bool>,
+    /// Those who wait to take one.
+    checkpoint_waiters: RefCell<Vec<Waker>>,
     restarts: Cell<u64>,
     /// Full node checks so far.
     node_checks: Cell<u64>,
@@ -187,6 +185,8 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
             wal,
             redo_start: Cell::new(redo_start),
             logged: Cell::new(true),
+            checkpointing: Cell::new(false),
+            checkpoint_waiters: RefCell::default(),
             restarts: Cell::new(0),
             node_checks: Cell::new(0),
             last_put: RefCell::new(HashMap::new()),
@@ -261,15 +261,35 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
     /// Takes a checkpoint: writes every changed page, logs the checkpoint
     /// and drops the log before it. Pages changed from here on log a full
     /// image on their first change.
+    ///
+    /// Other tasks may change the trees meanwhile. One that takes a
+    /// checkpoint too waits until this one has ended: a checkpoint drops the
+    /// log that repairs what an older one is still writing.
     pub async fn checkpoint(&self) -> Result<()> {
+        let _turn = self.checkpoint_turn().await;
         let redo = self.wal.end_lsn();
         // Before the pages are written: a page changed while they are
         // written must log its image, or a crash after the checkpoint record
         // could find it torn with no image to repair it.
         self.redo_start.set(redo);
-        self.bm.flush_all().await?;
+        self.bm.flush_changed_before(redo).await?;
         self.wal.checkpoint(redo).await.map_err(wal_error)?;
         self.wal.truncate_before(redo).await.map_err(wal_error)
+    }
+
+    /// Waits until no checkpoint is being taken. The next one may be taken
+    /// once what this returns is dropped.
+    async fn checkpoint_turn(&self) -> CheckpointTurn<'_, B, F> {
+        poll_fn(|cx| {
+            if self.checkpointing.replace(true) {
+                self.checkpoint_waiters
+                    .borrow_mut()
+                    .push(cx.waker().clone());
+                return Poll::Pending;
+            }
+            Poll::Ready(CheckpointTurn(self))
+        })
+        .await
     }
 
     /// From here on changes to trees are not logged. Only for files that
@@ -394,6 +414,18 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
             return Err(corrupt("too many restarts; the tree may be damaged"));
         }
         Ok(())
+    }
+}
+
+/// The right to take a checkpoint.
+struct CheckpointTurn<'t, B: StorageBackend, F: Fs>(&'t Trees<B, F>);
+
+impl<B: StorageBackend, F: Fs> Drop for CheckpointTurn<'_, B, F> {
+    fn drop(&mut self) {
+        self.0.checkpointing.set(false);
+        for w in self.0.checkpoint_waiters.take() {
+            w.wake();
+        }
     }
 }
 

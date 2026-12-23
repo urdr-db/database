@@ -52,6 +52,7 @@
 mod available;
 mod backup;
 mod bulk;
+mod checkpoints;
 mod compact;
 mod copies;
 mod counted;

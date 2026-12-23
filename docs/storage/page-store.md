@@ -67,7 +67,7 @@ keeps the file in few extents and makes `set_len` rare.
 Only one change of the file's length is in flight at a time; a write that
 needs the file longer waits for the change before it, and then grows the
 file only if that change did not already. Writes run concurrently (a
-checkpoint keeps several in flight), and two `set_len` calls in flight
+checkpoint keeps several in flight, beside other work), and two `set_len` calls in flight
 could land in either order: a shorter one landing last would cut off the
 pages the other write had just put past it, which then read back as
 zeros and fail their checksum.
