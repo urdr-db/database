@@ -1177,6 +1177,62 @@ fn bulk_load_refuses_keys_out_of_order_and_full_trees() {
         .unwrap();
 }
 
+/// Changes that were not logged are whole after a checkpoint, and what is
+/// changed after a reopen survives a crash.
+#[test]
+fn unlogged_changes_last_once_checkpointed() {
+    let sim = Sim::new(8);
+    let fs = sim.fs();
+    let h = sim.handle();
+    let entries = bulk_entries(8, 6_000);
+    let mut model = BTreeMap::new();
+    let tree = h
+        .block_on(async {
+            let (t, tree) = create(&fs, ROOT, 32).await.unwrap();
+            t.stop_logging();
+            let logged = t.wal().end_lsn();
+            for (i, (k, v)) in entries.iter().enumerate() {
+                if i % 3 == 0 {
+                    tree.put_sorted(&t, &[(k, v)]).await.unwrap();
+                } else {
+                    tree.put(&t, k, v).await.unwrap();
+                }
+                model.insert(k.clone(), v.clone());
+                if i % 5 == 0 {
+                    let gone = &entries[i / 2].0;
+                    assert_eq!(
+                        tree.delete(&t, gone).await.unwrap(),
+                        model.remove(gone).is_some()
+                    );
+                }
+            }
+            let pages = tree.pages(&t).await.unwrap().len();
+            // Only the files' own pages, such as the space map, are logged.
+            let logged = t.wal().end_lsn().0 - logged.0;
+            assert!(pages > 50 && logged < 1024 * pages as u64, "{logged}");
+            t.checkpoint().await.unwrap();
+            tree
+        })
+        .unwrap();
+    for round in 0..2u64 {
+        sim.crash();
+        h.block_on(async {
+            let t = reopen(&fs, ROOT, 32).await.unwrap();
+            assert!(contents(&t, &tree).await.unwrap() == model, "{round}");
+            for (i, (k, _)) in entries.iter().enumerate().skip(round as usize).step_by(7) {
+                let v = value_of(i as u64, round, 50);
+                tree.put(&t, k, &v).await.unwrap();
+                model.insert(k.clone(), v);
+            }
+            t.flush_log().await.unwrap();
+        })
+        .unwrap();
+    }
+    sim.crash();
+    let t = h.block_on(reopen(&fs, ROOT, 32)).unwrap().unwrap();
+    assert!(h.block_on(contents(&t, &tree)).unwrap().unwrap() == model);
+}
+
 #[test]
 fn a_bulk_loaded_tree_replaces_a_tree_under_its_root() {
     use urdr_bufmgr::btree::BulkLoad;

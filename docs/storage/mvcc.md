@@ -219,7 +219,30 @@ transaction runs. From its start, the handle refuses new transactions with
 `TxnError::Retired`, because a change committed during the copy would not
 be in it; if the copy fails, the database takes transactions again.
 Readers keep working on the old files throughout. When it returns, the
-caller drops every handle and opens the database again.
+caller drops every handle and opens the database again. The server uses
+the next way instead; this one is for upgrades of the format, which nobody
+works beside.
+
+**Beside transactions** (decision `online-compaction`).
+`Database::begin_compaction` gives a reader like a backup's (below), and
+transactions go on. From that moment the database also notes every change
+that is committed: the pointers of its undo records, which name the tree
+and the key.
+
+1. The copy is written from the reader's snapshot, piece by piece.
+2. `CopyReader::changes` reads the noted keys again, as they are now, and
+   `CopyWriter::apply` puts them into the copy or drops them from it. That
+   is repeated until little is left. A key that changes again is noted
+   again, so the order of the rounds is enough.
+3. `CopyReader::last_changes` closes the database to transactions
+   (`TxnError::Retired`), which must not be running any more, and reads the
+   rest, with all of the small trees without versions.
+4. `CopyWriter::finish` makes the copy durable, and `Database::use_copy`
+   writes the marker described next.
+
+`Database::go_on_without_copy` gives up after step 3: it takes the marker
+back first, if there is one, and only then lets transactions in again.
+Otherwise a later open would swap in a copy that lacks their changes.
 
 **The swap.** Once the copy is durable, a marker file `compact.ready` in
 the database directory names the copy's directory and files. From then on
@@ -239,11 +262,14 @@ copy in `target`, which the caller deletes before trying again. Moving a
 file within one file system is a rename, so the copy must be on the same
 file system as the database.
 
-**In the server** (decision `compaction-schedule`). The engine compacts a database on its
-own thread, between requests: it copies into the subdirectory `compact`
-of the database directory, closes the database, and opens it again,
-which swaps the copy in; requests that arrived meanwhile then run on the
-compacted database. Opening a database removes whatever an interrupted
+**In the server** (decisions `compaction-schedule` and
+`online-compaction`). The database's thread reads the records and the
+changes a piece at a time, and the thread that asked writes them into the
+subdirectory `compact` of the database directory. At a moment without open
+transactions and unfinished reads the thread reads the last changes, waits
+for the copy, closes the database, and opens it again, which swaps the
+copy in; requests that arrived meanwhile then run on the compacted
+database. Opening a database removes whatever an interrupted
 copy left in `compact`. `Session::compact_database`, the protocol's
 `CompactDatabase` request, `urdr compact DB` and `\compact DB` in the
 shell run it on request; it needs `manage` on the database. An import
@@ -272,7 +298,7 @@ While a `CopyReader` exists, garbage collection keeps what its snapshot
 needs, and `VTree::rebuild`, `check_idle` and `compact_into` fail with
 `TxnError::Busy`: a rebuild writes settled records, which the snapshot
 would see. The engine keeps the reader on the database's thread, reads
-for about 2 ms per job, and writes the copy on the thread that asked for
+for a few milliseconds per job, and writes the copy on the thread that asked for
 the backup. The reader reads ahead (`BTree::prefetch_from`): 64 leaves at
 a time, several reads at once.
 
@@ -351,7 +377,7 @@ basket back (`rollback`).
   (`Engine::with_transaction_timeout`, five minutes by default) is rolled
   back by the thread, which wakes up for it; otherwise a client that went
   away would hold back garbage collection for ever. While a transaction
-  is open the database cannot be compacted or backed up.
+  is open the database cannot be compacted.
 - **Crashes.** A crash loses open transactions and keeps committed ones,
   as for any transaction: `interleaved_open_transactions_survive_a_crash_whole_or_not_at_all`
   in `urdr-catalog` takes the steps of two transactions in turns with

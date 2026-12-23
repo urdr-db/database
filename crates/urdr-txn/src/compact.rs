@@ -22,6 +22,11 @@
 //!
 //! Each step skips what an earlier, interrupted attempt already did.
 //!
+//! [`Database::begin_compaction`] makes the copy while transactions go on
+//! (decision `online-compaction`): what they change meanwhile is read again
+//! and put into the copy, until so little is left that the last of it is
+//! read with the database closed to transactions.
+//!
 //! [`Database::backup_into`] makes the same copy as a backup (decision
 //! `database-backup`): no marker, so nothing swaps it in, and the database
 //! goes on as before, also while it is copied (decision `copy-in-pieces`).
@@ -33,7 +38,7 @@ use urdr_io::{DirectIo, File, Fs, IO_ALIGN, IoBuf, OpenOptions};
 use urdr_storage_api::ChecksumAlgorithm;
 use urdr_wal::Wal;
 
-use crate::copy::{CopyReader, CopyWriter};
+use crate::copy::{CopyFiles, CopyReader, CopyWriter};
 use crate::db::{Database, DbConfig};
 use crate::error::{Result, TxnError, corrupt};
 
@@ -256,9 +261,47 @@ impl<F: Fs + Clone> Database<F> {
         }
         let r = self.copy_into(fs, target, config, map).await;
         if r.is_err() {
-            self.inner.state.borrow_mut().retired = false;
+            // If the marker cannot be taken back, the next open swaps the
+            // copy in, so the database must stay as it is until then.
+            let _ = self.go_on_without_copy(fs).await;
         }
         r
+    }
+
+    /// Marks `copy` as the database's new files: the next
+    /// [`open`](Self::open) of this directory swaps it in. The copy must
+    /// hold the last changes ([`CopyReader::last_changes`]). Drop every
+    /// handle to the database then and open it again.
+    ///
+    /// # Errors
+    /// Storage errors; call [`go_on_without_copy`](Self::go_on_without_copy)
+    /// to use the database on.
+    pub async fn use_copy(&self, fs: &F, copy: &CopyFiles) -> Result<()> {
+        let marker = encode_marker(&copy.target, &copy.names)?;
+        let dir = self.dir();
+        let tmp = dir.join(format!("{COMPACT_READY}.tmp"));
+        write_file(fs, &tmp, &marker).await?;
+        fs.rename(&tmp, &dir.join(COMPACT_READY))
+            .await
+            .map_err(io_err)?;
+        fs.sync_dir(dir).await.map_err(io_err)
+    }
+
+    /// Takes transactions again after a compaction that got as far as
+    /// [`CopyReader::last_changes`] failed. Takes back what marks the copy
+    /// first, so that no later open swaps it in and loses what is
+    /// committed from here on.
+    ///
+    /// # Errors
+    /// Storage errors. The database then keeps refusing transactions.
+    pub async fn go_on_without_copy(&self, fs: &F) -> Result<()> {
+        match fs.remove(&self.dir().join(COMPACT_READY)).await {
+            Ok(()) => fs.sync_dir(self.dir()).await.map_err(io_err)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_err(e)),
+        }
+        self.inner.state.borrow_mut().retired = false;
+        Ok(())
     }
 
     /// Copies the database, packed, into `target`, an existing empty
@@ -287,7 +330,7 @@ impl<F: Fs + Clone> Database<F> {
         let reader = self.begin_copy().await?;
         self.write_copy(fs, target, config, reader, None)
             .await
-            .map(|(stats, _)| stats)
+            .map(|copy| copy.stats)
     }
 
     async fn copy_into(
@@ -299,20 +342,13 @@ impl<F: Fs + Clone> Database<F> {
     ) -> Result<CompactStats> {
         self.checkpoint().await?;
         let reader = self.read_retired().await?;
-        let (stats, names) = self.write_copy(fs, target, config, reader, map).await?;
-        let marker = encode_marker(target, &names)?;
-        let dir = self.dir();
-        let tmp = dir.join(format!("{COMPACT_READY}.tmp"));
-        write_file(fs, &tmp, &marker).await?;
-        fs.rename(&tmp, &dir.join(COMPACT_READY))
-            .await
-            .map_err(io_err)?;
-        fs.sync_dir(dir).await.map_err(io_err)?;
-        Ok(stats)
+        let copy = self.write_copy(fs, target, config, reader, map).await?;
+        self.use_copy(fs, &copy).await?;
+        Ok(copy.stats)
     }
 
     /// Writes everything `reader` reads into `target` and makes it
-    /// durable. Returns what was copied and the names of the copy's files.
+    /// durable.
     async fn write_copy(
         &self,
         fs: &F,
@@ -320,14 +356,14 @@ impl<F: Fs + Clone> Database<F> {
         config: DbConfig,
         mut reader: CopyReader<F>,
         mut map: Option<&mut RecordMap<'_>>,
-    ) -> Result<(CompactStats, Vec<String>)> {
+    ) -> Result<CopyFiles> {
         let mut writer =
             CopyWriter::create(fs, target, reader.database_id(), reader.pages(), config).await?;
         while let Some(piece) = reader.next(PIECE_BYTES).await? {
             writer.add_mapped(piece, map.as_deref_mut()).await?;
         }
         drop(reader);
-        writer.finish_files().await
+        writer.finish().await
     }
 }
 

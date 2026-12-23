@@ -243,7 +243,9 @@ user is the copy of a compaction or backup (`Database::copy_files`),
 which nothing reads before a checkpoint has written back and synced
 every page, and which is deleted if a crash comes first. After that
 checkpoint, the first change to a loaded page logs its image like any
-other page's.
+other page's. `Trees::stop_logging` does the same for every other change
+to the trees of such a copy: a compaction puts what changed meanwhile
+into it (decision `online-compaction`).
 
 **Replacing a tree** (decision `bulk-import`). `BTree::replace_with(t,
 built)` swaps the contents of a live tree for those of a tree a

@@ -4,13 +4,18 @@
 //! the copy, both with the same contents.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
 
 use urdr_bufmgr::BufferConfig;
 use urdr_sim::{FaultConfig, Runner, Sim, SimFs, SimHandle};
 use urdr_storage_api::PAGE_SIZE;
-use urdr_txn::{COMPACT_MOVING, COMPACT_READY, DATA_FILE, Database, DbConfig, TxnError, VTree};
+use urdr_txn::{
+    COMPACT_MOVING, COMPACT_READY, CopyWriter, DATA_FILE, Database, DbConfig, TxnError, VTree,
+};
 use urdr_wal::WalConfig;
 
 const DIR: &str = "/db";
@@ -367,6 +372,302 @@ fn crashes_during_compaction_lose_nothing() {
                 if got != want {
                     return Err(format!("round {round}: contents changed"));
                 }
+            }
+            Ok(())
+        });
+}
+
+/// Fails naming the first few records in which two states differ.
+fn same(got: &Contents, want: &Contents) {
+    let mut wrong = Vec::new();
+    for (tree, want) in want {
+        let got = &got[tree];
+        for key in got.keys().chain(want.keys()) {
+            if got.get(key) != want.get(key) {
+                let short = |v: Option<&Vec<u8>>| v.map(|v| (v.len(), v.first().copied()));
+                wrong.push((tree, key, short(got.get(key)), short(want.get(key))));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} differ: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(5)]
+    );
+}
+
+/// What a writer beside a compaction has committed, and what the
+/// transaction it is ending would make of that.
+#[derive(Default)]
+struct Model {
+    done: Contents,
+    next: Option<Contents>,
+}
+
+/// Commits, aborts, deletes and checkpoints until told to stop. A key of
+/// tree `raw`, which is not versioned, is put and sometimes deleted.
+async fn write_beside(db: Database<SimFs>, h: SimHandle, model: Rc<RefCell<Model>>, rounds: u32) {
+    let a = VTree::named(&db, "a").await.unwrap();
+    let b = VTree::named(&db, "b").await.unwrap();
+    for round in 0..rounds {
+        // Retired: the compaction is switching.
+        let Ok(w) = db.begin().await else { return };
+        let mut next = model.borrow().done.clone();
+        for _ in 0..1 + h.random_below(30) {
+            let k = (h.random_below(700) as u32).to_be_bytes();
+            let (tree, name) = if h.random_chance(0.7) {
+                (a, "a")
+            } else {
+                (b, "b")
+            };
+            let of = next.get_mut(name).unwrap();
+            if h.random_chance(0.3) {
+                tree.delete(&w, &k).await.unwrap();
+                of.remove(&k[..]);
+            } else {
+                let v = vec![round as u8; 20 + h.random_below(200) as usize];
+                tree.put(&w, &k, &v).await.unwrap();
+                of.insert(k.to_vec(), v);
+            }
+        }
+        if h.random_chance(0.2) {
+            w.abort().await.unwrap();
+        } else {
+            model.borrow_mut().next = Some(next.clone());
+            let Ok(()) = w.commit().await else { return };
+            let mut m = model.borrow_mut();
+            m.next = None;
+            m.done = next;
+        }
+        if h.random_chance(0.1) {
+            db.checkpoint().await.unwrap();
+        }
+        h.sleep(Duration::from_micros(h.random_below(400))).await;
+    }
+}
+
+/// Compacts `db` into `copy` while others write, as the engine does.
+async fn compact_beside(
+    db: &Database<SimFs>,
+    fs: &SimFs,
+    h: &SimHandle,
+    copy: &str,
+) -> Result<(), TxnError> {
+    let mut reader = loop {
+        match db.begin_compaction().await {
+            Err(TxnError::Busy(_)) => h.sleep(Duration::from_micros(20)).await,
+            reader => break reader?,
+        }
+    };
+    let mut writer = CopyWriter::create(
+        fs,
+        Path::new(copy),
+        reader.database_id(),
+        reader.pages(),
+        config(),
+    )
+    .await?;
+    let bytes = 1 + h.random_below(6000) as usize;
+    while let Some(piece) = reader.next(bytes).await? {
+        writer.add(piece).await?;
+        h.sleep(Duration::from_micros(h.random_below(200))).await;
+    }
+    for _ in 0..h.random_below(6) {
+        let limit = 1 + h.random_below(100) as usize;
+        writer.apply(reader.changes(limit).await?).await?;
+        h.sleep(Duration::from_micros(h.random_below(400))).await;
+    }
+    if h.random_chance(0.5) {
+        writer.write_out().await?;
+    }
+    let last = loop {
+        match reader.last_changes().await {
+            Err(TxnError::Busy(_)) => {
+                writer.apply(reader.changes(1000).await?).await?;
+                h.sleep(Duration::from_micros(50)).await;
+            }
+            last => break last?,
+        }
+    };
+    drop(reader);
+    writer.apply(last).await?;
+    let files = writer.finish().await?;
+    db.use_copy(fs, &files).await
+}
+
+/// The versioned trees of `db`.
+async fn versioned(db: &Database<SimFs>) -> Contents {
+    let mut c = contents(db).await;
+    c.remove("raw");
+    c
+}
+
+/// A compaction beside a writer loses nothing the writer committed,
+/// before, during and after the copy, and brings back nothing it deleted
+/// or aborted.
+#[test]
+fn a_compaction_beside_writers_holds_everything_committed() {
+    Runner::new("txn-compact-online").run(|sim| {
+        let fs = sim.fs();
+        let h = sim.handle();
+        h.block_on(async {
+            let db = Database::create(&fs, Path::new(DIR), ID, config())
+                .await
+                .unwrap();
+            fill(&db, &h, 40).await;
+            let raw = db.named_tree("raw").await.unwrap();
+            let model = Rc::new(RefCell::new(Model {
+                done: versioned(&db).await,
+                next: None,
+            }));
+            let writer = h.spawn(write_beside(db.clone(), h.clone(), Rc::clone(&model), 2000));
+            let plain = {
+                let (db, h) = (db.clone(), h.clone());
+                h.clone().spawn(async move {
+                    for n in 0..10u32 {
+                        raw.put(db.trees(), &(1000 + n).to_be_bytes(), b"new")
+                            .await
+                            .unwrap();
+                        let k = (h.random_below(300) as u32).to_be_bytes();
+                        raw.delete(db.trees(), &k).await.unwrap();
+                        h.sleep(Duration::from_micros(h.random_below(300))).await;
+                    }
+                })
+            };
+            // A second compaction cannot begin beside the first; a
+            // rebuild cannot either.
+            let first = loop {
+                match db.begin_compaction().await {
+                    Err(TxnError::Busy(_)) => h.sleep(Duration::from_micros(20)).await,
+                    first => break first.unwrap(),
+                }
+            };
+            assert!(matches!(
+                db.begin_compaction().await,
+                Err(TxnError::Busy(_))
+            ));
+            drop(first);
+            plain.await;
+            compact_beside(&db, &fs, &h, COPY).await.unwrap();
+            writer.await;
+            let want = contents(&db).await;
+            drop(db);
+            let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
+            same(&contents(&db).await, &want);
+            same(&versioned(&db).await, &model.borrow().done);
+            // It is written to and compacted again.
+            fill(&db, &h, 5).await;
+            db.checkpoint().await.unwrap();
+            let want = contents(&db).await;
+            compact_beside(&db, &fs, &h, "/db/again").await.unwrap();
+            drop(db);
+            let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
+            same(&contents(&db).await, &want);
+        })
+        .map_err(|e| e.to_string())
+    });
+}
+
+/// A compaction that is given up at its end leaves the database as it is,
+/// and what is committed afterwards is not lost to the unused copy.
+#[test]
+fn a_compaction_given_up_loses_nothing() {
+    let sim = Sim::new(21);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let db = Database::create(&fs, Path::new(DIR), ID, config())
+            .await
+            .unwrap();
+        fill(&db, &h, 10).await;
+        let a = VTree::named(&db, "a").await.unwrap();
+        let mut reader = db.begin_compaction().await.unwrap();
+        // An open transaction holds the switch off, and nothing else.
+        let w = db.begin().await.unwrap();
+        assert!(matches!(
+            reader.last_changes().await,
+            Err(TxnError::Busy(_))
+        ));
+        a.put(&w, b"k", b"v").await.unwrap();
+        w.commit().await.unwrap();
+        assert_eq!(reader.changes_left(), 1);
+        reader.last_changes().await.unwrap();
+        assert!(matches!(db.begin().await, Err(TxnError::Retired)));
+        drop(reader);
+        db.go_on_without_copy(&fs).await.unwrap();
+        // The same with a copy that was marked as ready already.
+        compact_beside(&db, &fs, &h, COPY).await.unwrap();
+        assert!(exists(&fs, &format!("{DIR}/{COMPACT_READY}")).await);
+        db.go_on_without_copy(&fs).await.unwrap();
+        fill(&db, &h, 5).await;
+        db.checkpoint().await.unwrap();
+        let want = contents(&db).await;
+        drop(db);
+        let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
+        same(&contents(&db).await, &want);
+    })
+    .unwrap();
+}
+
+/// Crash suite: a crash at a random moment of a compaction beside a
+/// writer, or of the switch, keeps every commit that returned. The one
+/// that was on its way is there whole or not at all.
+#[test]
+fn crashes_during_a_compaction_beside_writers_lose_nothing() {
+    Runner::new("txn-compact-online-crash")
+        .faults(FaultConfig::default())
+        .run(|sim| {
+            let fs = sim.fs();
+            let h = sim.handle();
+            let model = Rc::new(RefCell::new(Model::default()));
+            h.block_on(async {
+                let db = Database::create(&fs, Path::new(DIR), ID, config())
+                    .await
+                    .unwrap();
+                fill(&db, &h, 30).await;
+                db.checkpoint().await.unwrap();
+                model.borrow_mut().done = versioned(&db).await;
+            })
+            .map_err(|e| e.to_string())?;
+            sim.crash();
+            for round in 0..3 {
+                let task = {
+                    let (fs, h, model) = (fs.clone(), h.clone(), Rc::clone(&model));
+                    let copy = format!("{COPY}{round}");
+                    h.clone().spawn(async move {
+                        let Ok(db) = Database::open(&fs, Path::new(DIR), config()).await else {
+                            return;
+                        };
+                        let writer = h.spawn(write_beside(db.clone(), h.clone(), model, 2000));
+                        if compact_beside(&db, &fs, &h, &copy).await.is_err() {
+                            return;
+                        }
+                        writer.await;
+                        drop(db);
+                        let _ = Database::open(&fs, Path::new(DIR), config()).await;
+                    })
+                };
+                let wait = h.random_below(30_000_000);
+                h.block_on(h.sleep(Duration::from_nanos(wait)))
+                    .map_err(|e| e.to_string())?;
+                drop(task);
+                sim.crash();
+                let got = h
+                    .block_on(async {
+                        let db = Database::open(&fs, Path::new(DIR), config()).await?;
+                        let got = versioned(&db).await;
+                        db.begin().await?.commit().await?;
+                        Ok::<_, TxnError>(got)
+                    })
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| format!("round {round}: {e}"))?;
+                let mut m = model.borrow_mut();
+                let next = m.next.take();
+                if got != m.done && Some(&got) != next.as_ref() {
+                    return Err(format!("round {round}: contents changed"));
+                }
+                m.done = got;
             }
             Ok(())
         });

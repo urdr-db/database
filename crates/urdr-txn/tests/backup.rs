@@ -283,7 +283,7 @@ fn a_backup_beside_writers_holds_the_moment_it_began() {
                     .await;
             }
             drop(reader);
-            let stats = writer.finish().await.unwrap();
+            let stats = writer.finish().await.unwrap().stats;
             others.await;
             drop(open);
             let records: usize = want.values().map(BTreeMap::len).sum();

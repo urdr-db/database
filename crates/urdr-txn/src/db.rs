@@ -192,6 +192,10 @@ pub(crate) struct State {
     ///
     /// [`CopyReader`]: crate::CopyReader
     pub(crate) copying: usize,
+    /// While a compaction copies the database beside its transactions: the
+    /// undo record of every change committed since the copy began and not
+    /// yet read for it. An undo record names the record that changed.
+    pub(crate) changed: Option<Vec<u64>>,
     /// A `Rebuild` is filling a tree: new transactions fail with
     /// `TxnError::Busy` until it ends.
     pub(crate) rebuilding: bool,
@@ -892,10 +896,14 @@ impl<F: Fs + Clone> Database<F> {
         UndoRecord::decode(&body)
     }
 
-    /// Notes that the commit with timestamp `cts` is durable and moves the
-    /// visible horizon as far as every earlier commit allows.
-    pub(crate) fn commit_done(&self, cts: u64) {
+    /// Notes that the commit with timestamp `cts`, which wrote the undo
+    /// records `undo`, is durable and moves the visible horizon as far as
+    /// every earlier commit allows.
+    pub(crate) fn commit_done(&self, cts: u64, undo: &[u64]) {
         let mut s = self.inner.state.borrow_mut();
+        if let Some(changed) = &mut s.changed {
+            changed.extend_from_slice(undo);
+        }
         s.pending.remove(&cts);
         s.max_done = s.max_done.max(cts);
         let horizon = match s.pending.first() {
@@ -907,6 +915,13 @@ impl<F: Fs + Clone> Database<F> {
 
     pub(crate) fn commit_pending(&self, cts: u64) {
         self.inner.state.borrow_mut().pending.insert(cts);
+    }
+
+    /// Whether no commit is on its way to the disk. A snapshot taken at
+    /// this moment sees every commit that has ended, and so every change
+    /// that [`State::changed`] holds.
+    pub(crate) fn commits_landed(&self) -> bool {
+        self.inner.state.borrow().pending.is_empty()
     }
 }
 

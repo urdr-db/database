@@ -6,13 +6,13 @@ Taken on 20 Nov 2026, for work package P1-27.
 committed data, taken at one moment: the same copy compaction makes
 (decision 77), written into the server's own `backups/` folder in the data
 directory instead of being swapped in. Writes to the database waited while
-the copy was made; since decision `copy-in-pieces` they go on. A backup survives a drop of its database
-and stays until it is deleted. Chosen over streaming the copy to the
-client (more protocol work and large transfers, for a first version) and
-over exporting every document as XML (portable and readable, but a
-restore re-imports everything and rebuilds every index). Copying a backup
-off the machine is left to the administrator for now; a download can be
-built on top of this later.
+the copy was made; since decision `copy-in-pieces` they go on. A backup
+survives a drop of its database and stays until it is deleted. Chosen over
+streaming the copy to the client (more protocol work and large transfers,
+for a first version) and over exporting every document as XML (portable
+and readable, but a restore re-imports everything and rebuilds every
+index). Copying a backup off the machine is left to the administrator for
+now; a download can be built on top of this later.
 
 **Restore** creates a new database from a backup, under a name that must
 be free. It never replaces a database: to put a backup in place of one,

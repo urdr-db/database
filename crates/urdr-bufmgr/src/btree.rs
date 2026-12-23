@@ -158,6 +158,8 @@ pub struct Trees<B: StorageBackend, F: Fs> {
     /// Pages last changed before this LSN log a full image on their next
     /// change. It moves when a checkpoint starts.
     redo_start: Cell<Lsn>,
+    /// Whether changes are logged; see [`stop_logging`](Trees::stop_logging).
+    logged: Cell<bool>,
     restarts: Cell<u64>,
     /// Full node checks so far.
     node_checks: Cell<u64>,
@@ -184,6 +186,7 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
             bm,
             wal,
             redo_start: Cell::new(redo_start),
+            logged: Cell::new(true),
             restarts: Cell::new(0),
             node_checks: Cell::new(0),
             last_put: RefCell::new(HashMap::new()),
@@ -269,12 +272,30 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
         self.wal.truncate_before(redo).await.map_err(wal_error)
     }
 
+    /// From here on changes to trees are not logged. Only for files that
+    /// are thrown away after a crash, until a last
+    /// [`checkpoint`](Self::checkpoint) has written every page, like those a
+    /// [`BulkLoad`](crate::bulk::BulkLoad) fills. Pages changed so have the
+    /// LSN zero: once logging trees open the files, the first change to
+    /// each logs its image.
+    pub fn stop_logging(&self) {
+        self.logged.set(false);
+    }
+
+    /// Whether `page` must log its full image before its next change.
+    fn needs_image(&self, page: &[u8; PAGE_SIZE]) -> bool {
+        self.logged.get() && page_lsn(page) < self.redo_start.get()
+    }
+
     /// Makes every logged change durable.
     pub async fn flush_log(&self) -> Result<()> {
         self.wal.flush_all().await.map_err(wal_error)
     }
 
     fn append(&self, kind: RecordKind, body: &[u8]) -> Result<Lsn> {
+        if !self.logged.get() {
+            return Ok(Lsn::ZERO);
+        }
         self.wal.append(kind, 0, Lsn::ZERO, body).map_err(wal_error)
     }
 
@@ -294,7 +315,7 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
         kind: RecordKind,
         body: &[u8],
     ) -> Result<()> {
-        if page_lsn(page.bytes()) < self.redo_start.get() {
+        if self.needs_image(page.bytes()) {
             self.log_image(page.id(), page.bytes())?;
         }
         let lsn = self.append(kind, body)?;
@@ -338,7 +359,7 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
         note: &SplitNote<'_>,
     ) -> Result<()> {
         for g in [&*gp, &*gq] {
-            if page_lsn(g.bytes()) < self.redo_start.get() {
+            if self.needs_image(g.bytes()) {
                 self.log_image(g.id(), g.bytes())?;
             }
         }
@@ -826,7 +847,7 @@ impl BTree {
                 }
                 Err(e) => return Err(node_error(e)),
             }
-            if page_lsn(page.bytes()) < t.redo_start.get() {
+            if t.needs_image(page.bytes()) {
                 t.log_image(page.id(), page.bytes())?;
             }
             let mut last = Lsn::ZERO;

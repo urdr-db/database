@@ -255,9 +255,9 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         backups_folder: Option<PathBuf>,
         /// Back up every database (or those of --backup-database) this
-        /// often: seconds, or with m, h or d, at least 1m. Writes to a
-        /// database wait while it is copied, so choose a quiet time with
-        /// --backup-at. Off by default.
+        /// often: seconds, or with m, h or d, at least 1m. Requests are
+        /// somewhat slower while a database is copied, so choose a quiet
+        /// time with --backup-at. Off by default.
         #[arg(long, value_name = "TIME", value_parser = config::parse_duration)]
         backup_every: Option<std::time::Duration>,
         /// The time of day of the first scheduled backup, such as 03:00, in
@@ -330,8 +330,9 @@ enum Command {
     /// Compact a database of a running server: copy it, packed, into fresh
     /// files that replace the old ones, so it takes less disk space.
     ///
-    /// Writes to the database wait until it finishes, and the copy needs
-    /// free disk space while it is made. Needs `manage` on the database.
+    /// Reads and writes go on meanwhile. The copy needs free disk space
+    /// while it is made. Refused while a transaction is open. Needs
+    /// `manage` on the database.
     Compact(urdr_shell::CompactArgs),
     /// Copy a backup of a database of a running server into a local
     /// folder, so it is kept off the server's machine.
@@ -581,6 +582,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             .with_transaction_timeout(settings.transaction_idle_time);
             // The schedule's own handle on the engine.
             let scheduled = engine.clone();
+            let ending = engine.clone();
             // The threads one query uses, for the line at startup.
             let engine_cores = engine.limits().threads();
             tracing::info!(
@@ -768,6 +770,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     () = server.run() => {}
                     signal = stop_signal() => tracing::info!("shutting down on {signal}"),
                 }
+                ending.end_copies();
                 if let Some(task) = metrics_task {
                     task.abort();
                 }

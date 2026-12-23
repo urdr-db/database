@@ -3,8 +3,10 @@
 //! and imports compact when asked or big.
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use urdr_engine::{
     AccessControl, CancelToken, Compaction, DocumentRef, Engine, Grant, OutputMethod, Privilege,
@@ -147,6 +149,80 @@ fn compacting_keeps_everything_and_shrinks_the_file() {
     // Compacting again, right away, works too.
     a.compact_database("dict").unwrap();
     assert_eq!(documents(&a), docs);
+}
+
+/// Stores, deletions and transactions go on while the database is
+/// compacted, and none of them is lost, also after a restart.
+#[test]
+fn writes_go_on_during_a_compaction() {
+    const NAMES: usize = 40;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("db");
+    let e = engine(&root);
+    let a = e.session("admin");
+    fill(&a);
+    let found = answers(&a);
+    let stop = AtomicBool::new(false);
+    let want: BTreeMap<String, Vec<u8>> = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..3)
+            .map(|w| {
+                let (e, stop) = (&e, &stop);
+                scope.spawn(move || {
+                    let s = e.session("admin");
+                    let mut have = BTreeMap::new();
+                    let mut n = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        n += 1;
+                        let name = format!("w{w}-{}.xml", n * 7 % NAMES);
+                        let path = format!("c/{name}");
+                        let body = format!("<w n=\"{n}\">{}</w>", "vesmír ".repeat(n % 90 + 1));
+                        let body = body.into_bytes();
+                        if n % 5 == 0 && have.remove(&name).is_some() {
+                            s.delete_document("dict", &path).unwrap();
+                        } else if n % 7 == 0 {
+                            // Two steps: the switch waits for the end.
+                            let t = s.begin("dict").unwrap();
+                            t.store_document(&path, StoreMode::Upsert, b"<first/>".to_vec())
+                                .unwrap();
+                            t.store_document(&path, StoreMode::Upsert, body.clone())
+                                .unwrap();
+                            t.commit().unwrap();
+                            have.insert(name, body);
+                        } else {
+                            s.store_document("dict", &path, StoreMode::Upsert, body.clone())
+                                .unwrap();
+                            have.insert(name, body);
+                        }
+                    }
+                    have
+                })
+            })
+            .collect();
+        for _ in 0..4 {
+            // Refused while one of the transactions is open.
+            loop {
+                match a.compact_database("dict") {
+                    Ok(report) => break assert!(report.records > 0),
+                    Err(e) => assert!(e.message.contains("transaction is open"), "{e:?}"),
+                }
+            }
+            assert_eq!(answers(&a), found);
+        }
+        stop.store(true, Ordering::Relaxed);
+        writers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+    let stored = |s: &Session| -> BTreeMap<String, Vec<u8>> {
+        let docs = documents(s).into_iter();
+        docs.filter(|(name, _)| name.starts_with('w')).collect()
+    };
+    assert!(!want.is_empty());
+    assert_eq!(stored(&a), want);
+    drop((a, e));
+    let e = engine(&root);
+    assert_eq!(stored(&e.session("admin")), want);
 }
 
 #[test]

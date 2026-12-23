@@ -27,7 +27,8 @@ use crate::{Engine, Executed, Resource};
 /// ([`Engine::with_transaction_timeout`]), which rolls it back.
 ///
 /// Dropping an open transaction rolls it back. While any transaction is
-/// open, its database cannot be compacted or backed up.
+/// open, its database cannot be compacted, and a compaction that runs waits
+/// for its end.
 #[derive(Debug)]
 pub struct Transaction {
     engine: Engine,

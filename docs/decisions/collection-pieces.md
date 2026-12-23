@@ -66,8 +66,8 @@ than fits puts documents back and reads them again: see decision
 - *A compaction waits for such queries*, not only for reads that are
   under way. Queries that start while it waits are read whole, so it
   cannot wait for ever, and the time limit of queries bounds the wait.
-  Compaction is still refused while a query with computed addresses
-  runs, as before.
+  Compaction was still refused while a query with computed addresses
+  runs; since decision `online-compaction` it waits for that too.
 - *The evaluator waits for storage* at each group of documents (512 KiB
   stored or 64 documents). The next ones are fetched together, so a
   collection of small documents costs one job of the database's thread

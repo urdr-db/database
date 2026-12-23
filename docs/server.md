@@ -31,7 +31,7 @@ urdr shell --ca urdr-data/tls/server.crt
 
 ### Stopping
 
-Ctrl-C, or SIGTERM on Unix (what `kill`, `systemctl stop` and `docker stop` send), stops the server cleanly: it stops taking requests, then closes each database, which writes its changes into the data file (a checkpoint). After a large import that can take some seconds, about 11 s after a 1 GB import in our tests. Let it finish: a server killed outright (SIGKILL, or a container runtime that gives up waiting) loses nothing, but its next start replays the log and takes longer, up to a minute or more after a large import.
+Ctrl-C, or SIGTERM on Unix (what `kill`, `systemctl stop` and `docker stop` send), stops the server cleanly: it stops taking requests, then closes each database, which writes its changes into the data file (a checkpoint). After a large import that can take some seconds, about 11 s after a 1 GB import in our tests. Backups and compactions that run are ended, and leave nothing behind. Let it finish: a server killed outright (SIGKILL, or a container runtime that gives up waiting) loses nothing, but its next start replays the log and takes longer, up to a minute or more after a large import.
 
 ### Certificates
 

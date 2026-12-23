@@ -521,6 +521,14 @@ pub struct Catalog<F: Fs + Clone> {
     stream_min: Cell<usize>,
 }
 
+/// How far [`Catalog::pack_fulltext_part`] came: the full-text index and
+/// the term to go on with.
+#[derive(Debug, Clone, Default)]
+pub struct PackedTo {
+    index: u64,
+    key: Vec<u8>,
+}
+
 impl<F: Fs + Clone> fmt::Debug for Catalog<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Catalog").finish_non_exhaustive()
@@ -541,6 +549,24 @@ impl<F: Fs + Clone> Catalog<F> {
     /// [`urdr_index::pipeline::MAX_PIPELINE_THREADS`]. The indexes are the
     /// same whatever the number; only the time and the CPU share differ.
     pub async fn open_with_threads(
+        db: &Database<F>,
+        clock: Rc<dyn WallClock>,
+        build_threads: usize,
+    ) -> Result<Self> {
+        let cat = Self::open_unbuilt(db, clock, build_threads).await?;
+        cat.build_value_indexes().await?;
+        Ok(cat)
+    }
+
+    /// [`open_with_threads`](Self::open_with_threads) without building the
+    /// value indexes that are deferred ([`defer_value_index`]): they stay
+    /// deferred until [`build_value_indexes`] is called. For a database
+    /// that is closed and opened again while requests wait, as after a
+    /// compaction: a build reads every document of a collection.
+    ///
+    /// [`defer_value_index`]: Self::defer_value_index
+    /// [`build_value_indexes`]: Self::build_value_indexes
+    pub async fn open_unbuilt(
         db: &Database<F>,
         clock: Rc<dyn WallClock>,
         build_threads: usize,
@@ -579,7 +605,6 @@ impl<F: Fs + Clone> Catalog<F> {
         };
         cat.refresh_paths().await?;
         cat.refresh_values().await?;
-        cat.build_value_indexes().await?;
         cat.refresh_ranges().await?;
         cat.refresh_fulltext().await?;
         Ok(cat)
@@ -659,30 +684,72 @@ impl<F: Fs + Clone> Catalog<F> {
     /// go on meanwhile, though one sharing words with a batch may fail
     /// with a write conflict and need a retry.
     pub async fn pack_fulltext(&self) -> Result<()> {
-        const TERMS_PER_TXN: usize = 2000;
+        let mut at = Some(PackedTo::default());
+        while let Some(from) = at {
+            at = self.pack_fulltext_part(from, 2000, || true).await?;
+        }
+        Ok(())
+    }
+
+    /// Does part of [`pack_fulltext`](Self::pack_fulltext), from `from`
+    /// ([`PackedTo::default`] for the start): packs `terms` terms at a
+    /// time until `enough` says so, in one transaction. Returns where to
+    /// go on, or `None` when everything is packed. Indexes may come and go
+    /// between two parts.
+    ///
+    /// # Errors
+    /// As for [`pack_fulltext`](Self::pack_fulltext); nothing of the part
+    /// is kept then.
+    pub async fn pack_fulltext_part(
+        &self,
+        from: PackedTo,
+        terms: usize,
+        mut enough: impl FnMut() -> bool,
+    ) -> Result<Option<PackedTo>> {
         let s = self.db.snapshot();
+        let mut next: Option<FullTextInfo> = None;
         for c in self.collections(&s).await? {
             for i in self.fulltexts_of(&s, c.id).await? {
-                let h = self.fulltext_handle(&i)?;
-                let mut from = Vec::new();
-                loop {
-                    let txn = self.db.begin().await?;
-                    let next = match self.fulltext.pack(&txn, &h, &from, TERMS_PER_TXN).await {
-                        Ok(next) => next,
-                        Err(e) => {
-                            txn.abort().await?;
-                            return Err(e.into());
-                        }
-                    };
-                    txn.commit().await?;
-                    match next {
-                        Some(k) => from = k,
-                        None => break,
-                    }
+                if i.id >= from.index && next.as_ref().is_none_or(|n| i.id < n.id) {
+                    next = Some(i);
                 }
             }
         }
-        Ok(())
+        let Some(info) = next else {
+            return Ok(None);
+        };
+        let h = self.fulltext_handle(&info)?;
+        let mut key = if info.id == from.index {
+            from.key
+        } else {
+            Vec::new()
+        };
+        let txn = self.db.begin().await?;
+        loop {
+            match self.fulltext.pack(&txn, &h, &key, terms).await {
+                Ok(Some(k)) => key = k,
+                Ok(None) => {
+                    txn.commit().await?;
+                    // IDs are handed out in order, so new indexes come
+                    // after every one there is.
+                    return Ok(Some(PackedTo {
+                        index: info.id + 1,
+                        key: Vec::new(),
+                    }));
+                }
+                Err(e) => {
+                    txn.abort().await?;
+                    return Err(e.into());
+                }
+            }
+            if enough() {
+                txn.commit().await?;
+                return Ok(Some(PackedTo {
+                    index: info.id,
+                    key,
+                }));
+            }
+        }
     }
 
     /// Declares full-text index `name` on `collection` and builds it for
