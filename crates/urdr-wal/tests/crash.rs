@@ -249,3 +249,42 @@ fn failed_syncs_never_lose_acknowledged_commits() {
         assert!(poisoned.get() > 0, "no sync failed");
     }
 }
+
+/// What a recovery returned is in the database from then on, so a power cut
+/// right after it must not take it back: not when the process before died
+/// between a write and its sync, and not when that sync failed.
+#[test]
+fn what_a_recovery_returns_survives_a_power_cut() {
+    for big in [false, true] {
+        let sim = Sim::with_faults(1, FaultConfig::none());
+        let (h, fs, dir) = (sim.handle(), sim.fs(), Path::new(DIR));
+        h.block_on(async {
+            let wal = Wal::create(fs.clone(), dir, DB, CONFIG).await.unwrap();
+            wal.commit(1, Lsn::ZERO).await.unwrap();
+            // One block, or a flush of many.
+            let len = if big { 40_000 } else { 100 };
+            wal.append(DATA, 2, Lsn::ZERO, &body(2, 0, len)).unwrap();
+            let segment = dir.join(urdr_wal::format::segment_name(0));
+            sim.disk().fail_next_sync_of(segment).unwrap();
+            wal.commit(2, Lsn::ZERO).await.unwrap_err();
+        })
+        .unwrap();
+        // The process restarts; the system still shows it what was written.
+        let recovered = h
+            .block_on(async {
+                let (wal, rec) = Wal::open(fs.clone(), dir, DB).await.unwrap();
+                assert_eq!(wal.durable_lsn(), rec.end);
+                rec
+            })
+            .unwrap();
+        assert!(recovered.committed().contains(&2));
+
+        sim.crash();
+        let fs = sim.fs();
+        let (_, after) = h
+            .block_on(async { Wal::open(fs, dir, DB).await.unwrap() })
+            .unwrap();
+        assert_eq!(after.records, recovered.records);
+        assert_eq!(after.end, recovered.end);
+    }
+}
