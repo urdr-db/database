@@ -1404,6 +1404,12 @@ fn log_metrics_and_schema_sites_in_the_shell() {
     assert!(metrics.starts_with("server "), "{metrics}");
     assert!(metrics.contains("\nCreateDatabase "), "{metrics}");
     assert!(metrics.contains("\ndatabase d: "), "{metrics}");
+    assert!(metrics.contains(" of it log\n"), "{metrics}");
+    assert!(!metrics.contains("takes no changes"), "{metrics}");
+    assert!(metrics.contains("\ndisk of the databases: "), "{metrics}");
+    assert!(metrics.contains("\ndisk of the backups: "), "{metrics}");
+    #[cfg(target_os = "linux")]
+    assert!(metrics.contains("\nmemory: "), "{metrics}");
 
     assert_eq!(
         stdout(&run(&["-c", "\\schemas"])),

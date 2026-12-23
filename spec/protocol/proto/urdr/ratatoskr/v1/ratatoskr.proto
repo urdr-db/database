@@ -1515,6 +1515,22 @@ message DatabaseSize {
   string database = 1;
   // Bytes of its files.
   uint64 bytes = 2;
+  // Bytes of them that are the write-ahead log, from 1.20.
+  optional uint64 log_bytes = 3;
+  // Whether the database takes changes, from 1.20: false after its disk was
+  // full or failed, or if it cannot be opened. Unset when the server does not
+  // say.
+  optional bool writable = 4;
+}
+
+// The disk that holds one of the server's folders.
+message DiskSpace {
+  // "databases" or "backups".
+  string folder = 1;
+  // Bytes the server can still write there.
+  uint64 free_bytes = 2;
+  // The size of the disk.
+  uint64 size_bytes = 3;
 }
 
 message Metrics {
@@ -1534,6 +1550,12 @@ message Metrics {
   uint64 http_total_micros = 7;
   repeated uint64 http_buckets = 8;
   repeated DatabaseSize databases = 9;
+  // The disks of the server's folders, from 1.20. Two folders on one disk
+  // give the same numbers; a disk the system does not answer for is left out.
+  repeated DiskSpace disks = 10;
+  // Memory the server uses now, in bytes, from 1.20. Unset where the system
+  // does not tell; Linux does.
+  optional uint64 memory_bytes = 11;
 }
 
 // ---------------------------------------------------------------------------

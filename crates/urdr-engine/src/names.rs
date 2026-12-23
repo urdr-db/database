@@ -78,6 +78,14 @@ pub(crate) fn directory(name: &str) -> Result<String, EngineError> {
     Ok(out)
 }
 
+/// The name of the folder a database is kept in, under the folder of all
+/// databases; `None` for a name no database can have. The folder is named
+/// after the database, with capitals and special characters escaped.
+#[must_use]
+pub fn database_folder(name: &str) -> Option<String> {
+    directory(name).ok()
+}
+
 /// The database a directory holds, if `dir` is a name [`directory`] makes.
 pub(crate) fn from_directory(dir: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(dir.len());

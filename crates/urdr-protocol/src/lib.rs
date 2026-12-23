@@ -79,10 +79,13 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// `ListCollection.transaction`, listing as an open transaction sees the
 /// database (decision `xml-export`). Minor 19 added `TransferBackup` and
 /// `BackupTransfer`, which download a backup's files and upload them to
-/// another server (decision `backup-transfer`).
+/// another server (decision `backup-transfer`). Minor 20 added the
+/// server's health to `Metrics`: `disks`, `memory_bytes`,
+/// `DatabaseSize.log_bytes` and `DatabaseSize.writable` (decision
+/// `server-metrics`).
 pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion {
     major: 1,
-    minor: 19,
+    minor: 20,
 };
 
 /// The first minor version of major 1 whose servers honour

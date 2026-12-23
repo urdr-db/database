@@ -287,11 +287,19 @@ impl Metrics {
             out.http_buckets = buckets(&inner.http_durations);
         }
         if let Some(dir) = &self.databases {
+            let writable = self.writable();
             out.databases = database_sizes(dir)
                 .into_iter()
-                .map(|(database, bytes)| v1::DatabaseSize { database, bytes })
+                .map(|(database, bytes)| v1::DatabaseSize {
+                    log_bytes: Some(log_size(&dir.join(&database))),
+                    writable: writable.get(&database).copied(),
+                    database,
+                    bytes,
+                })
                 .collect();
         }
+        out.disks = self.disks();
+        out.memory_bytes = resident_memory();
         out
     }
 
@@ -411,11 +419,11 @@ impl Metrics {
                 );
             }
         }
-        if let Some(engine) = self.engine.get() {
+        if self.engine.get().is_some() {
             out.push_str(
                 "# HELP urdr_database_writable Whether each database takes changes: 0 after its disk was full or failed, or if it cannot be opened.\n# TYPE urdr_database_writable gauge\n",
             );
-            for (name, writable) in engine.writable_databases() {
+            for (name, writable) in self.writable() {
                 let _ = writeln!(
                     out,
                     "urdr_database_writable{{database=\"{}\"}} {}",
@@ -434,30 +442,59 @@ impl Metrics {
         out
     }
 
+    /// Whether each database takes changes, by the name of its folder, as
+    /// [`database_sizes`] names them.
+    fn writable(&self) -> BTreeMap<String, bool> {
+        self.engine
+            .get()
+            .map(Engine::writable_databases)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(name, writable)| Some((urdr_engine::database_folder(&name)?, writable)))
+            .collect()
+    }
+
     /// The free space and size of the disks that hold the databases and the
     /// backups. One the system does not answer for is left out.
-    fn render_disks(&self, out: &mut String) {
-        let folders = [("databases", &self.databases), ("backups", &self.backups)];
-        let disks: Vec<_> = folders
+    fn disks(&self) -> Vec<v1::DiskSpace> {
+        [("databases", &self.databases), ("backups", &self.backups)]
             .into_iter()
-            .filter_map(|(folder, dir)| Some((folder, fs4::statvfs(dir.as_ref()?).ok()?)))
-            .collect();
+            .filter_map(|(folder, dir)| {
+                let disk = fs4::statvfs(dir.as_ref()?).ok()?;
+                Some(v1::DiskSpace {
+                    folder: folder.to_owned(),
+                    free_bytes: disk.available_space(),
+                    size_bytes: disk.total_space(),
+                })
+            })
+            .collect()
+    }
+
+    /// The lines of [`Self::disks`].
+    fn render_disks(&self, out: &mut String) {
+        let disks = self.disks();
         if disks.is_empty() {
             return;
         }
         out.push_str(
             "# HELP urdr_disk_free_bytes Bytes the server can still write on the disk of each folder.\n# TYPE urdr_disk_free_bytes gauge\n",
         );
-        for (folder, disk) in &disks {
-            let free = disk.available_space();
-            let _ = writeln!(out, "urdr_disk_free_bytes{{folder=\"{folder}\"}} {free}");
+        for d in &disks {
+            let _ = writeln!(
+                out,
+                "urdr_disk_free_bytes{{folder=\"{}\"}} {}",
+                d.folder, d.free_bytes
+            );
         }
         out.push_str(
             "# HELP urdr_disk_size_bytes Size of the disk of each folder.\n# TYPE urdr_disk_size_bytes gauge\n",
         );
-        for (folder, disk) in &disks {
-            let size = disk.total_space();
-            let _ = writeln!(out, "urdr_disk_size_bytes{{folder=\"{folder}\"}} {size}");
+        for d in &disks {
+            let _ = writeln!(
+                out,
+                "urdr_disk_size_bytes{{folder=\"{}\"}} {}",
+                d.folder, d.size_bytes
+            );
         }
     }
 }
@@ -524,8 +561,9 @@ fn escape(value: &str) -> String {
 }
 
 /// Each database folder under `dir` with the bytes of its files. Folders
-/// of databases being created or dropped (named with a leading `~`) are
-/// left out. Only file sizes are read; no database file is opened.
+/// of databases being created or dropped (named with a leading `~`) and
+/// the engine's own (`#settings`, `#schemas`; a database's `#` is escaped)
+/// are left out. Only file sizes are read; no database file is opened.
 fn database_sizes(dir: &Path) -> Vec<(String, u64)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -535,7 +573,7 @@ fn database_sizes(dir: &Path) -> Vec<(String, u64)> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
-            (!name.starts_with('~')).then(|| (name, folder_size(&e.path())))
+            (!name.starts_with(['~', '#'])).then(|| (name, folder_size(&e.path())))
         })
         .collect();
     sizes.sort();
@@ -761,11 +799,47 @@ mod tests {
         std::fs::write(dir.path().join("books/sub/b"), [0u8; 20]).unwrap();
         std::fs::write(dir.path().join("books/wal-0"), [0u8; 7]).unwrap();
         std::fs::create_dir(dir.path().join("~creating-x")).unwrap();
+        std::fs::create_dir(dir.path().join("#settings")).unwrap();
         let m = Metrics::new(Some(dir.path().to_owned()));
         let page = m.render();
         assert!(page.contains("urdr_database_size_bytes{database=\"books\"} 127\n"));
         assert!(page.contains("urdr_database_log_bytes{database=\"books\"} 7\n"));
         assert!(!page.contains("creating"));
+        assert!(!page.contains("#settings"));
+        assert_eq!(m.snapshot().databases.len(), 1);
+    }
+
+    #[test]
+    fn a_snapshot_gives_the_health() {
+        let dir = tempfile::tempdir().unwrap();
+        let databases = dir.path().join("databases");
+        let admin = urdr_engine::ScramCredential::new("admin password", 4096).unwrap();
+        let access = Arc::new(urdr_engine::AccessControl::in_memory(admin));
+        let engine = Engine::open(&databases, access).unwrap();
+        engine.session("admin").create_database("Books").unwrap();
+        let m = Metrics::new(Some(databases)).with_backups(Some(dir.path().to_owned()));
+
+        // Without an engine it is unknown whether a database takes changes.
+        assert_eq!(m.snapshot().databases[0].writable, None);
+        m.watch(engine);
+        let s = m.snapshot();
+        // Named by its folder, in which capitals are escaped.
+        let [books] = s.databases.as_slice() else {
+            panic!("{:?}", s.databases);
+        };
+        assert_eq!(books.database, "%42ooks");
+        assert_eq!(books.writable, Some(true));
+        assert!(books.log_bytes.unwrap() <= books.bytes);
+        let folders: Vec<_> = s.disks.iter().map(|d| d.folder.as_str()).collect();
+        assert_eq!(folders, ["databases", "backups"]);
+        for d in &s.disks {
+            assert!(d.size_bytes > 0 && d.free_bytes <= d.size_bytes, "{d:?}");
+        }
+        assert_eq!(s.memory_bytes.is_some(), cfg!(target_os = "linux"));
+        assert!(
+            m.render()
+                .contains("urdr_database_writable{database=\"%42ooks\"} 1\n")
+        );
     }
 
     /// The value of the line that starts with `name`.

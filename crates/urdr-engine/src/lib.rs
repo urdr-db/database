@@ -119,6 +119,7 @@ pub use import::{
 };
 pub use index_list::{CollectionIndexes, RangeIndexInfo};
 pub use kept_limits::{MAX_QUERY_CORES, QueryCoresState};
+pub use names::database_folder;
 pub use openings::{OpenFolder, SandboxList};
 pub use outline::SchemaDescription;
 pub use query::{

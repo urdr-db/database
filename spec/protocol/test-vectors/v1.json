@@ -1153,6 +1153,32 @@
       "frame": "000000985e000000001c0a05302e312e321080dddb011a0f0a0972617461746f736b72100218281a0a0a04687474701001180c22187b14ae47e17a843f9a9999999999b93f000000000000f03f2a1008031028180330d88f0d3a042b0000002a13081010781804200130e0eac3043a045a190901320508c801101e320508910310023880f40342041f0100004a0e0a076c6962726172791080808009"
     },
     {
+      "name": "metrics-health",
+      "requestId": 28,
+      "type": "FRAME_TYPE_METRICS",
+      "message": {
+        "serverVersion": "0.5.4",
+        "uptimeMillis": "3600000",
+        "databases": [
+          {
+            "database": "library",
+            "bytes": "18874368",
+            "logBytes": "0",
+            "writable": false
+          }
+        ],
+        "disks": [
+          {
+            "folder": "databases",
+            "freeBytes": "268435456",
+            "sizeBytes": "68719476736"
+          }
+        ],
+        "memoryBytes": "134217728"
+      },
+      "frame": "000000455e000000001c0a05302e352e341080dddb014a120a076c69627261727910808080091800200052180a09646174616261736573108080808001188080808080025880808040"
+    },
+    {
       "name": "manage-schemas-add-site",
       "requestId": 29,
       "type": "FRAME_TYPE_MANAGE_SCHEMAS",
