@@ -11,7 +11,9 @@
 //! caller decodes them ([`crate::doc_reads`], decision
 //! `caller-thread-decode`).
 //!
-//! Between jobs the thread checkpoints the database: after a job once
+//! Between jobs the thread collects the versions of changed records that
+//! nobody needs any more, a piece at a time ([`crate::turns`]), and
+//! checkpoints the database: after a job once
 //! [`CHECKPOINT_LOG_BYTES`] were logged since the last checkpoint, and when
 //! idle for [`CHECKPOINT_IDLE`] after any change. Idle for [`BUILD_IDLE`],
 //! it also builds the value indexes a bulk import left deferred.
@@ -40,14 +42,18 @@ use crate::error::EngineError;
 use crate::keys::XQueryKeys;
 use crate::late::PinFor;
 use crate::resources::storage_error;
+use crate::turns::Cleaning;
 
 /// A database thread checkpoints after a job once this much was logged
-/// since the last checkpoint. Checkpoints collect old versions (P1-10), so
-/// without them a running server's file only grows; they also keep crash
-/// recovery short. Not much less: the first change to each page after a
-/// checkpoint logs the whole page, so frequent checkpoints multiply the
-/// log (decision 62: every 64 MB made a bulk load three times slower).
+/// since the last checkpoint, which keeps crash recovery short. Not much
+/// less: the first change to each page after a checkpoint logs the whole
+/// page, so frequent checkpoints multiply the log (decision 62: every 64 MB
+/// made a bulk load three times slower).
 const CHECKPOINT_LOG_BYTES: u64 = 256 * 1024 * 1024;
+
+/// How long a database thread that stops collects old versions at most.
+/// What is left is collected after the next start.
+const LAST_CLEANING: Duration = Duration::from_secs(5);
 
 /// The stack of a database's thread: what the server gives the threads
 /// that run queries. The thread evaluates the key expressions of range
@@ -92,6 +98,10 @@ pub(crate) struct Ctx {
     /// Copies of the database being read for backups (decision
     /// `copy-in-pieces`).
     pub(crate) copies: crate::copies::OpenCopies,
+    /// How long the jobs of those copies may take.
+    pub(crate) turns: crate::turns::Turns,
+    /// Collects old versions between jobs.
+    cleaning: Cleaning,
 }
 
 /// A future that runs on a database thread.
@@ -179,16 +189,20 @@ impl Worker {
                     // holds every change, and the next one tries again.
                     // Wakes up in time to roll back an open transaction
                     // that was idle too long.
-                    let wait = ctx
-                        .txns
-                        .next_timeout()
-                        .map_or(CHECKPOINT_IDLE, |t| t.min(CHECKPOINT_IDLE));
+                    let wait = if ctx.cleaning.is_going() {
+                        Duration::ZERO
+                    } else {
+                        ctx.txns
+                            .next_timeout()
+                            .map_or(CHECKPOINT_IDLE, |t| t.min(CHECKPOINT_IDLE))
+                    };
                     let received = jobs_rx.recv_timeout(wait);
                     ctx.doc_reads.expire();
                     ctx.pins.expire();
                     let mut timed_out = false;
                     match received {
                         Ok(Msg::Job(job)) => {
+                            let began = Instant::now();
                             block_on(job(&ctx));
                             // Large documents stored in batches get their
                             // full-text and range entries now; a failure
@@ -196,7 +210,14 @@ impl Worker {
                             if ctx.txns.is_empty() {
                                 let _ = block_on(ctx.catalog.index_pending());
                             }
-                            let _ = block_on(ctx.db.checkpoint_if_due(CHECKPOINT_LOG_BYTES));
+                            if ctx.db.log_since_checkpoint() >= CHECKPOINT_LOG_BYTES {
+                                let _ = block_on(ctx.db.write_checkpoint());
+                            }
+                            let took = began.elapsed();
+                            ctx.turns.ran(took);
+                            ctx.cleaning.ran(took);
+                            // What fails is tried again after later changes.
+                            let _ = block_on(ctx.cleaning.piece(&ctx.db));
                             // The transaction the job worked in is idle from now.
                             ctx.txns.touch_used();
                             last_job = Instant::now();
@@ -207,6 +228,13 @@ impl Worker {
                             }
                             None => waiting.push(reply),
                         },
+                        Err(mpsc::RecvTimeoutError::Timeout) if ctx.cleaning.is_going() => {
+                            let _ = block_on(ctx.cleaning.piece(&ctx.db));
+                            // Collecting much logs much.
+                            if ctx.db.log_since_checkpoint() >= CHECKPOINT_LOG_BYTES {
+                                let _ = block_on(ctx.db.write_checkpoint());
+                            }
+                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => timed_out = true,
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
@@ -272,12 +300,18 @@ impl Worker {
                         if last_job.elapsed() >= BUILD_IDLE {
                             let _ = block_on(ctx.catalog.build_value_indexes());
                         }
-                        let _ = block_on(ctx.db.checkpoint_if_due(0));
+                        if ctx.db.log_since_checkpoint() > 0 {
+                            let _ = block_on(ctx.db.write_checkpoint());
+                            // Whatever snapshots were dropped since.
+                            ctx.cleaning.look();
+                        }
                     }
                 }
                 // A checkpoint shortens recovery at the next start; the log
                 // makes it safe to skip if it fails.
-                let _ = block_on(ctx.db.checkpoint());
+                let until = Instant::now() + LAST_CLEANING;
+                let _ = block_on(ctx.db.collect_garbage_until(|_| Instant::now() >= until));
+                let _ = block_on(ctx.db.write_checkpoint());
             })
             .map_err(|e| storage_error(format!("cannot start a database thread: {e}")))?;
         let opened = ready_rx
@@ -438,6 +472,8 @@ async fn open_database(
         doc_reads: crate::doc_reads::OpenDocReads::default(),
         pins: crate::late::Pins::default(),
         copies: crate::copies::OpenCopies::default(),
+        turns: crate::turns::Turns::default(),
+        cleaning: Cleaning::new(),
     })
 }
 

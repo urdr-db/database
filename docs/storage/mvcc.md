@@ -148,23 +148,37 @@ later one sees the key as deleted, so the record is removed from the
 B+tree. The collector holds the key's write lock meanwhile; a writer that
 hits that lock gets `WriteConflict`, as with any other writer.
 
-**When.** `Database::checkpoint` collects garbage first. A page is
-unlisted from the meta tree before it is freed, so a crash in between
-leaks at most one page; both changes are logged like any other. Freeing
-old undo pages also bounds the scan for unfinished transactions at
-startup.
+**When.** `Database::checkpoint` collects garbage first, all of it. A
+server collects it in parts instead, a few pages after each request
+(`collect_garbage_until`), and checkpoints without it
+(`write_checkpoint`). A snapshot held for long, such as a backup's beside
+an import, holds back gigabytes, and collecting those at once kept every
+request waiting for almost two minutes in a test. A page is unlisted from
+the meta tree before it is freed, so a crash in between leaks at most one
+page; both changes are logged like any other. Freeing old undo pages also
+bounds the scan for unfinished transactions at startup.
 
-A server checkpoints between requests: `Database::checkpoint_if_due`
-checkpoints once a given amount was logged since the last checkpoint
-(`log_since_checkpoint`). The engine's database thread calls it after
-every job with 256 MB as the threshold (decision 62), and with no
-threshold after 30 seconds without work, so old versions are collected
-while the server runs, not only at shutdown. Without that, the dictionary
-benchmark's 100 MB load grew the file 50% larger. The threshold is not
-lower because the first change to each page after a checkpoint logs a full
-image of the page: loading 10 MB of the dictionary logs about 875 MB, and
-checkpointing every 64 MB made the 100 MB load three times slower. Up to
-256 MB of log stays on disk, and a crash replays at most that much.
+The engine's database thread does both between requests, not only at
+shutdown; without that, the dictionary benchmark's 100 MB load grew the
+file 50% larger:
+
+- It looks for garbage once 128 undo pages (1 MB) were begun since the
+  last time. While there is some, it collects a piece after every job: for
+  a quarter of the time that other jobs took since the last piece, at
+  least 2 ms and at most 250 ms. If more old versions come than that
+  collects, the pieces get longer, so that they do not pile up
+  (`turns.rs`).
+- It checkpoints after a job once 256 MB were logged since the last
+  checkpoint (`log_since_checkpoint`, decision 62), and with no threshold
+  after 30 seconds without work.
+- When it stops, it collects for at most 5 seconds; the next start goes on
+  with the rest.
+
+The threshold is not lower because the first change to each page after a
+checkpoint logs a full image of the page: loading 10 MB of the dictionary
+logs about 875 MB, and checkpointing every 64 MB made the 100 MB load
+three times slower. Up to 256 MB of log stays on disk, and a crash replays
+at most that much.
 
 **Safety check.** A version's undo pointer always leads to a record written
 by that version's writer. Reading follows a pointer only for a snapshot
