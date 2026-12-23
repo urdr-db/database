@@ -48,12 +48,16 @@ use urdr_txn::{
     CompactStats, CopyChanges, CopyFiles, Database, DbConfig, LogFailure, SystemClock, TxnError,
 };
 
-use crate::checkpoints::Checkpoints;
+use crate::checkpoints::{self, Checkpoints};
+use crate::disk_reserve::{DiskReserve, free_space};
 use crate::error::EngineError;
 use crate::keys::XQueryKeys;
 use crate::late::PinFor;
-use crate::resources::storage_error;
+use crate::resources::{catalog_error, storage_error};
 use crate::turns::Cleaning;
+
+/// The least log worth a checkpoint, however full the disk is.
+const CHECKPOINT_FROM: u64 = 16 * 1024 * 1024;
 
 /// How long a database thread that stops collects old versions at most.
 /// What is left is collected after the next start.
@@ -166,6 +170,19 @@ fn log_failed(ctx: &Ctx, dir: &Path, failure: &OnceLock<Failure>) -> bool {
         }
     }
     true
+}
+
+/// How much is logged before a checkpoint begins:
+/// [`checkpoints::LOG_BYTES`], but less on a disk that is getting full.
+/// Until the checkpoint the logged changes are still to be written to the
+/// data file, so what the disk has free then would be less than it seems.
+fn checkpoint_after(ctx: &Ctx, disk: &DiskReserve, dir: &Path) -> u64 {
+    if ctx.db.log_since_checkpoint() < CHECKPOINT_FROM || disk.bytes() == 0 {
+        return checkpoints::LOG_BYTES;
+    }
+    free_space(dir).map_or(checkpoints::LOG_BYTES, |free| {
+        (free / 8).clamp(CHECKPOINT_FROM, checkpoints::LOG_BYTES)
+    })
 }
 
 /// What a job sees: the open database and its catalog.
@@ -332,6 +349,8 @@ pub(crate) struct Worker {
     /// Wakes the thread, which may wait for the disk and not for jobs.
     wake: Thread,
     failure: Arc<OnceLock<Failure>>,
+    /// How much of the disk stays free.
+    disk: Arc<DiskReserve>,
 }
 
 impl Worker {
@@ -359,7 +378,10 @@ impl Worker {
         open: Open,
         cache_pages: usize,
         build_threads: usize,
+        disk: &Arc<DiskReserve>,
     ) -> Result<Self, EngineError> {
+        let of_worker = Arc::clone(disk);
+        let disk = Arc::clone(disk);
         let (jobs_tx, jobs_rx) = mpsc::channel::<Msg>();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), EngineError>>(1);
         let fs = fs.clone();
@@ -384,6 +406,7 @@ impl Worker {
                     open,
                     cache_pages,
                     build_threads,
+                    &disk,
                 )) {
                     Ok(ctx) => {
                         let _ = ready_tx.send(Ok(()));
@@ -449,7 +472,8 @@ impl Worker {
                                     "collecting old versions",
                                     block_on(ctx.checkpoints.beside(piece)),
                                 );
-                                block_on(ctx.checkpoints.after_job(&ctx.db));
+                                let due = checkpoint_after(&ctx, &disk, &thread_dir);
+                                block_on(ctx.checkpoints.after_job(&ctx.db, due));
                             }
                             if ctx.copies.all_changes_left() > missing {
                                 thread::sleep(ctx.copies.pause_after(took));
@@ -467,7 +491,8 @@ impl Worker {
                             );
                             // Collecting much logs much.
                             if !log_failed(&ctx, &thread_dir, failed) {
-                                block_on(ctx.checkpoints.after_job(&ctx.db));
+                                let due = checkpoint_after(&ctx, &disk, &thread_dir);
+                                block_on(ctx.checkpoints.after_job(&ctx.db, due));
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) if ctx.checkpoints.is_going() => {
@@ -502,6 +527,7 @@ impl Worker {
                                     s,
                                     cache_pages,
                                     build_threads,
+                                    &disk,
                                 )) {
                                     Some(c) => ctx = c,
                                     // The database could not be opened
@@ -535,7 +561,7 @@ impl Worker {
                         if last_job.elapsed() >= BUILD_IDLE {
                             background.note(
                                 "building deferred value indexes",
-                                block_on(ctx.catalog.build_value_indexes()),
+                                block_on(build_indexes(&ctx, &disk, &thread_dir)),
                             );
                         }
                         if ctx.db.log_since_checkpoint() > 0 {
@@ -578,6 +604,7 @@ impl Worker {
             wake: thread.thread().clone(),
             thread: Mutex::new(Some(thread)),
             failure,
+            disk: of_worker,
         })
     }
 
@@ -594,6 +621,11 @@ impl Worker {
             return Err(storage_error("the database is being closed"));
         }
         Ok(())
+    }
+
+    /// How much of the disk stays free.
+    pub(crate) fn disk(&self) -> &DiskReserve {
+        &self.disk
     }
 
     /// The database directory.
@@ -713,6 +745,7 @@ async fn open_database(
     open: Open,
     cache_pages: usize,
     build_threads: usize,
+    disk: &DiskReserve,
 ) -> Result<Ctx, EngineError> {
     let config = db_config(cache_pages);
     let creating = matches!(open, Open::Create(_));
@@ -736,7 +769,10 @@ async fn open_database(
     let opened = if again {
         Catalog::open_unbuilt(&db, clock, build_threads).await
     } else {
-        Catalog::open_with_threads(&db, clock, build_threads).await
+        // Indexes that a bulk import left to be built wait if the disk has
+        // no room for them: that must not keep the database closed.
+        let room = |space| disk.check(dir, space).is_ok();
+        Catalog::open_if_room(&db, clock, build_threads, room).await
     };
     let catalog =
         opened.map_err(|e| storage_error(format!("catalog in {}: {e}", dir.display())))?;
@@ -755,6 +791,29 @@ async fn open_database(
         cleaning: Cleaning::new(),
         checkpoints: Checkpoints::default(),
     })
+}
+
+/// Builds the indexes that bulk imports left to be built, if the disk has
+/// room for them.
+pub(crate) async fn build_indexes(
+    ctx: &Ctx,
+    disk: &DiskReserve,
+    dir: &Path,
+) -> Result<(), EngineError> {
+    let Some(space) = ctx.catalog.build_space().await.map_err(catalog_error)? else {
+        return Ok(());
+    };
+    disk.check(dir, space).map_err(|mut e| {
+        e.message.push_str(
+            ". The documents are stored. They are found without their indexes, more slowly, \
+             and the indexes are built by themselves once there is room",
+        );
+        e
+    })?;
+    ctx.catalog
+        .build_value_indexes()
+        .await
+        .map_err(catalog_error)
 }
 
 /// Removes the compaction directory of `dir` with whatever is in it.
@@ -788,6 +847,7 @@ async fn switch(
     s: Switch,
     cache_pages: usize,
     build_threads: usize,
+    disk: &DiskReserve,
 ) -> Option<Ctx> {
     let error = |e: TxnError| storage_error(format!("compacting {}: {e}", dir.display()));
     let mut reader = match ctx.copies.take(s.copy) {
@@ -832,14 +892,14 @@ async fn switch(
     // Every file must be closed before the copy's files replace them.
     drop(ctx);
     let old = OldFiles::keep(dir);
-    let (ctx, outcome) = match open_database(fs, dir, Open::Again, cache_pages, build_threads).await
-    {
-        Ok(ctx) => (
-            Some(ctx),
-            failed.map_or(Switched::Done(old), Switched::Failed),
-        ),
-        Err(e) => (None, Switched::Failed(e)),
-    };
+    let (ctx, outcome) =
+        match open_database(fs, dir, Open::Again, cache_pages, build_threads, disk).await {
+            Ok(ctx) => (
+                Some(ctx),
+                failed.map_or(Switched::Done(old), Switched::Failed),
+            ),
+            Err(e) => (None, Switched::Failed(e)),
+        };
     let _ = s.outcome.send(outcome);
     ctx
 }

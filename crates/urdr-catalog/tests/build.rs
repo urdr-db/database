@@ -583,3 +583,47 @@ fn a_build_that_commits_waits_for_open_snapshots() {
     })
     .unwrap();
 }
+
+/// A caller that says there is no room for the deferred indexes gets the
+/// catalog without them, and is asked for the space of what is built and
+/// what is copied: `c` with all its indexes, `v` with its value index
+/// alone, and the value entries of `a`.
+#[test]
+fn deferred_indexes_wait_for_room_when_a_database_opens() {
+    let sim = Sim::new(33);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let (db, cat) = open(&fs, true, 1).await;
+        assert_eq!(cat.build_space().await.unwrap(), None);
+        load(&db, &cat, 40, true).await;
+        let mut stored = Vec::new();
+        for c in ["a", "c", "v"] {
+            let docs = cat.documents(&db.snapshot(), c).await.unwrap();
+            stored.push(docs.iter().map(|d| d.size).sum::<u64>());
+        }
+        drop((db, cat));
+
+        let asked = Cell::new(0);
+        let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
+        let open_with = |room: bool| {
+            let asked = &asked;
+            Catalog::open_if_room(&db, Rc::new(TestClock::default()), 1, move |space| {
+                asked.set(space);
+                room
+            })
+        };
+        let cat = open_with(false).await.unwrap();
+        assert_eq!(asked.get(), 2 * stored[0] + 5 * stored[1] + 3 * stored[2]);
+        assert_eq!(deferred(&cat, &db, "c").await, (true, true));
+        assert_eq!(deferred(&cat, &db, "v").await, (true, false));
+        drop(cat);
+
+        let cat = open_with(true).await.unwrap();
+        for c in ["a", "c", "v"] {
+            assert_eq!(deferred(&cat, &db, c).await, (false, false));
+        }
+        assert_eq!(cat.build_space().await.unwrap(), None);
+    })
+    .unwrap();
+}

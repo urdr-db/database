@@ -56,6 +56,7 @@ mod checkpoints;
 mod compact;
 mod copies;
 mod counted;
+mod disk_reserve;
 mod doc_cache;
 mod doc_reads;
 mod error;
@@ -98,6 +99,7 @@ mod worker;
 
 pub use backup::{BackupFile, BackupInfo, MOST_BACKUP_READ, ScheduledBackup};
 pub use compact::CompactReport;
+pub use disk_reserve::DEFAULT_DISK_RESERVE_BYTES;
 pub use doc_cache::DEFAULT_DOCUMENT_CACHE_BYTES;
 pub use error::{EngineError, ErrorCode, FILE_ERRORS, URDR_ERRORS, W3C_ERRORS};
 pub use fetch::{SchemaStream, SchemaTls};
@@ -193,6 +195,11 @@ pub struct OpenOptions {
     /// [`DEFAULT_DOCUMENT_CACHE_BYTES`] by default, 0 to keep none. One
     /// size for all databases together.
     pub document_cache_bytes: u64,
+    /// Free disk space the engine leaves (decision `disk-reserve`);
+    /// [`DEFAULT_DISK_RESERVE_BYTES`] by default, 0 for none. With less
+    /// free, requests that add data fail with `urdr:STOR0001`; reading,
+    /// deleting, dropping and compacting go on.
+    pub disk_reserve_bytes: u64,
 }
 
 impl Default for OpenOptions {
@@ -201,6 +208,7 @@ impl Default for OpenOptions {
             cache_bytes: DEFAULT_CACHE_BYTES,
             index_build_threads: 0,
             document_cache_bytes: DEFAULT_DOCUMENT_CACHE_BYTES,
+            disk_reserve_bytes: DEFAULT_DISK_RESERVE_BYTES,
         }
     }
 }

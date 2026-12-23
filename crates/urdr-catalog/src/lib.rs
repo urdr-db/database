@@ -553,8 +553,26 @@ impl<F: Fs + Clone> Catalog<F> {
         clock: Rc<dyn WallClock>,
         build_threads: usize,
     ) -> Result<Self> {
+        Self::open_if_room(db, clock, build_threads, |_| true).await
+    }
+
+    /// [`open_with_threads`](Self::open_with_threads), but indexes that
+    /// are deferred are built only if `room` says that the disk has room
+    /// for [`build_space`](Self::build_space) bytes. Otherwise they stay
+    /// deferred, and the documents are found without them.
+    ///
+    /// # Errors
+    /// As for [`open_with_threads`](Self::open_with_threads).
+    pub async fn open_if_room(
+        db: &Database<F>,
+        clock: Rc<dyn WallClock>,
+        build_threads: usize,
+        room: impl Fn(u64) -> bool,
+    ) -> Result<Self> {
         let cat = Self::open_unbuilt(db, clock, build_threads).await?;
-        cat.build_value_indexes().await?;
+        if cat.build_space().await?.is_some_and(room) {
+            cat.build_value_indexes().await?;
+        }
         Ok(cat)
     }
 
@@ -1112,6 +1130,17 @@ impl<F: Fs + Clone> Catalog<F> {
     /// in use; storage errors.
     pub async fn build_value_indexes(&self) -> Result<()> {
         self.rebuild_values(false).await
+    }
+
+    /// About how many bytes of disk
+    /// [`build_value_indexes`](Self::build_value_indexes) may take while it
+    /// runs, before it gives some of them back; `None` if nothing is
+    /// deferred.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn build_space(&self) -> Result<Option<u64>> {
+        self.space_to_build().await
     }
 
     /// The IDs of the collections whose value index is deferred, each with

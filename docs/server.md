@@ -185,6 +185,7 @@ transaction_idle_time = "5m"       # --transaction-idle-time; at least 1s
 [storage]
 cache = "1GiB"                     # --cache-size; per database
 document_cache = "256MiB"          # --document-cache; all databases together; 0 for none
+disk_reserve = "256MiB"            # --disk-reserve; free disk space to leave; 0 for none
 
 [indexes]
 build_threads = 0                  # --index-build-threads; 0 for automatic
@@ -217,6 +218,8 @@ keep = 10000                               # --log-keep; entries kept in memory
 
 `document_cache` is how much memory the server may keep read documents in between requests (decision `document-cache`). A query or a transformation that needs a whole document reads it from its stored chunks and builds its tree, which takes about as long as parsing the document's text; the trees of the documents read last are kept, so the next request for the same content, from any user who may read it, finds its tree ready. A stored 20 MB document costs a warm request 0.1 to 0.3 s less this way. One size for all databases together; the tree used longest ago goes first, and a tree takes roughly the document's stored size plus 64 bytes for each node. A document changed, renamed or stored again is read again, permissions are checked on every request as before, and nothing read inside an open transaction is kept. `0` keeps none.
 
+`disk_reserve` is the free disk space the server leaves (decision `disk-reserve`), like the reserve tank of a car. While less is free, requests that add data fail with `urdr:STOR0001` and a message that says so: storing, updating, creating databases, collections and indexes, backups and restores. Nothing was changed, and the same request works again once there is room. Reading goes on, and so does all that makes room: deleting documents, dropping collections, indexes and databases, deleting backups, and compacting, which may use half of the reserve for its copy. Deleting documents makes room inside the database's file; compacting then gives it back to the disk. A document counts with what it takes on disk, four times its size for XML and twice for other files, so a large one is refused somewhat earlier. The log has one `WARN` line when the disk gets low, and one line when it has room again. If the backups folder is on another disk, backups look at that disk.
+
 ## Limits
 
 | Limit | Default |
@@ -229,6 +232,7 @@ keep = 10000                               # --log-keep; entries kept in memory
 | Queries running at once, all users together (`--max-running-queries`) | 4 per processor core |
 | Threads one query may use (`--max-query-cores`) | the machine's cores, up to 4 |
 | Threads all queries together start beside their own (`--max-query-helper-threads`) | 1 per processor core |
+| Free disk space left when data is added (`--disk-reserve`) | 256 MiB (decision `disk-reserve`) |
 | Memory a query may hold (`--max-query-memory`) | 2 GiB |
 | Memory all queries together may hold (`--max-query-memory-total`) | half the machine's or container's memory; 8 GiB where it cannot be read |
 | Results a query may return (`--max-result-size`) | 256 MiB |

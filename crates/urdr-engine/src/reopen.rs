@@ -10,10 +10,10 @@
 //! A failed disk is left alone: what it still holds is not known, and an
 //! administrator should look at it first.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::disk_reserve::free_space;
 use crate::error::EngineError;
 use crate::names;
 use crate::resources::{Entry, Resources, not_found, storage_error, unavailable};
@@ -22,12 +22,6 @@ use crate::worker::{Failure, Open, Worker};
 /// How long after one try a request tries again. Opening a damaged
 /// database reads its log each time.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
-
-/// Bytes free on the disk of `dir`; 0 if the system does not say, so that
-/// nothing is tried.
-fn free_space(dir: &Path) -> u64 {
-    fs4::available_space(dir).unwrap_or(0)
-}
 
 impl Resources {
     /// The thread of database `name`, which has failed or could not be
@@ -50,7 +44,10 @@ impl Resources {
         let old = match entry {
             Entry::Open(worker) => match worker.failure() {
                 None | Some(Failure::Disk) => return Ok(worker),
-                Some(Failure::DiskFull { needs }) if free_space(&dir) < needs => {
+                // Nor is it tried if the system does not say what is free.
+                Some(Failure::DiskFull { needs })
+                    if free_space(&dir).is_none_or(|free| free < needs) =>
+                {
                     return Ok(worker);
                 }
                 Some(Failure::DiskFull { .. } | Failure::Stopped) => Some(worker),

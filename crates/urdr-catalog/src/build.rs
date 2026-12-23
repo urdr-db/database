@@ -275,7 +275,48 @@ impl<F: Fs + Clone> Builders<'_, F> {
     }
 }
 
+/// Bytes of disk a build takes for each stored byte of a document while it
+/// runs. The new value index takes 1.8 in the dictionary benchmark
+/// (`docs/guide/measurements.md`), and the runs it is sorted in are there
+/// beside it.
+const VALUE_SPACE: u64 = 3;
+/// The same for all range indexes, 0.9 there, and for all full-text
+/// indexes, 0.5 there.
+const RANGE_SPACE: u64 = 1;
+const TEXT_SPACE: u64 = 1;
+/// The same for a document whose value entries are only copied.
+const KEPT_SPACE: u64 = 2;
+
 impl<F: Fs + Clone> Catalog<F> {
+    /// [`build_space`](Self::build_space).
+    pub(crate) async fn space_to_build(&self) -> Result<Option<u64>> {
+        let marks = self.deferred().await?;
+        if marks.is_empty() {
+            return Ok(None);
+        }
+        let s = self.db.snapshot();
+        let mut space = 0u64;
+        for c in self.collections(&s).await? {
+            let values = c.settings.path_index;
+            let each = match marks.get(&c.id) {
+                None => u64::from(values) * KEPT_SPACE,
+                Some(all) => {
+                    let texts = *all && !self.fulltexts_of(&s, c.id).await?.is_empty();
+                    let ranges = *all && !self.indexes_of(&s, c.id).await?.is_empty();
+                    u64::from(values) * VALUE_SPACE
+                        + u64::from(texts) * TEXT_SPACE
+                        + u64::from(ranges) * RANGE_SPACE
+                }
+            };
+            if each > 0 {
+                let docs = self.documents(&s, &c.name).await?;
+                let stored: u64 = docs.iter().map(|d| d.size).sum();
+                space = space.saturating_add(stored.saturating_mul(each));
+            }
+        }
+        Ok(Some(space))
+    }
+
     /// What a build with the deferred marks `marks` covers in `s`: the
     /// collections whose value entries it builds (every indexed one with
     /// `all`, else the marked ones), with the full-text and range indexes

@@ -42,6 +42,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`describe-schema`](describe-schema.md) | 2026-11-23 | Clients ask for a document's schema as an outline of elements, attributes and values with `DescribeSchema` (protocol 1.5), for an editor's suggestions |
 | [`diagnostic-log`](diagnostic-log.md) | 2026-11-22 | The server writes its own events to standard error, as text or, on request, JSON lines |
 | [`disable-output-escaping`](disable-output-escaping.md) | 2026-11-25 | `disable-output-escaping` marks text nodes in the data model, made with the public function `urdr:unescaped-text`; the serializer writes them as they are |
+| [`disk-reserve`](disk-reserve.md) | 2026-12-23 | With less than 256 MiB of the disk free (`[storage] disk_reserve`), requests that add data are refused; reading, deleting and compacting go on, so there is always a way to make room |
 | [`document-cache`](document-cache.md) | 2026-11-26 | The trees of the documents the last requests read whole are kept, up to 256 MiB, known by database incarnation and content ID; permissions are checked per request as before |
 | [`documents-put-back`](documents-put-back.md) | 2026-12-22 | A query that holds more documents of collections than its memory limit has room for puts them back and reads them again when it needs them, instead of failing; they count at the size of their trees |
 | [`dtd-validation`](dtd-validation.md) | 2026-11-23 | DTD validation checks the tree after parsing; the parser keeps the declarations and notes what a tree cannot show |

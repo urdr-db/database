@@ -36,7 +36,9 @@ URDR_PASSWORD=... urdr compact --ca server.crt library
 ## What to expect
 
 - **Needs** `manage` on the database, and free disk space for the copy
-  while it is made (up to the size of the compacted database).
+  while it is made (up to the size of the compacted database). If the
+  disk gets too full, the copy is dropped and the database stays as it
+  was.
 - **Memory**: up to 128 MiB for the copy's pages, on top of the
   database's own page cache (`--cache-size`). The copy fills each page
   once and never reads it again, so it needs no larger cache.
@@ -61,6 +63,36 @@ URDR_PASSWORD=... urdr compact --ca server.crt library
 
 A [backup](backups.md) is the same packed copy, kept aside in the data
 directory instead of replacing the database.
+
+## When the disk gets full
+
+Urdr stops adding data while 256 MiB of the disk are still free. Think of
+a car's reserve tank: the needle says empty, but there is enough left to
+reach the next station. A disk that is full to the last byte is much
+harder to get out of, because even deleting has to write a little first.
+
+Below that, storing, updating, creating things and making backups fail
+with `urdr:STOR0001` and the message *the server's disk is almost full*.
+A request too large for what is left fails with *has no room for this*.
+Nothing was changed, and everything can still be read. To make room, from
+the fastest to the slowest:
+
+1. Delete backups you do not need, or drop a database you do not need.
+   That gives the space back at once.
+2. Delete documents or drop collections, **then compact the database**.
+   Deleting alone makes room inside the database's own file, not on the
+   disk. Compacting needs space for its copy and may use half of the
+   reserve for it, so start with a database that will be small.
+3. Free space outside Urdr, or give it a bigger disk.
+
+A big import may end with the message that there is no room for the
+indexes. The documents are stored then, and searches find them, only more
+slowly. Urdr builds the indexes by itself once there is room.
+
+Urdr looks again at every request, so there is nothing to restart. Your
+administrator can change the amount with
+[`disk_reserve`](configuration.md). The free space of the server's disk is
+worth watching before it comes to this ([Monitoring](monitoring.md)).
 
 ## How we measure disk use
 
