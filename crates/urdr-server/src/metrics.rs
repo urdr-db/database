@@ -10,18 +10,19 @@
 //!
 //! The page holds no query text, document or user name. It names
 //! databases, as they are named in the data directory, in
-//! `urdr_database_size_bytes`.
+//! `urdr_database_size_bytes` and `urdr_database_log_bytes`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use urdr_engine::Engine;
 use urdr_protocol::v1::{self, FrameType, ServerLogEntry, ServerLogOutcome};
 
 /// Upper bounds, in seconds, of the duration histograms' buckets.
@@ -127,6 +128,10 @@ pub struct Metrics {
     inner: Mutex<Inner>,
     /// The folder of the databases, whose sizes the page reports.
     databases: Option<PathBuf>,
+    /// The folder of the backups, if the page reports its disk too.
+    backups: Option<PathBuf>,
+    /// The engine, which knows whether each database takes changes.
+    engine: OnceLock<Engine>,
 }
 
 impl Default for Metrics {
@@ -146,7 +151,22 @@ impl Metrics {
             accepted: Default::default(),
             inner: Mutex::default(),
             databases,
+            backups: None,
+            engine: OnceLock::new(),
         }
+    }
+
+    /// Also reports the free space of the disk that holds `backups`.
+    #[must_use]
+    pub fn with_backups(mut self, backups: Option<PathBuf>) -> Self {
+        self.backups = backups;
+        self
+    }
+
+    /// Also reports whether each database of `engine` takes changes. The
+    /// first engine given stays.
+    pub fn watch(&self, engine: Engine) {
+        let _ = self.engine.set(engine);
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -379,9 +399,76 @@ impl Metrics {
                     escape(&name)
                 );
             }
+            out.push_str(
+                "# HELP urdr_database_log_bytes Bytes each database's write-ahead log takes on disk, part of its size.\n# TYPE urdr_database_log_bytes gauge\n",
+            );
+            for (name, _) in database_sizes(dir) {
+                let _ = writeln!(
+                    out,
+                    "urdr_database_log_bytes{{database=\"{}\"}} {}",
+                    escape(&name),
+                    log_size(&dir.join(&name))
+                );
+            }
+        }
+        if let Some(engine) = self.engine.get() {
+            out.push_str(
+                "# HELP urdr_database_writable Whether each database takes changes: 0 after its disk was full or failed, or if it cannot be opened.\n# TYPE urdr_database_writable gauge\n",
+            );
+            for (name, writable) in engine.writable_databases() {
+                let _ = writeln!(
+                    out,
+                    "urdr_database_writable{{database=\"{}\"}} {}",
+                    escape(&name),
+                    u8::from(writable)
+                );
+            }
+        }
+        self.render_disks(&mut out);
+        if let Some(bytes) = resident_memory() {
+            let _ = writeln!(
+                out,
+                "# HELP process_resident_memory_bytes Memory the server uses now.\n# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes {bytes}"
+            );
         }
         out
     }
+
+    /// The free space and size of the disks that hold the databases and the
+    /// backups. One the system does not answer for is left out.
+    fn render_disks(&self, out: &mut String) {
+        let folders = [("databases", &self.databases), ("backups", &self.backups)];
+        let disks: Vec<_> = folders
+            .into_iter()
+            .filter_map(|(folder, dir)| Some((folder, fs4::statvfs(dir.as_ref()?).ok()?)))
+            .collect();
+        if disks.is_empty() {
+            return;
+        }
+        out.push_str(
+            "# HELP urdr_disk_free_bytes Bytes the server can still write on the disk of each folder.\n# TYPE urdr_disk_free_bytes gauge\n",
+        );
+        for (folder, disk) in &disks {
+            let free = disk.available_space();
+            let _ = writeln!(out, "urdr_disk_free_bytes{{folder=\"{folder}\"}} {free}");
+        }
+        out.push_str(
+            "# HELP urdr_disk_size_bytes Size of the disk of each folder.\n# TYPE urdr_disk_size_bytes gauge\n",
+        );
+        for (folder, disk) in &disks {
+            let size = disk.total_space();
+            let _ = writeln!(out, "urdr_disk_size_bytes{{folder=\"{folder}\"}} {size}");
+        }
+    }
+}
+
+/// The memory this process has in use, where the system tells it in a file
+/// (Linux); `None` elsewhere.
+fn resident_memory() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+    let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kib * 1024)
 }
 
 /// Keeps a connection counted as open.
@@ -456,11 +543,22 @@ fn database_sizes(dir: &Path) -> Vec<(String, u64)> {
 }
 
 fn folder_size(dir: &Path) -> u64 {
+    size_of_files(dir, |_| true)
+}
+
+/// Bytes of a database's write-ahead log, whose files are named `wal…`.
+fn log_size(database: &Path) -> u64 {
+    size_of_files(database, |name| name.starts_with("wal"))
+}
+
+/// Bytes of the files and folders in `dir` whose names `wanted` accepts.
+fn size_of_files(dir: &Path, wanted: impl Fn(&str) -> bool) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
     entries
         .filter_map(Result::ok)
+        .filter(|e| wanted(&e.file_name().to_string_lossy()))
         .map(|e| match e.file_type() {
             Ok(t) if t.is_dir() => folder_size(&e.path()),
             Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
@@ -661,11 +759,40 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("books/sub")).unwrap();
         std::fs::write(dir.path().join("books/a"), [0u8; 100]).unwrap();
         std::fs::write(dir.path().join("books/sub/b"), [0u8; 20]).unwrap();
+        std::fs::write(dir.path().join("books/wal-0"), [0u8; 7]).unwrap();
         std::fs::create_dir(dir.path().join("~creating-x")).unwrap();
         let m = Metrics::new(Some(dir.path().to_owned()));
         let page = m.render();
-        assert!(page.contains("urdr_database_size_bytes{database=\"books\"} 120\n"));
+        assert!(page.contains("urdr_database_size_bytes{database=\"books\"} 127\n"));
+        assert!(page.contains("urdr_database_log_bytes{database=\"books\"} 7\n"));
         assert!(!page.contains("creating"));
+    }
+
+    /// The value of the line that starts with `name`.
+    fn value(page: &str, name: &str) -> Option<u64> {
+        let line = page.lines().find(|l| l.starts_with(&format!("{name} ")))?;
+        line.rsplit(' ').next()?.parse().ok()
+    }
+
+    #[test]
+    fn reports_free_disk_space_and_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let both = Metrics::new(Some(dir.path().to_owned()))
+            .with_backups(Some(dir.path().to_owned()))
+            .render();
+        for folder in ["databases", "backups"] {
+            let of = |name| value(&both, &format!("{name}{{folder=\"{folder}\"}}")).unwrap();
+            assert!(of("urdr_disk_size_bytes") > 0);
+            assert!(of("urdr_disk_free_bytes") <= of("urdr_disk_size_bytes"));
+        }
+        let memory = value(&both, "process_resident_memory_bytes");
+        if cfg!(target_os = "linux") {
+            assert!(memory.unwrap() > 1 << 20, "{memory:?}");
+        }
+        // A folder that is gone is left out; the rest of the page stays.
+        let gone = Metrics::new(Some(dir.path().join("gone"))).render();
+        assert!(!gone.contains("urdr_disk"), "{gone}");
+        assert!(gone.contains("urdr_uptime_seconds"));
     }
 
     #[test]

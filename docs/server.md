@@ -143,10 +143,14 @@ The server counts, from its start (decision `server-metrics`):
 | `urdr_request_duration_seconds{request}` | How long they took, as a histogram |
 | `urdr_http_requests_total{status}`, `urdr_http_request_duration_seconds` | HTTP API requests by status code, and how long they took |
 | `urdr_database_size_bytes{database}` | Bytes each database's folder takes on disk |
+| `urdr_database_log_bytes{database}` | Bytes of it that are the write-ahead log |
+| `urdr_database_writable{database}` | 1 while the database takes changes; 0 after its disk was full or failed, or if it cannot be opened (the server's log says why) |
+| `urdr_disk_free_bytes{folder}`, `urdr_disk_size_bytes{folder}` | Bytes the server can still write, and the size, of the disk that holds the `databases` and the `backups` |
+| `process_resident_memory_bytes` | Memory the server uses now; on Linux only |
 | `urdr_scheduled_backups_total{database,outcome}` | Scheduled backups by database and outcome (`ok`, `failed`); only with a backup schedule |
 | `urdr_scheduled_backup_last_success_timestamp_seconds{database}` | When the last scheduled backup of each database succeeded, in seconds since 1970 |
 
-Administrators see them in Studio, on the Logs page under Metrics, and any client can read them with `ReadMetrics` (spec/protocol §4d). To let Prometheus read them, start the server with `--metrics-listen 127.0.0.1:9187` (or `listen` under `[metrics]`). The server then answers `GET http://127.0.0.1:9187/metrics` in the Prometheus text format. That listener speaks plain HTTP and asks for no login, so it is off by default; give it an address only your monitoring can reach. The server warns at start if the address is not a loopback one. The page holds no query, document or user name, only database names.
+Administrators see them in Studio, on the Logs page under Metrics, and any client can read them with `ReadMetrics` (spec/protocol §4d). To let Prometheus read them, start the server with `--metrics-listen 127.0.0.1:9187` (or `listen` under `[metrics]`). The server then answers `GET http://127.0.0.1:9187/metrics` in the Prometheus text format. That listener speaks plain HTTP and asks for no login, so it is off by default; give it an address only your monitoring can reach. The server warns at start if the address is not a loopback one. The page holds no query, document or user name, only database names. The log size, the disks, the memory and whether a database takes changes are on that page only, not in `ReadMetrics`.
 
 ```yaml
 # prometheus.yml

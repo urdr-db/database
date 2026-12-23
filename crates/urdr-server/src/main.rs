@@ -606,7 +606,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                      drop it and restore a backup"
                 );
             }
-            let metrics = std::sync::Arc::new(Metrics::new(Some(databases.clone())));
+            let metrics = std::sync::Arc::new(
+                Metrics::new(Some(databases.clone()))
+                    .with_backups(Some(settings.backups_folder.clone())),
+            );
+            metrics.watch(engine.clone());
             let limits = Limits {
                 max_connections: settings.connections,
                 max_connections_per_address: settings.connections_per_address,

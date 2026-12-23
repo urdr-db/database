@@ -72,8 +72,30 @@ start when the address is not a loopback one.
 | `urdr_http_requests_total` | counter | `status` |
 | `urdr_http_request_duration_seconds` | histogram | |
 | `urdr_database_size_bytes` | gauge | `database` |
+| `urdr_database_log_bytes` | gauge | `database` |
+| `urdr_database_writable` | gauge | `database` |
+| `urdr_disk_free_bytes`, `urdr_disk_size_bytes` | gauge | `folder` |
+| `process_resident_memory_bytes` | gauge | |
 | `urdr_scheduled_backups_total` | counter | `database`, `outcome` |
 | `urdr_scheduled_backup_last_success_timestamp_seconds` | gauge | `database` |
+
+The most useful alerts are about the disk. A database whose disk is full
+refuses changes until there is room again, so ask to be told before that,
+and also when a database takes no changes for any reason:
+
+```yaml
+- alert: UrdrDiskAlmostFull
+  expr: urdr_disk_free_bytes / urdr_disk_size_bytes < 0.1
+- alert: UrdrDatabaseNotWritable
+  expr: urdr_database_writable == 0
+```
+
+`folder` is `databases` or `backups`; when both are on one disk, both
+lines give the same numbers. The size of the log is part of the size of
+the database. It grows while changes come in and shrinks at the next
+checkpoint, so one that only grows is worth a look at the server's log.
+The memory is given on Linux, which includes the Docker image. These
+numbers are on this page only, not in Studio or the clients.
 
 With a [backup schedule](backups.md#scheduled-backups), alert when a
 backup fails, or when none succeeded for longer than the schedule's

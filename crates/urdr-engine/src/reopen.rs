@@ -139,6 +139,7 @@ mod tests {
         // Still full: left as it is, so it can be read.
         assert!(Arc::ptr_eq(&r.worker("d").unwrap(), &old));
         r.document(A, "d", "c/a.xml").unwrap();
+        assert_eq!(r.writable(), [("d".to_owned(), false)]);
         drop(old);
 
         r.lock().remove("d");
@@ -157,6 +158,7 @@ mod tests {
         let now = open_worker(&r);
         assert_ne!(now.incarnation, before);
         assert_eq!(now.failure(), None);
+        assert_eq!(r.writable(), [("d".to_owned(), true)]);
         r.document(A, "d", "c/a.xml").unwrap();
     }
 
@@ -194,6 +196,7 @@ mod tests {
         let e = store(&r, "c/b.xml").unwrap_err();
         assert!(e.message.contains("unavailable"), "{}", e.message);
         assert_eq!(r.unavailable().len(), 1);
+        assert_eq!(r.writable(), [("d".to_owned(), false)]);
 
         std::fs::rename(&away, &file).unwrap();
         store(&r, "c/b.xml").unwrap_err();

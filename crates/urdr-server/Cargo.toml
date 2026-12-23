@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+fs4 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 getrandom = "0.4"
 httparse = "1"
