@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use urdr_engine::{
-    AccessControl, CancelToken, DocumentRef, Engine, Grant, OutputMethod, Privilege, QueryRequest,
-    ScramCredential, ServerPrivilege, Session, StoreMode,
+    AccessControl, BackupState, CancelToken, DocumentRef, Engine, Grant, OutputMethod, Privilege,
+    QueryRequest, ScramCredential, ServerPrivilege, Session, StoreMode,
 };
 
 const HALLER: &str = concat!(
@@ -569,4 +569,132 @@ fn only_administrators_copy_backups() {
     for err in errors {
         assert_eq!(err.code.to_string(), "urdr:PERM0001", "{err:?}");
     }
+}
+
+/// What [`Engine::verify_backups`] says about each backup in `dir`.
+fn verified(dir: &Path, database: Option<&str>) -> Vec<(String, BackupState)> {
+    let mut out = Vec::new();
+    Engine::verify_backups(&dir.join("backups"), database, |c| {
+        out.push((format!("{}/{}", c.database, c.id), c.state));
+    })
+    .unwrap();
+    out
+}
+
+/// Changes one bit in the middle of `file`.
+fn flip_a_bit(file: &Path) {
+    let mut bytes = std::fs::read(file).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(file, bytes).unwrap();
+}
+
+/// A backup that changed since it was made is found out before anyone
+/// relies on it, and is never restored.
+#[test]
+fn a_damaged_backup_is_found_and_not_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let a = e.session("admin");
+    fill(&a);
+    let id = a.backup_database("dict").unwrap().id;
+    let name = format!("dict/{id}");
+    let copy = dir.path().join("backups/dict").join(&id);
+    let data = copy.join("database/data.urdr");
+    assert_eq!(
+        verified(dir.path(), None),
+        [(name.clone(), BackupState::Whole)]
+    );
+
+    let refused = |what: &str| {
+        let [(_, BackupState::Damaged(why))] = &verified(dir.path(), Some("dict"))[..] else {
+            panic!("{what}: not found out");
+        };
+        assert!(why.contains(what), "{why}");
+        let err = a.restore_database("dict", &id, "again").unwrap_err();
+        assert_eq!(err.code.to_string(), "urdr:STOR0001");
+        assert!(err.message.contains(what), "{}", err.message);
+        assert_eq!(a.databases().unwrap(), ["dict"]);
+        assert_eq!(dir.path().join("databases").read_dir().unwrap().count(), 2);
+    };
+    flip_a_bit(&data);
+    refused("data.urdr is not as it was written");
+    flip_a_bit(&data);
+    std::fs::write(copy.join("database/extra"), b"").unwrap();
+    refused("the file extra");
+    std::fs::remove_file(copy.join("database/extra")).unwrap();
+    std::fs::rename(&data, copy.join("away")).unwrap();
+    refused("data.urdr is missing");
+    std::fs::rename(copy.join("away"), &data).unwrap();
+
+    // Whole again: it restores. Another database's backups are left out
+    // when one is asked for.
+    a.restore_database("dict", &id, "again").unwrap();
+    assert_eq!(documents(&a, "again"), documents(&a, "dict"));
+    a.backup_database("again").unwrap();
+    assert_eq!(verified(dir.path(), None).len(), 2);
+    assert_eq!(
+        verified(dir.path(), Some("dict")),
+        [(name, BackupState::Whole)]
+    );
+}
+
+/// Backups made before there were checksums still restore.
+#[test]
+fn a_backup_without_checksums_is_restored_unchecked() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let a = e.session("admin");
+    fill(&a);
+    let id = a.backup_database("dict").unwrap().id;
+    let copy = dir.path().join("backups/dict").join(&id);
+    std::fs::write(
+        copy.join("backup.json"),
+        br#"{"created_unix_millis":1,"records":1}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verified(dir.path(), None),
+        [(format!("dict/{id}"), BackupState::NoChecksums)]
+    );
+    a.restore_database("dict", &id, "again").unwrap();
+    assert_eq!(documents(&a, "again"), documents(&a, "dict"));
+
+    // A manifest that cannot be read is damage, not a missing checksum.
+    std::fs::write(copy.join("backup.json"), b"{\"created").unwrap();
+    assert!(matches!(
+        verified(dir.path(), None)[..],
+        [(_, BackupState::Damaged(_))]
+    ));
+}
+
+/// An upload that arrives in full, but changed on the way, is refused.
+#[test]
+fn an_upload_that_changed_on_the_way_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let a = e.session("admin");
+    fill(&a);
+    let id = a.backup_database("dict").unwrap().id;
+    let files = a.backup_files("dict", &id).unwrap();
+    let upload = a.start_backup_upload("dict").unwrap();
+    let send = |path: &str, change: bool| {
+        let mut data = a
+            .read_backup_file("dict", &id, path, 0, usize::MAX)
+            .unwrap();
+        let middle = data.len() / 2;
+        data[middle] ^= u8::from(change);
+        a.write_backup_upload("dict", &upload, path, 0, &data)
+            .unwrap();
+    };
+    for f in &files {
+        send(&f.path, f.path == "database/data.urdr");
+    }
+    let err = a.finish_backup_upload("dict", &upload, &files).unwrap_err();
+    assert_eq!(err.code.to_string(), "urdr:RES0003");
+    assert!(err.message.contains("data.urdr"), "{}", err.message);
+    // Sent again as it is, it is taken.
+    send("database/data.urdr", false);
+    a.finish_backup_upload("dict", &upload, &files).unwrap();
+    assert_eq!(verified(dir.path(), None).len(), 2);
 }

@@ -14,7 +14,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use urdr_engine::{
-    Engine, OpenOptions, QueryLimits, Sandbox, SandboxConfig, SchemaSites, SchemaSitesConfig,
+    BackupState, Engine, OpenOptions, QueryLimits, Sandbox, SandboxConfig, SchemaSites,
+    SchemaSitesConfig,
 };
 use urdr_http_api::Api;
 use urdr_security::users::ADMIN_PASSWORD_ENV;
@@ -301,6 +302,20 @@ enum Command {
         /// Only report which databases need an upgrade; change nothing.
         #[arg(long)]
         check: bool,
+    },
+    /// Check that the backups are still as they were made.
+    ///
+    /// Reads every backup in the backups folder (<data-dir>/backups, or
+    /// `[backups] folder` of <data-dir>/urdr.toml) and compares it with the
+    /// checksums taken when it was made. The server may be running. Exits
+    /// with 1 if a backup is damaged. Backups made by Urdr 0.5.3 or older
+    /// have no checksums and are listed as such.
+    VerifyBackups {
+        /// Only the backups of this database.
+        database: Option<String>,
+        /// The data directory.
+        #[arg(long, default_value = "urdr-data")]
+        data_dir: PathBuf,
     },
     /// Connect to a server and run queries and commands.
     ///
@@ -814,6 +829,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             check_backups_folder(&data_dir, &settings.backups_folder)?;
             upgrade_databases(&data_dir, &settings.backups_folder, check)
         }
+        Command::VerifyBackups { database, data_dir } => {
+            if !data_dir.is_dir() {
+                return Err(format!("{} is not a directory", data_dir.display()).into());
+            }
+            let settings = config::load(&data_dir, None, Overrides::default())?;
+            verify_backups(&settings.backups_folder, database.as_deref())
+        }
         Command::Shell(_)
         | Command::Import(_)
         | Command::Export(_)
@@ -863,6 +885,38 @@ fn check_backups_folder(
         return Err(format!(
             "the backups folder {} does not exist; create it, or mount the disk or share it is on",
             folder.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Checks the backups in `folder` and says what it found on standard
+/// output, one line each as it goes.
+fn verify_backups(
+    folder: &std::path::Path,
+    database: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut all, mut damaged, mut unchecked) = (0, 0, 0);
+    Engine::verify_backups(folder, database, |b| {
+        all += 1;
+        let what = match b.state {
+            BackupState::Whole => "whole".to_owned(),
+            BackupState::NoChecksums => {
+                unchecked += 1;
+                "not checked, it was made without checksums".to_owned()
+            }
+            BackupState::Damaged(why) => {
+                damaged += 1;
+                format!("DAMAGED: {why}")
+            }
+        };
+        println!("{} {}: {what}", b.database, b.id);
+    })?;
+    println!("{all} backups: {damaged} damaged, {unchecked} without checksums");
+    if damaged > 0 {
+        return Err(format!(
+            "{damaged} of {all} backups are damaged and cannot be restored; make new ones"
         )
         .into());
     }
