@@ -245,27 +245,36 @@ relies entirely on the certificate check above.
 | `server_name` | empty: the host of `address` | The name the certificate must carry. |
 | `max_frame_size` | `0`: 16 MiB | The largest single message the client accepts from the server. Results and documents larger than this still work: they arrive in pieces. Lower it only to cap memory on a small device. |
 | `client_name` | `"urdr-client"` | The name the client gives the server when connecting. |
-| `timeout` | 30 seconds | How long the client waits for the server, **each time** it waits: while connecting and logging in, and for every answer afterwards. Past it the call fails with `ClientError::Io("no answer within 30 s")`. |
+| `timeout` | 30 seconds | How long the client waits for the server while connecting and logging in. Past it `connect` fails with `ClientError::Io`, whose message says "no answer within 30 s". It does not limit requests: see [How long a request may take](#how-long-a-request-may-take). |
 
-### The `timeout` covers every answer, not only connecting
+### How long a request may take
 
-This is where the Rust client differs from the TypeScript one, and it
-matters for slow queries. A query that runs for 40 seconds sends
-nothing back until it has its first result, so with the default
-`timeout` of 30 seconds the client gives up while the server is still
-working. Rules of thumb:
+A phone call is a good picture: `timeout` is how long you let it ring,
+not how long the conversation may last. Once the client is logged in, it
+waits for each answer as long as the server needs. A query, an import
+that builds its indexes at the end or a backup of a big database may
+leave the server silent for minutes, and that is not an error.
 
-- Give every slow query a **server-side** time limit
-  (`Query::timeout_ms`, see [Running queries](queries.md#time-limits))
-  below the client's `timeout`. The server then stops the query and
-  answers with `urdr:TIME0001`, and the connection stays in step.
-- For batch jobs that run long queries on purpose, such as reports,
-  imports or backups of a big database, raise `timeout`
-  (`timeout: Duration::from_secs(600)`).
-- After a client-side timeout, the server may still answer the
-  abandoned request later, and its answer can then surface as the error
-  of a later call. Close the connection and open a new one rather than
-  carrying on.
+- To limit a query, set `Query::timeout_ms` (see
+  [Running queries](queries.md#time-limits)). The server then stops the
+  query and answers with `urdr:TIME0001`, and the connection stays
+  usable. Without it the server's own limit applies, 5 minutes by
+  default (`query_time` in [Configuration](../configuration.md)).
+- A server that vanished without closing the connection (a machine
+  switched off, a cable pulled) is noticed by *keep-alive probes*: small
+  network packets that ask "are you still there?". The client sends the
+  first after 60 seconds of silence and then one every 15 seconds, and
+  the operating system gives the connection up after some unanswered
+  ones (9 by default on Linux, so after a little over 3 minutes). The
+  call then fails with `ClientError::Io`. These times are fixed.
+
+The `urdr` command line (`urdr shell`, `urdr import` and the others) uses
+this client, so the same holds there. The TypeScript client also limits
+only connecting and logging in. In version 0.5.3 and before, the Rust
+client and the command line gave up on **any** answer that took longer
+than `timeout`: `urdr import` of 1 GB or `\backup` could report "no
+answer within 30 s" although the server finished the work. With such a
+version, raise `timeout` for slow requests.
 
 ## One request at a time
 

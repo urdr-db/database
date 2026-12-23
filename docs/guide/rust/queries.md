@@ -248,9 +248,9 @@ The limit counts on the server, from when the query arrives, and
 includes any wait for its turn when the server is busy. The connection
 stays usable afterwards.
 
-Keep the limit below the client's own `timeout` (30 seconds by
-default), which counts how long the client waits for any answer; see
-[Connecting](connecting.md#the-timeout-covers-every-answer-not-only-connecting).
+The client itself waits as long as the server needs: its `timeout`
+option covers only connecting and logging in; see
+[How long a request may take](connecting.md#how-long-a-request-may-take).
 
 ## Large results: streaming
 

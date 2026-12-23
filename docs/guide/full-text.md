@@ -286,8 +286,8 @@ ft:search(collection("library/glossary")//term | collection("library/glossary")/
 
 Searching only `//example` uses the index too. Without an index, or for
 other nodes (`//entry`, or `//example[1]`), Urdr reads every document and
-searches the nodes one by one: same results, but slow, and a big
-collection may not fit in the query's memory limit. `EXPLAIN` shows
+searches the nodes one by one: same results, but slow on a big
+collection. `EXPLAIN` shows
 `FullTextScan ... fulltext-index <name>` when the index is used.
 
 Two more things keep the index out of a search. A collection that has

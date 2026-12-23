@@ -298,9 +298,9 @@ command worked or not.
   ([as here](errors.md#turning-errors-into-http-answers)), and let the
   version of a document travel as an `ETag` for
   [safe saving](documents.md#saving-safely-when-several-people-edit).
-- **A long batch job.** Raise `ConnectOptions::timeout` for queries
-  that run for minutes
-  ([why](connecting.md#the-timeout-covers-every-answer-not-only-connecting)),
-  and use `import` for loading folders
+- **A long batch job.** The client waits as long as the server needs
+  ([How long a request may take](connecting.md#how-long-a-request-may-take)),
+  but the server stops a query after 5 minutes by default
+  (`query_time` in [Configuration](../configuration.md)). Use `import` for loading folders
   ([Loading a folder](documents.md#loading-a-folder)).
 - **Every call** is listed in the [Client reference](reference.md).
