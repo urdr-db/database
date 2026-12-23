@@ -654,6 +654,46 @@ impl BTree {
         Ok(())
     }
 
+    /// Reads into the buffer pool, several at once, the leaf that covers
+    /// `from` and those after it, up to `leaves` of them, for a scan that
+    /// would otherwise wait for one read after another. Only the leaves
+    /// under one inner page are read, so it may be fewer. Returns the last
+    /// key they can hold, after which the caller reads ahead again, or
+    /// `None` when they are the tree's last. Only a hint, like
+    /// [`prefetch`](Self::prefetch).
+    pub async fn prefetch_from<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        from: &[u8],
+        leaves: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let found = self
+            .walk(t, from, 1, |n| {
+                let mut ids = Vec::new();
+                if n.level() == 0 {
+                    return (ids, None);
+                }
+                let first = match n.search(from) {
+                    Ok(i) | Err(i) => i,
+                };
+                for i in first..n.len() {
+                    if let Some((id, _)) = n.value(i).split_first_chunk() {
+                        ids.push(PageId(u64::from_le_bytes(*id)));
+                    }
+                    if ids.len() >= leaves {
+                        return (ids, Some(n.key(i)));
+                    }
+                }
+                ids.extend(n.link());
+                let upper = n.upper();
+                (ids, (!upper.is_empty()).then(|| upper.to_vec()))
+            })
+            .await?;
+        let (ids, until) = found.value;
+        t.bm.prefetch(&ids).await?;
+        Ok(until)
+    }
+
     /// Fixes leaf `id` for writing if it still covers `key`.
     async fn fix_leaf<'t, B: StorageBackend, F: Fs>(
         t: &'t Trees<B, F>,

@@ -57,7 +57,7 @@ impl VTree {
                     s.active.len()
                 )));
             }
-            if s.copying {
+            if s.copying > 0 {
                 return Err(TxnError::Busy("a backup is copying the database".into()));
             }
             if s.rebuilding {
@@ -121,7 +121,7 @@ impl<F: Fs + Clone> Database<F> {
                 s.active.len()
             )));
         }
-        if s.copying {
+        if s.copying > 0 {
             return Err(TxnError::Busy("a backup is copying the database".into()));
         }
         if s.rebuilding {

@@ -185,6 +185,40 @@ fn a_backup_during_writes_holds_a_moment() {
     assert_eq!(names, prefix);
 }
 
+/// A backup does not wait for an open transaction, nor holds what it has
+/// not committed.
+#[test]
+fn a_backup_beside_an_open_transaction_leaves_its_changes_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let a = e.session("admin");
+    fill(&a);
+    let docs = documents(&a, "dict");
+    let t = a.begin("dict").unwrap();
+    // New names and paths, which are not versioned.
+    t.store_document(
+        "c/open.xml",
+        StoreMode::Create,
+        b"<never><seen/></never>".to_vec(),
+    )
+    .unwrap();
+    t.delete_document("c/1.xml").unwrap();
+    let info = a.backup_database("dict").unwrap();
+    t.commit().unwrap();
+    assert_ne!(documents(&a, "dict"), docs);
+    a.restore_database("dict", &info.id, "copy").unwrap();
+    assert_eq!(documents(&a, "copy"), docs);
+    // The restored database takes the same names and paths itself.
+    a.store_document(
+        "copy",
+        "c/open.xml",
+        StoreMode::Create,
+        b"<never><seen/></never>".to_vec(),
+    )
+    .unwrap();
+    assert_eq!(documents(&a, "copy").len(), docs.len() + 1);
+}
+
 #[test]
 fn managers_back_up_and_administrators_restore() {
     let dir = tempfile::tempdir().unwrap();

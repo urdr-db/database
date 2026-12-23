@@ -24,19 +24,18 @@
 //!
 //! [`Database::backup_into`] makes the same copy as a backup (decision
 //! `database-backup`): no marker, so nothing swaps it in, and the database
-//! goes on as before once it returns.
+//! goes on as before, also while it is copied (decision `copy-in-pieces`).
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use urdr_bufmgr::btree::{BTree, BulkLoad};
 use urdr_io::{DirectIo, File, Fs, IO_ALIGN, IoBuf, OpenOptions};
-use urdr_storage_api::{ChecksumAlgorithm, StorageBackend};
+use urdr_storage_api::ChecksumAlgorithm;
 use urdr_wal::Wal;
 
-use crate::db::{DATA_FILE, Database, DbConfig};
+use crate::copy::{CopyReader, CopyWriter};
+use crate::db::{Database, DbConfig};
 use crate::error::{Result, TxnError, corrupt};
-use crate::vtree::{SETTLED, VTree, Version};
 
 /// Marker file: the copy is complete and durable; the old log goes next.
 pub const COMPACT_READY: &str = "compact.ready";
@@ -44,10 +43,8 @@ pub const COMPACT_READY: &str = "compact.ready";
 pub const COMPACT_MOVING: &str = "compact.moving";
 
 const MARKER_MAGIC: [u8; 8] = *b"URDRCPT\n";
-/// Records copied per batch.
-const BATCH: usize = 4096;
-/// The copy checkpoints after this much log, like the server (decision 62).
-const CHECKPOINT_LOG_BYTES: u64 = 256 * 1024 * 1024;
+/// Bytes of records copied at a time.
+const PIECE_BYTES: usize = 1024 * 1024;
 
 /// Changes records as a compaction copies them: called with each record's
 /// tree name, key and newest committed value, it returns the value to
@@ -194,7 +191,8 @@ impl<F: Fs + Clone> Database<F> {
     ///
     /// The copy holds the newest committed version of every record of
     /// every tree, without old versions or undo pages, in pages filled in
-    /// key order. Trees opened through [`VTree::named`] are copied as
+    /// key order. Trees opened through
+    /// [`VTree::named`](crate::VTree::named) are copied as
     /// versioned trees; other named trees are copied byte for byte.
     ///
     /// No transaction may be running, and this handle refuses new ones
@@ -212,8 +210,7 @@ impl<F: Fs + Clone> Database<F> {
         target: &Path,
         config: DbConfig,
     ) -> Result<CompactStats> {
-        self.compact_into_mapped(fs, target, config, &mut |_, _, v| Ok(Some(v)))
-            .await
+        self.compact(fs, target, config, None).await
     }
 
     /// [`compact_into`](Self::compact_into), passing every record through
@@ -230,6 +227,16 @@ impl<F: Fs + Clone> Database<F> {
         config: DbConfig,
         map: &mut RecordMap<'_>,
     ) -> Result<CompactStats> {
+        self.compact(fs, target, config, Some(map)).await
+    }
+
+    async fn compact(
+        &self,
+        fs: &F,
+        target: &Path,
+        config: DbConfig,
+        map: Option<&mut RecordMap<'_>>,
+    ) -> Result<CompactStats> {
         self.reap().await?;
         {
             let mut s = self.inner.state.borrow_mut();
@@ -242,7 +249,7 @@ impl<F: Fs + Clone> Database<F> {
             if s.retired {
                 return Err(TxnError::Retired);
             }
-            if s.copying {
+            if s.copying > 0 {
                 return Err(TxnError::Busy("a backup is copying the database".into()));
             }
             s.retired = true;
@@ -257,17 +264,19 @@ impl<F: Fs + Clone> Database<F> {
     /// Copies the database, packed, into `target`, an existing empty
     /// directory, as [`compact_into`](Self::compact_into) does, but as a
     /// backup: the copy is not swapped in, and this handle goes on as
-    /// before once it returns. `target` then holds a database that
-    /// [`open`](Self::open) opens as it was when the copy began (decision
-    /// `database-backup`).
+    /// before. `target` then holds a database that [`open`](Self::open)
+    /// opens as it was when the copy began (decision `database-backup`).
     ///
-    /// No transaction may be running. New ones fail with
-    /// [`TxnError::Busy`] until this returns, because the trees that are
-    /// not versioned are copied as they are at each moment. Readers keep
-    /// working. If it fails, delete what was written to `target`.
+    /// Transactions may run meanwhile: what they had not committed when
+    /// the copy began is not in it (decision `copy-in-pieces`). If it
+    /// fails, delete what was written to `target`.
+    ///
+    /// A caller that must do other work on this thread between two pieces,
+    /// or write the copy on another thread, uses
+    /// [`begin_copy`](Self::begin_copy) and [`CopyWriter`] itself.
     ///
     /// # Errors
-    /// [`TxnError::Busy`] while a transaction or another backup runs,
+    /// [`TxnError::Busy`] while a tree is being rebuilt,
     /// [`TxnError::Retired`] after a compaction, and any storage error.
     pub async fn backup_into(
         &self,
@@ -275,28 +284,10 @@ impl<F: Fs + Clone> Database<F> {
         target: &Path,
         config: DbConfig,
     ) -> Result<CompactStats> {
-        self.reap().await?;
-        {
-            let mut s = self.inner.state.borrow_mut();
-            if !s.active.is_empty() {
-                return Err(TxnError::Busy(format!(
-                    "{} transactions are running",
-                    s.active.len()
-                )));
-            }
-            if s.retired {
-                return Err(TxnError::Retired);
-            }
-            if s.copying {
-                return Err(TxnError::Busy("a backup is copying the database".into()));
-            }
-            s.copying = true;
-        }
-        let r = self
-            .copy_files(fs, target, config, &mut |_, _, v| Ok(Some(v)))
-            .await;
-        self.inner.state.borrow_mut().copying = false;
-        r.map(|(stats, _)| stats)
+        let reader = self.begin_copy().await?;
+        self.write_copy(fs, target, config, reader, None)
+            .await
+            .map(|(stats, _)| stats)
     }
 
     async fn copy_into(
@@ -304,9 +295,11 @@ impl<F: Fs + Clone> Database<F> {
         fs: &F,
         target: &Path,
         config: DbConfig,
-        map: &mut RecordMap<'_>,
+        map: Option<&mut RecordMap<'_>>,
     ) -> Result<CompactStats> {
-        let (stats, names) = self.copy_files(fs, target, config, map).await?;
+        self.checkpoint().await?;
+        let reader = self.read_retired().await?;
+        let (stats, names) = self.write_copy(fs, target, config, reader, map).await?;
         let marker = encode_marker(target, &names)?;
         let dir = self.dir();
         let tmp = dir.join(format!("{COMPACT_READY}.tmp"));
@@ -318,94 +311,23 @@ impl<F: Fs + Clone> Database<F> {
         Ok(stats)
     }
 
-    /// Writes the packed copy into `target` and makes it durable. Returns
-    /// what was copied and the names of the copy's files.
-    async fn copy_files(
+    /// Writes everything `reader` reads into `target` and makes it
+    /// durable. Returns what was copied and the names of the copy's files.
+    async fn write_copy(
         &self,
         fs: &F,
         target: &Path,
         config: DbConfig,
-        map: &mut RecordMap<'_>,
+        mut reader: CopyReader<F>,
+        mut map: Option<&mut RecordMap<'_>>,
     ) -> Result<(CompactStats, Vec<String>)> {
-        self.checkpoint().await?;
-        let mut stats = CompactStats {
-            pages_before: self.trees().buffers().backend().page_count(),
-            ..CompactStats::default()
-        };
-        let database_id = self.trees().buffers().backend().header().database_id;
-        let copy = Database::create(fs, target, database_id, config).await?;
-        let snapshot = self.snapshot();
-        for (name, root, versioned) in self.named_trees().await? {
-            stats.trees += 1;
-            let to = copy.named_tree(&name).await?;
-            if versioned {
-                copy.mark_versioned(&name).await?;
-            }
-            let from = BTree::open(root);
-            // The copy is not used before its final checkpoint, and a
-            // crash before then discards it, so its pages need no log.
-            let mut load = BulkLoad::new(copy.trees(), to).await?;
-            let mut start: Vec<u8> = Vec::new();
-            loop {
-                let batch = if versioned {
-                    VTree::new(from)
-                        .range_limit(self, &snapshot, &start, None, BATCH)
-                        .await?
-                } else {
-                    let mut out = Vec::new();
-                    from.scan(self.trees(), &start, |k, v| {
-                        out.push((k.to_vec(), v.to_vec()));
-                        out.len() < BATCH
-                    })
-                    .await?;
-                    out
-                };
-                let Some((last, _)) = batch.last() else { break };
-                start = last.clone();
-                start.push(0);
-                for (k, v) in batch.iter() {
-                    let Some(v) = map(&name, k, v.clone())? else {
-                        continue;
-                    };
-                    let stored = if versioned {
-                        Version {
-                            tombstone: false,
-                            writer: SETTLED,
-                            undo: 0,
-                            value: v,
-                        }
-                        .encode()
-                    } else {
-                        v
-                    };
-                    load.push(copy.trees(), k, &stored).await?;
-                    stats.records += 1;
-                }
-                // The copy never reads its pages again. Write them back in
-                // runs of neighbours, several runs at once, while half the
-                // cache is still free: a full cache evicts them one page
-                // and one wait at a time, which made compacting the 1 GB
-                // dictionary with a 128 MiB cache for the copy 15 s slower.
-                let pages = copy.trees().buffers();
-                if pages.dirty_pages() >= config.buffer.capacity / 2 {
-                    pages.flush_all().await?;
-                }
-                copy.checkpoint_if_due(CHECKPOINT_LOG_BYTES).await?;
-                if batch.len() < BATCH {
-                    break;
-                }
-            }
-            load.finish(copy.trees()).await?;
+        let mut writer =
+            CopyWriter::create(fs, target, reader.database_id(), reader.pages(), config).await?;
+        while let Some(piece) = reader.next(PIECE_BYTES).await? {
+            writer.add_mapped(piece, map.as_deref_mut()).await?;
         }
-        drop(snapshot);
-        copy.checkpoint().await?;
-        copy.trees().buffers().backend().trim().await?;
-        stats.pages_after = copy.trees().buffers().backend().page_count();
-        let mut names = vec![DATA_FILE.to_owned()];
-        names.extend(Wal::file_names(fs, target).await?);
-        drop(copy);
-        fs.sync_dir(target).await.map_err(io_err)?;
-        Ok((stats, names))
+        drop(reader);
+        writer.finish_files().await
     }
 }
 

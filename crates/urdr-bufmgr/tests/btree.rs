@@ -422,6 +422,52 @@ fn read_ahead_brings_in_the_pages_writes_need() {
         .unwrap();
 }
 
+/// A scan that reads ahead as it goes waits for hardly any page by
+/// itself, and the read ahead covers the whole tree, once.
+#[test]
+fn read_ahead_of_a_scan_brings_in_the_next_leaves() {
+    let sim = Sim::new(6);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let (t, tree) = create(&fs, ROOT, 256).await.unwrap();
+            for n in 0..20_000u64 {
+                let k = key_of(n.wrapping_mul(7919) % 20_000, 0);
+                tree.put(&t, &k, &value_of(n, 1, 200)).await.unwrap();
+            }
+            t.checkpoint().await.unwrap();
+            let mut from = Vec::new();
+            let (mut seen, mut rounds, mut alone) = (0, 0, 0);
+            loop {
+                let until = tree.prefetch_from(&t, &from, 32).await.unwrap();
+                let before = t.buffers().stats().misses;
+                tree.scan(&t, &from, |k, _| {
+                    let within = until.as_ref().is_none_or(|u| k <= u.as_slice());
+                    seen += usize::from(within);
+                    within
+                })
+                .await
+                .unwrap();
+                alone += t.buffers().stats().misses - before;
+                rounds += 1;
+                let Some(until) = until else { break };
+                from = until;
+                from.push(0);
+            }
+            assert_eq!(seen, 20_000);
+            assert!(rounds > 10, "{rounds} rounds");
+            // Each scan looks one leaf past what was read ahead, and an
+            // inner page may have been evicted.
+            assert!(alone <= 2 * rounds, "{alone} pages read by the scans");
+
+            // A tree of one leaf has nothing to read ahead.
+            let small = BTree::create(&t).await.unwrap();
+            small.put(&t, b"k", b"v").await.unwrap();
+            assert_eq!(small.prefetch_from(&t, b"", 32).await.unwrap(), None);
+        })
+        .unwrap();
+}
+
 #[test]
 fn simulation_runs_are_deterministic() {
     Runner::new("btree_sim_determinism")

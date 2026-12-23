@@ -238,13 +238,29 @@ compact (`urdr import --compact` always, `--no-compact` never).
 
 **Backups** (decision `database-backup`). `Database::backup_into(fs,
 target, config)` makes the same copy into `target` but writes no marker,
-so nothing swaps it in, and the handle goes on afterwards. While it
-copies, new transactions fail with `TxnError::Busy` instead of
-`Retired`, because the trees copied byte for byte must not change
-mid-copy; the engine runs the copy on the database thread between jobs,
-so its writers wait instead. `target` then holds an ordinary database
-directory that `Database::open` opens as the database was when the copy
-began. A crash during a backup leaves the database as it was.
+so nothing swaps it in, and the handle goes on as before. `target` then
+holds an ordinary database directory that `Database::open` opens as the
+database was when the copy began. A crash during a backup leaves the
+database as it was.
+
+**A piece at a time** (decision `copy-in-pieces`). A copy has two halves.
+`Database::begin_copy()` gives a `CopyReader`, which holds a snapshot and
+reads the records it sees, about as many bytes per call as the caller
+asks for. A `CopyWriter` writes these pieces into the new database; it
+touches nothing of the old one and may run on another thread. Transactions
+begin and commit between the pieces of a backup, and one that was open
+when it began may stay open: the snapshot does not see it. The trees
+copied byte for byte have no old versions, so `begin_copy` reads them
+whole at once. They only gain entries, apart from the marks of deferred
+indexes, so an entry an unfinished transaction added is harmless.
+
+While a `CopyReader` exists, garbage collection keeps what its snapshot
+needs, and `VTree::rebuild`, `check_idle` and `compact_into` fail with
+`TxnError::Busy`: a rebuild writes settled records, which the snapshot
+would see. The engine keeps the reader on the database's thread, reads
+for about 2 ms per job, and writes the copy on the thread that asked for
+the backup. The reader reads ahead (`BTree::prefetch_from`): 64 leaves at
+a time, several reads at once.
 
 ## Rebuilding a tree
 
@@ -380,9 +396,11 @@ a working database after each.
 
 `crates/urdr-txn/tests/backup.rs`: a backup opens as a database of its
 own holding exactly what was committed when it began; the original takes
-writes at once and reopens as it is, not as the backup. A backup waits for
-running transactions, backups may follow each other, and a compacted
-handle refuses one. A crash suite crashes at a random moment of a backup,
+writes at once and reopens as it is, not as the backup. Transactions that
+had not committed when it began are not in it, backups may follow each
+other, and a compacted handle refuses one. A simulated run writes, checkpoints
+and collects garbage while the copy is read in pieces of random size, and
+the backup still holds the moment it began. A crash suite crashes at a random moment of a backup,
 three times per seed, and requires the same contents and a working
 database after each.
 

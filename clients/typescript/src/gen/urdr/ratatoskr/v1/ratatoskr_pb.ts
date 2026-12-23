@@ -2441,8 +2441,8 @@ export const BuildValueIndexesSchema: GenMessage<BuildValueIndexes> = /*@__PURE_
   messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 61);
 
 /**
- * Backs up a database. Writes to the database wait while the copy is made;
- * reads go on. Needs `manage` on the database. Answered with
+ * Backs up a database, as it was when the backup began; reads and writes
+ * go on while the copy is made. Needs `manage` on the database. Answered with
  * DatabaseBackedUp.
  *
  * @generated from message urdr.ratatoskr.v1.BackupDatabase

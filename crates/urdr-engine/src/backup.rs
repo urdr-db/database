@@ -24,9 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::json;
 use urdr_txn::DbConfig;
 
-use crate::resources::{
-    Resources, TEMP_PREFIX, exists, io_error, not_found, storage_error, txn_error,
-};
+use crate::resources::{Resources, TEMP_PREFIX, exists, io_error, not_found, storage_error};
 use crate::{EngineError, ErrorCode, Session, names};
 
 /// What the backup's own file records.
@@ -405,16 +403,8 @@ impl Resources {
         let parent = self.backups_dir()?.join(names::directory(name)?);
         let fs_handle = self.fs.clone();
         store_backup(&parent, name, scheduled, move |into| {
-            let into = into.to_path_buf();
-            let stats = worker.call(move |ctx| {
-                Box::pin(async move {
-                    ctx.db
-                        .backup_into(&fs_handle, &into, DbConfig::default())
-                        .await
-                        .map_err(txn_error)
-                })
-            })?;
-            Ok(stats.records)
+            crate::copies::copy(&worker, &fs_handle, into, DbConfig::default())
+                .map(|stats| stats.records)
         })
     }
 

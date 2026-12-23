@@ -125,7 +125,9 @@ impl Resources {
                 ),
             ));
         }
-        self.worker(database)?.call(move |ctx| {
+        // A build changes what a running backup still has to read, so it
+        // waits for the backup to end (decision `copy-in-pieces`).
+        crate::copies::when_not_copied(&*self.worker(database)?, |ctx| {
             Box::pin(async move {
                 ctx.catalog
                     .build_value_indexes()

@@ -31,6 +31,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`compaction-schedule`](compaction-schedule.md) | 2026-11-20 | Compact on request and after imports of 16 MB of XML or more |
 | [`conditional-store`](conditional-store.md) | 2026-11-21 | Every document has an opaque version; stores and deletes may require it and fail with `urdr:RES0004` (HTTP 412) when it changed |
 | [`conformance-guard`](conformance-guard.md) | 2026-11-24 | A pull request fails when a QT3 or XSLT 3.0 case that passes on `main` no longer passes; the list of passing cases is an artifact of the latest `main` run |
+| [`copy-in-pieces`](copy-in-pieces.md) | 2026-12-23 | A backup reads the database a piece at a time from one snapshot, between other requests, and writes the copy on its own thread; nothing else waits for it but index builds and compactions |
 | [`coverage-tracking`](coverage-tracking.md) | 2026-11-24 | Test coverage is measured nightly and charted, never enforced: Rust with all test data and the TypeScript client |
 | [`data-at-rest`](data-at-rest.md) | 2026-11-29 | Urdr does not encrypt stored files; data directory, backups and exports belong on encrypted storage, which the production guide explains |
 | [`database-backup`](database-backup.md) | 2026-11-20 | Backups are packed server-side copies; restore creates a new database and needs the `admin` role |

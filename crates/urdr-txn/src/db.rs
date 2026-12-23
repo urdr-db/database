@@ -187,9 +187,11 @@ pub(crate) struct State {
     /// A compaction copied (or is copying) the database: it takes no new
     /// transactions until it is opened again.
     pub(crate) retired: bool,
-    /// A backup is copying the database: new transactions wait for it by
-    /// failing with `TxnError::Busy`.
-    pub(crate) copying: bool,
+    /// How many copies of the database are being read ([`CopyReader`]):
+    /// no rebuild and no compaction starts meanwhile.
+    ///
+    /// [`CopyReader`]: crate::CopyReader
+    pub(crate) copying: usize,
     /// A `Rebuild` is filling a tree: new transactions fail with
     /// `TxnError::Busy` until it ends.
     pub(crate) rebuilding: bool,
