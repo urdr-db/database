@@ -43,7 +43,8 @@ The counts hold no query text, document content or user name; databases
 are named as their folders are (decision `server-metrics`).
 
 **In Studio:** administrators see them on the **Logs** page under
-**Metrics**. The TypeScript client reads them with `readMetrics()`
+**Metrics**. Home also warns them when a disk has less than a tenth free
+or a database takes no changes. The TypeScript client reads them with `readMetrics()`
 (protocol 1.3), the Rust client with `read_metrics()`, and the shell
 shows them with `\metrics`. Disks, memory, log sizes and whether a
 database takes changes need protocol 1.20 on both ends; from an older

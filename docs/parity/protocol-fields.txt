@@ -305,11 +305,11 @@ HttpStatusCount.status                  audited
 HttpStatusCount.count                   audited
 DatabaseSize.database                   audited
 DatabaseSize.bytes                      audited
-DatabaseSize.log_bytes                  shell=yes rust=yes ts=yes studio=gap http=n/a
-DatabaseSize.writable                   shell=yes rust=yes ts=yes studio=gap http=n/a
-DiskSpace.folder                        shell=yes rust=yes ts=yes studio=gap http=n/a
-DiskSpace.free_bytes                    shell=yes rust=yes ts=yes studio=gap http=n/a
-DiskSpace.size_bytes                    shell=yes rust=yes ts=yes studio=gap http=n/a
+DatabaseSize.log_bytes                  shell=yes rust=yes ts=yes studio=yes http=n/a
+DatabaseSize.writable                   shell=yes rust=yes ts=yes studio=yes http=n/a
+DiskSpace.folder                        shell=yes rust=yes ts=yes studio=yes http=n/a
+DiskSpace.free_bytes                    shell=yes rust=yes ts=yes studio=yes http=n/a
+DiskSpace.size_bytes                    shell=yes rust=yes ts=yes studio=yes http=n/a
 Metrics.server_version                  audited
 Metrics.uptime_millis                   audited
 Metrics.connections                     audited
@@ -319,8 +319,8 @@ Metrics.http_statuses                   audited
 Metrics.http_total_micros               audited
 Metrics.http_buckets                    audited
 Metrics.databases                       audited
-Metrics.disks                           shell=yes rust=yes ts=yes studio=gap http=n/a
-Metrics.memory_bytes                    shell=yes rust=yes ts=yes studio=gap http=n/a
+Metrics.disks                           shell=yes rust=yes ts=yes studio=yes http=n/a
+Metrics.memory_bytes                    shell=yes rust=yes ts=yes studio=yes http=n/a
 ManageSchemas.action                    audited
 ManageSchemas.site                      audited
 ManageSchemas.urls                      audited
