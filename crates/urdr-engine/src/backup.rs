@@ -24,7 +24,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::json;
 use urdr_txn::DbConfig;
 
-use crate::resources::{Resources, TEMP_PREFIX, exists, io_error, not_found, storage_error};
+use crate::resources::{
+    Resources, TEMP_PREFIX, copy_files, exists, io_error, not_found, storage_error,
+};
+use crate::worker::Open;
 use crate::{EngineError, ErrorCode, Session, names};
 
 /// What the backup's own file records.
@@ -511,7 +514,12 @@ impl Resources {
         if self.worker(name).is_ok() {
             return Err(exists("database", name));
         }
-        self.create_database_from(user, name, Some(&dir.join(DATABASE)))
+        self.create_database_with(user, name, |new, _| {
+            copy_files(&dir.join(DATABASE), new)?;
+            // Opened once before it gets its name, so a copy that does not
+            // open never becomes a database.
+            self.start(new, Open::Existing).map(drop)
+        })
     }
 
     pub(crate) fn delete_backup(

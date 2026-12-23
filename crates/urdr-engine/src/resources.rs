@@ -6,7 +6,7 @@
 //! and the node store (P1-12) holds the XML, all in transactions (P1-10).
 //! Every operation here is one transaction, committed before it returns.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
@@ -174,7 +174,7 @@ pub(crate) fn bound_values(
 
 /// Copies every file of directory `from` into the empty directory `to`,
 /// and makes the copies durable. Subdirectories are not copied.
-fn copy_files(from: &Path, to: &Path) -> Result<(), EngineError> {
+pub(crate) fn copy_files(from: &Path, to: &Path) -> Result<(), EngineError> {
     let entries = fs::read_dir(from).map_err(|e| io_error("read", from, &e))?;
     for entry in entries {
         let entry = entry.map_err(|e| io_error("read", from, &e))?;
@@ -222,9 +222,14 @@ pub(crate) struct Resources {
     /// Users, roles and grants: checked before every operation on data
     /// (architecture invariant 14).
     access: Arc<AccessControl>,
-    /// Open databases. The lock is held while a database is created or
-    /// dropped, never while a job runs.
+    /// Open databases. Every request takes the lock to find its database,
+    /// so it is held only to look one up, add one or take one out, never
+    /// while files are copied or a database opens or closes.
     databases: Mutex<BTreeMap<String, Arc<Worker>>>,
+    /// The names of databases being created, restored or dropped, which
+    /// nobody else may use for a new one meanwhile ([`Reserved`]). Taken
+    /// after `databases` where both are held.
+    changing: Mutex<BTreeSet<String>>,
     /// Most pages each database keeps in memory.
     pub(crate) cache_pages: usize,
     /// The documents the last requests read, kept as trees (decision
@@ -258,6 +263,21 @@ pub(crate) struct Resources {
     /// Keeps other engines out of `root`. The last field, so that it is
     /// dropped after `databases`, whose threads close their files then.
     _lock: FolderLock,
+}
+
+/// A name in [`Resources::changing`], free again when dropped.
+struct Reserved<'a> {
+    names: &'a Mutex<BTreeSet<String>>,
+    name: String,
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        self.names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.name);
+    }
 }
 
 /// The paths of every collection of the database, as one snapshot shows
@@ -563,6 +583,7 @@ impl Resources {
             backups: OnceLock::new(),
             access,
             databases: Mutex::new(databases),
+            changing: Mutex::default(),
             cache_pages,
             documents: Arc::new(crate::doc_cache::DocCache::new(
                 options.document_cache_bytes,
@@ -689,23 +710,48 @@ impl Resources {
     pub(crate) fn create_database(&self, user: &str, name: &str) -> Result<(), EngineError> {
         names::directory(name)?;
         self.check(user, &Action::CreateDatabase)?;
-        self.create_database_from(user, name, None)
+        self.create_database_with(user, name, |dir, id| {
+            self.start(dir, Open::Create(id)).map(drop)
+        })
     }
 
-    /// Creates database `name`, empty or, with `source`, from a copy of
-    /// the database files in that directory, and gives `user` `manage` on
-    /// it. The caller checks that `user` may.
-    pub(crate) fn create_database_from(
+    /// Starts the thread of the database in `dir`.
+    pub(crate) fn start(&self, dir: &Path, open: Open) -> Result<Worker, EngineError> {
+        Worker::start(&self.fs, dir, open, self.cache_pages, self.build_threads)
+    }
+
+    /// Keeps `name` for a new database until the result is dropped.
+    ///
+    /// # Errors
+    /// `urdr:RES0002` if there is a database of that name, or one is being
+    /// created, restored or dropped.
+    fn reserve(&self, name: &str) -> Result<Reserved<'_>, EngineError> {
+        let dbs = self.lock();
+        let mut changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        if dbs.contains_key(name) || !changing.insert(name.to_owned()) {
+            return Err(exists("database", name));
+        }
+        Ok(Reserved {
+            names: &self.changing,
+            name: name.to_owned(),
+        })
+    }
+
+    /// Creates database `name` and gives `user` `manage` on it. `build`
+    /// makes its files in the empty directory it is given, with the
+    /// random ID a new database takes, and closes them again. That may
+    /// take long, as when a backup is copied; only the name is kept
+    /// meanwhile, and every other database goes on. The caller checks
+    /// that `user` may.
+    pub(crate) fn create_database_with(
         &self,
         user: &str,
         name: &str,
-        source: Option<&Path>,
+        build: impl FnOnce(&Path, [u8; 16]) -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
         let dir_name = names::directory(name)?;
-        let mut dbs = self.lock();
-        if dbs.contains_key(name) {
-            return Err(exists("database", name));
-        }
+        // Given back only after the database is in the map, or gone.
+        let _reserved = self.reserve(name)?;
         // Built under a temporary name and renamed when complete, so a
         // crash never leaves a half-made database behind.
         let mut id = [0u8; 16];
@@ -717,28 +763,7 @@ impl Resources {
         ));
         let dir = self.root.join(&dir_name);
         fs::create_dir(&temp).map_err(|e| io_error("create", &temp, &e))?;
-        let built = match source {
-            None => Worker::start(
-                &self.fs,
-                &temp,
-                Open::Create(id),
-                self.cache_pages,
-                self.build_threads,
-            )
-            .map(drop),
-            // Opened once before the rename, so a copy that does not open
-            // never becomes a database.
-            Some(source) => copy_files(source, &temp).and_then(|()| {
-                Worker::start(
-                    &self.fs,
-                    &temp,
-                    Open::Existing,
-                    self.cache_pages,
-                    self.build_threads,
-                )
-                .map(drop)
-            }),
-        };
+        let built = build(&temp, id);
         // The root is synced after the rename: without it a power cut
         // could take the new name back, and the next start would remove
         // the database, with every write acknowledged in it since.
@@ -757,13 +782,7 @@ impl Resources {
             }
             return Err(e);
         }
-        let worker = Worker::start(
-            &self.fs,
-            &dir,
-            Open::Existing,
-            self.cache_pages,
-            self.build_threads,
-        )?;
+        let worker = self.start(&dir, Open::Existing)?;
         // The creator may manage what they created (decision 49). Granted
         // after the database exists, so a crash in between leaves a
         // database nobody but an administrator can use, never a grant on
@@ -785,7 +804,7 @@ impl Resources {
                 return Err(access_error(e));
             }
         }
-        dbs.insert(name.to_owned(), Arc::new(worker));
+        self.lock().insert(name.to_owned(), Arc::new(worker));
         Ok(())
     }
 
@@ -799,10 +818,21 @@ impl Resources {
     pub(crate) fn drop_database(&self, user: &str, name: &str) -> Result<(), EngineError> {
         names::database(name)?;
         self.check(user, &Action::DropDatabase(name))?;
-        let worker = self
-            .lock()
-            .remove(name)
-            .ok_or_else(|| not_found("database", name))?;
+        // Its name is kept until its directory is gone, so that a new
+        // database of that name does not meet it.
+        let (worker, _reserved) = {
+            let mut dbs = self.lock();
+            let worker = dbs
+                .remove(name)
+                .ok_or_else(|| not_found("database", name))?;
+            let mut changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+            changing.insert(name.to_owned());
+            let reserved = Reserved {
+                names: &self.changing,
+                name: name.to_owned(),
+            };
+            (worker, reserved)
+        };
         // Grants go first: if the drop fails half-way, access is tighter,
         // never looser, and a database created later under this name
         // does not inherit them.
@@ -1542,7 +1572,7 @@ impl Resources {
         if candidates.is_empty() {
             return Ok(plan);
         }
-        let mut readable: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
+        let mut readable: HashMap<String, BTreeSet<String>> = HashMap::new();
         for (i, c) in candidates.iter().enumerate() {
             let Some((db, over)) = available::source_over(c.source, default.as_ref(), values, None)
             else {
@@ -2011,6 +2041,40 @@ mod tests {
 
     fn text(r: &Resources, path: &str) -> String {
         urdr_xml_serialize::write_events(&r.document(A, "d", path).unwrap().events())
+    }
+
+    /// Creating a database, as from a large backup, must not hold up the
+    /// others: `build` runs while requests go on.
+    #[test]
+    fn other_databases_go_on_while_one_is_created() {
+        let (dir, r) = setup();
+        r.create_database_with(A, "e", |new, id| {
+            r.store_document(A, "d", "c/a.xml", StoreMode::Create, b"<a/>".to_vec(), None)
+                .unwrap();
+            assert_eq!(r.databases(A).unwrap(), ["d"]);
+            // Another one can be made and dropped, but not of this name,
+            // and this one cannot be used yet.
+            r.create_database(A, "f").unwrap();
+            r.drop_database(A, "f").unwrap();
+            assert_eq!(code(r.create_database(A, "e")), "RES0002");
+            assert_eq!(code(r.create_collection(A, "e", "c")), "RES0001");
+            assert_eq!(code(r.drop_database(A, "e")), "RES0001");
+            r.start(new, Open::Create(id)).map(drop)
+        })
+        .unwrap();
+        assert_eq!(r.databases(A).unwrap(), ["d", "e"]);
+        r.create_collection(A, "e", "c").unwrap();
+
+        // One that fails gives its name back and leaves nothing behind.
+        let failed = r.create_database_with(A, "g", |_, _| Err(storage_error("no")));
+        assert_eq!(code(failed), "STOR0001");
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with(TEMP_PREFIX) || n == "g")
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        r.create_database(A, "g").unwrap();
     }
 
     #[test]
