@@ -186,6 +186,38 @@ urdr shell -c '\restore dict 20261128T020000Z dict'
 | HTTP | no; backups are administration, which the HTTP API leaves out (decision `http-scope`) |
 | Studio | Settings › Backups: the download button beside a backup writes it into a folder, or a zip where the browser cannot open folders; **Upload a backup** takes such a folder |
 
+## Checking that backups are still good
+
+A disk can change a stored file by itself, and a network copy can go
+wrong, and nobody notices until the backup is needed. So each backup
+carries a **checksum** of every file: a number worked out from all its
+bytes, like a wax seal that shows if a letter was opened. The server
+takes it by reading the files back right after writing them.
+
+- **Restoring** compares the copy with the checksums first. A damaged
+  backup is refused with `urdr:STOR0001`, and no database is made.
+- **Uploading** a backup compares them too, so one that changed on the
+  way is refused with `urdr:RES0003`.
+- **At any time**, on the server's machine, also while the server runs:
+
+```sh
+urdr verify-backups --data-dir ./urdr-data
+```
+
+```text
+dict 20261121T054500Z: whole
+dict 20261128T020000Z: DAMAGED: its file data.urdr is not as it was written
+letters 20261101T020000Z: not checked, it was made without checksums
+3 backups: 1 damaged, 1 without checksums
+```
+
+It ends with exit code 1 if a backup is damaged, so a weekly scheduled
+task can tell you. Add a database's name to check only its backups. It
+reads every byte: count on a few seconds for each gigabyte.
+
+Backups made by Urdr 0.5.3 or older have no checksums. They are restored
+as before.
+
 ## How much space it takes
 
 A backup is about the size of the database after compaction: in the
