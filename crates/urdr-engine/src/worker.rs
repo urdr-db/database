@@ -182,6 +182,7 @@ impl Worker {
                         .map_or(CHECKPOINT_IDLE, |t| t.min(CHECKPOINT_IDLE));
                     let received = jobs_rx.recv_timeout(wait);
                     ctx.doc_reads.expire();
+                    ctx.pins.expire();
                     let mut timed_out = false;
                     match received {
                         Ok(Msg::Job(job)) => {
@@ -216,6 +217,7 @@ impl Worker {
                     if !waiting.is_empty()
                         && ctx.doc_reads.is_empty()
                         && ctx.pins.none_for(PinFor::Pieces)
+                        && ctx.pins.none_for(PinFor::Results)
                     {
                         ctx.doc_reads.hold(false);
                         let mut replies = std::mem::take(&mut waiting).into_iter();

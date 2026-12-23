@@ -80,6 +80,7 @@ mod run;
 mod schema_cache;
 mod schema_store;
 mod schemas;
+mod shelf;
 mod slots;
 mod stored_stream;
 mod topn;

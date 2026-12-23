@@ -202,36 +202,48 @@ fn the_answers_are_those_of_a_collection_read_whole() {
     }
 }
 
-/// A query that lets go of each document reads a collection of any size;
-/// one that holds them all is stopped at its memory limit.
+/// A query over a collection larger than its memory limit gives what it
+/// gives without a limit: one that lets go of each document, and one that
+/// holds nodes of all of them, whose documents are put back and read
+/// again (decision `documents-put-back`).
 #[test]
-fn only_the_documents_a_query_holds_count() {
+fn a_query_that_holds_more_than_its_limit_gives_the_same() {
     for cores in [1, 4] {
-        let (_dir, engine) = engine(Some(TIGHT), cores);
-        let a = engine.session("admin");
-        let entries = (DOCS * 60).to_string();
-        for query in [
-            "sum(for $d in collection('d/c') return count($d//entry[string-length(.) > 0]))",
-            "count(collection('d/c')/doc/entry[string-length(.) > 0])",
-            "count(for $e in collection('d/c')//entry return string-length($e))",
-            "sum(collection('d/c') ! count(.//entry[lemma]))",
-            "count(collection('d/c')//entry[string-length(.) > 0]/lemma/ancestor::entry)",
-        ] {
-            assert_eq!(run(&a, query).unwrap(), [entries.as_str()], "{query}");
-        }
-        for query in [
+        let (_dir, roomy) = engine(None, cores);
+        let (_dir2, tight) = engine(Some(TIGHT), cores);
+        let (roomy, tight) = (roomy.session("admin"), tight.session("admin"));
+        let whole = [
             "collection('d/c')",
-            "for $d in collection('d/c') order by $d/doc/@n return $d//lemma[1]",
-            "reverse(collection('d/c')) ! count(.//entry[lemma])",
-        ] {
-            assert_eq!(code(run(&a, query)), "urdr:LIMT0001", "{query}");
+            "for $d in collection('d/c') order by $d/doc/@n descending return $d",
+            "reverse(collection('d/c')) ! <n>{.//entry[2]}</n>",
+            "sum(collection('d/c') ! count(.//entry[lemma]))",
+            "let $s := sort(collection('d/c')//entry, (), function($e) { string($e/lemma) }) \
+             return ($s[1]/@id/string(), $s[last()]/preceding-sibling::entry[1]/@id/string(), \
+             count($s/..))",
+            "collection('d/c')//entry[1]/namespace-node() ! string()",
+            "for $d in reverse(collection('d/c')) return document-uri($d)",
+            "for $d in reverse(collection('d/c')) return id('e' || 60 * $d/doc/@n, $d)/lemma/string()",
+        ];
+        for query in QUERIES.iter().chain(&whole) {
+            let expected = run(&roomy, query).map_err(|e| e.code);
+            let got = run(&tight, query).map_err(|e| e.code);
+            assert!(got == expected, "{cores} threads: {query}: {:?}", got.err());
         }
-        // And the next query is not held to what those took.
-        assert_eq!(
-            run(&a, "count(collection('d/c')//entry[lemma])").unwrap(),
-            [entries]
-        );
     }
+}
+
+/// A document that alone is larger than the limit is still refused.
+#[test]
+fn a_document_larger_than_the_limit_is_refused() {
+    let (_dir, engine) = engine(Some(20_000), 1);
+    let a = engine.session("admin");
+    assert_eq!(
+        code(run(
+            &a,
+            "count(collection('d/c')//entry[string-length(.) > 0])"
+        )),
+        "urdr:LIMT0001"
+    );
 }
 
 /// A collection read again and again inside a loop is kept while there is
@@ -292,7 +304,7 @@ fn the_snapshot_is_let_go_when_the_query_ends() {
     let a = engine.session("admin");
     run(&a, "count(collection('d/c')//entry[lemma])").unwrap();
     run(&a, "(collection('d/c')//entry[lemma])[1]").unwrap();
-    run(&a, "let $all := collection('d/c') return ($all, $all)").unwrap_err();
+    run(&a, "let $all := collection('d/c') return ($all, $all)").unwrap();
     run(&a, "for $d in collection('d/c') return error()").unwrap_err();
     let cancelled = CancelToken::new();
     cancelled.cancel();

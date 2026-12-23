@@ -837,6 +837,25 @@ impl Interrupt {
         }))
     }
 
+    /// An interrupt with this one's signal that counts on its own from
+    /// nothing, up to `memory_limit`, and takes what it counts from the
+    /// budget all queries share, but for the last quarter of it, which
+    /// stays for what queries cannot do without. For memory of the query that has a limit
+    /// beside the query's own and can be given up: the stored documents
+    /// it holds ([`Reservation::try_grow`]).
+    #[must_use]
+    pub fn beside(&self, memory_limit: Option<usize>) -> Interrupt {
+        Interrupt(Arc::new(Own {
+            stop: AtomicU8::new(self.seen()),
+            calls: AtomicU32::new(0),
+            held: AtomicUsize::new(0),
+            memory_limit,
+            share: self.0.share.as_ref().map(budget::Share::modest),
+            state: Arc::clone(&self.0.state),
+            left: None,
+        }))
+    }
+
     /// Notes that `error`, which a part of divided work failed with, is
     /// now the error of this thread's own work: if it is the memory
     /// limit and this thread does no part of other divided work, the
@@ -1093,9 +1112,9 @@ impl Reservation {
 
     /// Counts `bytes` more if the query stays within its memory limit
     /// and the server's budget has room; otherwise counts nothing, leaves
-    /// the query running and returns `false`. For memory a query can do without, such as an index
-    /// that only saves time.
-    pub(crate) fn try_grow(&mut self, bytes: usize) -> bool {
+    /// the query running and returns `false`. For memory a query can do
+    /// without, such as an index that only saves time.
+    pub fn try_grow(&mut self, bytes: usize) -> bool {
         let Some(interrupt) = &self.interrupt else {
             return true;
         };

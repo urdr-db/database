@@ -2123,6 +2123,45 @@ impl Available {
         }
     }
 
+    /// Puts documents of collections back, and reads them again when they
+    /// are looked at, where the query holds more than its memory limit
+    /// has room for (decision `documents-put-back`). The caller keeps
+    /// this for as long as it has the query's result, and looks at
+    /// [`Self::failed`] before it gives any of it away.
+    pub(crate) fn put_back_documents(&self, interrupt: &urdr_xq_exec::Interrupt) {
+        for pieces in self
+            .databases
+            .values()
+            .filter_map(|got| got.pieces.as_ref())
+        {
+            pieces.put_back_beyond(interrupt);
+        }
+    }
+
+    /// Why a document could not be read back, if that happened.
+    pub(crate) fn failed(&self) -> Option<&DynamicError> {
+        self.databases
+            .values()
+            .find_map(|got| got.pieces.as_ref()?.failed())
+    }
+
+    /// Whether the result of the query, which has ended, may still read
+    /// documents, because the query has put some back. Its snapshots are
+    /// then kept for as long as the result is read.
+    pub(crate) fn read_by_result(&self) -> bool {
+        let puts_back = self
+            .databases
+            .values()
+            .filter_map(|got| got.pieces.as_ref())
+            .any(|pieces| pieces.puts_back());
+        if puts_back {
+            for reads in self.late.iter().chain(&self.pinned) {
+                reads.only_results();
+            }
+        }
+        puts_back
+    }
+
     fn handle(&self, db: &str, path: &str) -> Option<NodeHandle> {
         let doc = self.databases.get(db)?.docs.get(path)?;
         let root = doc.root();

@@ -52,14 +52,11 @@ as before, on any number of threads:
   documents would not fit in the query's memory limit;
 - for stylesheets, whose wrappers around the documents ask for them all.
 
-**Memory limit.** The documents a query holds at the same time count
-toward its memory limit at their stored size, as before; what is new is
-that a document let go no longer counts. So a query over a collection
-larger than the limit works if it looks at one document at a time, and
-stops with `urdr:LIMT0001` at the document that no longer fits if it
-holds them, where it was refused before reading. The next step, chosen by
-Martin on the same day: such a query puts documents back and reads them
-again when it needs them, so it gets slower and does not fail.
+**Memory limit.** Only the documents a query holds at the same time count
+toward its memory limit, so a query over a collection larger than the
+limit works if it looks at one document at a time. One that holds more
+than fits puts documents back and reads them again: see decision
+[`documents-put-back`](documents-put-back.md).
 
 **What it costs.**
 
