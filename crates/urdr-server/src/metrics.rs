@@ -561,8 +561,9 @@ fn escape(value: &str) -> String {
 }
 
 /// Each database folder under `dir` with the bytes of its files. Folders
-/// of databases being created or dropped (named with a leading `~`) are
-/// left out. Only file sizes are read; no database file is opened.
+/// of databases being created or dropped (named with a leading `~`) and
+/// the engine's own (`#settings`, `#schemas`; a database's `#` is escaped)
+/// are left out. Only file sizes are read; no database file is opened.
 fn database_sizes(dir: &Path) -> Vec<(String, u64)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -572,7 +573,7 @@ fn database_sizes(dir: &Path) -> Vec<(String, u64)> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
-            (!name.starts_with('~')).then(|| (name, folder_size(&e.path())))
+            (!name.starts_with(['~', '#'])).then(|| (name, folder_size(&e.path())))
         })
         .collect();
     sizes.sort();
@@ -798,11 +799,14 @@ mod tests {
         std::fs::write(dir.path().join("books/sub/b"), [0u8; 20]).unwrap();
         std::fs::write(dir.path().join("books/wal-0"), [0u8; 7]).unwrap();
         std::fs::create_dir(dir.path().join("~creating-x")).unwrap();
+        std::fs::create_dir(dir.path().join("#settings")).unwrap();
         let m = Metrics::new(Some(dir.path().to_owned()));
         let page = m.render();
         assert!(page.contains("urdr_database_size_bytes{database=\"books\"} 127\n"));
         assert!(page.contains("urdr_database_log_bytes{database=\"books\"} 7\n"));
         assert!(!page.contains("creating"));
+        assert!(!page.contains("#settings"));
+        assert_eq!(m.snapshot().databases.len(), 1);
     }
 
     #[test]
