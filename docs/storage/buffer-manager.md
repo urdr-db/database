@@ -147,18 +147,28 @@ log, writes the copy, and marks the page clean only if its version did not
 change meanwhile. Only one write per page is in flight at a time, because
 two writes of different versions could reach the disk in either order.
 
-`flush_all` writes every dirty page and then syncs the backend. A
-checkpoint calls it between noting the redo LSN and logging the checkpoint
-record. It writes neighbouring dirty pages together, as many in one write
+`flush_all` writes every dirty page and then syncs the backend. It writes
+neighbouring dirty pages together, as many in one write
 as the backend takes (`StorageBackend::max_pages_per_write`: 32 for the
-page store, 1 by default), and keeps up to 8 such writes in flight at
-once. Writing one page at a time waited out the disk's latency, and the
+page store, 1 by default). It hands the backend several such runs with one
+call (`max_runs_per_write`: 256 for the page store, 1 by default), at most
+256 pages in all, and keeps 4 such calls in flight. The I/O pool writes the
+runs of one call without coming back to the caller in between, whose
+thread may be busy with a job meanwhile. Writing one page at a time waited out the disk's latency, and the
 thread's wake-up after it, for every page: compacting the 100 MB
 dictionary spent 2.6 of its 4 seconds writing the copy's 25,000 pages
 back, at 80 MB/s, where this disk takes 600 MB/s in 256 KiB writes. Each
 run is checked right before its write starts, so a page changed, evicted
 or freed since it was copied is left out (it stays dirty) and splits the
-run. The log is flushed once per run, to the highest LSN in it.
+run. The log is flushed once per call, to the highest LSN in it.
+
+A checkpoint calls `flush_changed_before(redo)` between noting the redo LSN
+and logging the checkpoint record. Other tasks may change pages meanwhile
+(decision `checkpoints-beside-jobs`). A page left out because it changed
+needs no write: its first change after the redo LSN logged its image. But a
+write also leaves out a page that someone latched and did not change. So
+the pages that were dirty at the start, still are, and have an LSN below
+the redo LSN are written again, until there are none.
 
 ## Tests
 

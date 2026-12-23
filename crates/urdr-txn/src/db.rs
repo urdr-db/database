@@ -359,9 +359,19 @@ impl<F: Fs + Clone> Database<F> {
     /// [`checkpoint`](Self::checkpoint) without collecting garbage, for
     /// callers that collect it in parts
     /// ([`collect_garbage_until`](Self::collect_garbage_until)).
+    /// Transactions may go on meanwhile: what they log counts as logged
+    /// since this checkpoint.
     pub async fn write_checkpoint(&self) -> Result<()> {
+        let now = || {
+            let s = self.inner.state.borrow();
+            (s.clock, s.undo_seq)
+        };
+        let before = now();
         self.inner.trees.checkpoint().await?;
-        self.inner.state.borrow_mut().checkpoint_end = self.inner.trees.wal().end_lsn().0;
+        if now() == before {
+            // Only the checkpoint itself logged something.
+            self.inner.state.borrow_mut().checkpoint_end = self.inner.trees.wal().end_lsn().0;
+        }
         Ok(())
     }
 

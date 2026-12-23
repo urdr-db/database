@@ -46,11 +46,18 @@ impl Turns {
 
     /// Begins a piece.
     pub(crate) fn begin(&self) -> Turn<'_> {
+        self.begin_longer(0)
+    }
+
+    /// Begins a piece that takes `times` the time of the others' jobs, if
+    /// `times` is not 0: for work that must get ahead of them.
+    pub(crate) fn begin_longer(&self, times: u32) -> Turn<'_> {
         let others = self.busy.get().saturating_sub(self.seen.get());
+        let part = others / OTHERS_PARTS;
         Turn {
             turns: self,
             began: Instant::now(),
-            time: (others / OTHERS_PARTS).clamp(LEAST, MOST),
+            time: part.max(others.saturating_mul(times)).clamp(LEAST, MOST),
         }
     }
 }
@@ -173,6 +180,9 @@ mod tests {
         turns.ran(Duration::from_millis(200));
         let time = turns.begin().time;
         assert!(time > Duration::from_millis(98) && time <= Duration::from_millis(100));
+        turns.ran(Duration::from_millis(100));
+        let time = turns.begin_longer(2).time;
+        assert!(time > Duration::from_millis(198) && time <= Duration::from_millis(200));
         turns.ran(Duration::from_secs(5));
         assert_eq!(turns.begin().time, MOST);
     }

@@ -168,17 +168,19 @@ file 50% larger:
   least 2 ms and at most 250 ms. If more old versions come than that
   collects, the pieces get longer, so that they do not pile up
   (`turns.rs`).
-- It checkpoints after a job once 256 MB were logged since the last
-  checkpoint (`log_since_checkpoint`, decision 62), and with no threshold
-  after 30 seconds without work.
+- It begins a checkpoint after a job once 256 MB were logged since the last
+  one began (`log_since_checkpoint`, decision 62), and with no threshold
+  after 30 seconds without work. Transactions go on while it is written
+  (decision `checkpoints-beside-jobs`).
 - When it stops, it collects for at most 5 seconds; the next start goes on
   with the rest.
 
 The threshold is not lower because the first change to each page after a
 checkpoint logs a full image of the page: loading 10 MB of the dictionary
 logs about 875 MB, and checkpointing every 64 MB made the 100 MB load
-three times slower. Up to 256 MB of log stays on disk, and a crash replays
-at most that much.
+three times slower. A crash replays the log since the last finished
+checkpoint began: at most 256 MB until the next one begins, and 512 MB more
+while it is written.
 
 **Safety check.** A version's undo pointer always leads to a record written
 by that version's writer. Reading follows a pointer only for a snapshot

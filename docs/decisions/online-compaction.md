@@ -20,7 +20,8 @@ sign is moved.
 - The database notes which records change meanwhile. They are read again
   and put into the copy, round after round, until at most 2,000 changes
   are left. Beside someone who saves without a break that number grows, to
-  at most 128,000, so that the compaction comes to an end.
+  at most 128,000. When that is not enough either, changes are slowed down
+  until the compaction has ended (decision `checkpoints-beside-jobs`).
 - Changes are put into the copy in key order and without a log. The copy
   is thrown away after a crash, so it needs none; with one, and in small
   groups, a single client that saved documents of 171 KB without a break
@@ -76,7 +77,8 @@ cores), with lookups, reads of documents and small saves going on:
 The 0.65 s are a checkpoint of what was saved before. Without those saves
 the longest wait was 0.1 s, and the compaction took 27 s.
 
-On 100 MB of the same dictionary, beside clients that save documents of
+Decision `checkpoints-beside-jobs` later made saving faster, and has newer
+numbers for what follows. On 100 MB of the same dictionary, beside clients that save documents of
 171 KB without a break:
 
 | | One client | Three clients |

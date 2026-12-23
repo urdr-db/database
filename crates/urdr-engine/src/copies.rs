@@ -14,12 +14,13 @@
 //! snapshot. A compaction copies the same way ([`crate::compact`]), and
 //! follows what changes meanwhile ([`Copy::changes`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::time::Duration;
 
 use urdr_io::PoolFs;
 use urdr_txn::{CompactStats, CopyChanges, CopyPiece, CopyReader, CopyWriter, DbConfig};
@@ -43,12 +44,21 @@ const MOST_CHANGES_SLICE: usize = 4096;
 /// A copy just begun: its number, the database's ID and its pages.
 type Begun = (u64, [u8; 16], u64);
 
+/// A pause after a change takes at most so many times what the change took.
+const MOST_SLOW: u32 = 4;
+
+/// The longest pause after a change.
+const LONGEST_PAUSE: Duration = Duration::from_millis(500);
+
 /// The copies being read on a database's thread.
 #[derive(Default)]
 pub(crate) struct OpenCopies {
     open: RefCell<HashMap<u64, CopyReader<PoolFs>>>,
     /// Callers waiting until no copy is being read.
     waiting: RefCell<Vec<mpsc::SyncSender<()>>>,
+    /// How much changes are slowed down
+    /// ([`slow_changes`](Self::slow_changes)).
+    slow: Cell<u32>,
 }
 
 impl OpenCopies {
@@ -84,6 +94,26 @@ impl OpenCopies {
         open.get(&id).map_or(0, CopyReader::changes_left)
     }
 
+    /// How many changes the copies have not read yet, in all.
+    pub(crate) fn all_changes_left(&self) -> usize {
+        let open = self.open.borrow();
+        open.values().map(CopyReader::changes_left).sum()
+    }
+
+    /// Lets the database's thread pause after each job that changes
+    /// something, until no copy is being read: as long as the job took, and
+    /// longer each time this is called. A compaction asks for it when the
+    /// changes come faster than it can put them into its copy.
+    pub(crate) fn slow_changes(&self) {
+        self.slow.set((self.slow.get() + 1).min(MOST_SLOW));
+    }
+
+    /// How long to pause after a job that took `time` and changed
+    /// something.
+    pub(crate) fn pause_after(&self, time: Duration) -> Duration {
+        time.saturating_mul(self.slow.get()).min(LONGEST_PAUSE)
+    }
+
     /// How many copies are being read.
     pub(crate) fn len(&self) -> usize {
         self.open.borrow().len()
@@ -93,6 +123,7 @@ impl OpenCopies {
     pub(crate) fn close(&self, id: u64) {
         drop(self.open.borrow_mut().remove(&id));
         if self.is_empty() {
+            self.slow.set(0);
             for w in self.waiting.borrow_mut().drain(..) {
                 let _ = w.send(());
             }
@@ -254,7 +285,8 @@ async fn read(ctx: &Ctx, id: u64, follows: bool) -> Result<Read, EngineError> {
 
 /// Reads changes for copy `id`, on the database's thread.
 async fn read_changes(ctx: &Ctx, id: u64) -> Result<ReadChanges, EngineError> {
-    let turn = ctx.turns.begin();
+    // While changes are slowed down, reading them takes longer pieces.
+    let turn = ctx.turns.begin_longer(ctx.copies.slow.get());
     let mut reader = ctx.copies.take(id)?;
     let mut changes = CopyChanges::default();
     let mut slice = CHANGES_SLICE;
@@ -334,6 +366,22 @@ mod tests {
 
     use super::*;
     use crate::{Engine, StoreMode};
+
+    /// Changes wait longer each time a compaction cannot follow them, up to
+    /// a limit, and no more once no copy is being read.
+    #[test]
+    fn changes_are_slowed_down_step_by_step() {
+        let copies = OpenCopies::default();
+        let took = Duration::from_millis(100);
+        assert_eq!(copies.pause_after(took), Duration::ZERO);
+        for times in [1, 2, 3, 4, 4] {
+            copies.slow_changes();
+            assert_eq!(copies.pause_after(took), took * times);
+        }
+        assert_eq!(copies.pause_after(took * 9), LONGEST_PAUSE);
+        copies.close(0);
+        assert_eq!(copies.pause_after(took), Duration::ZERO);
+    }
 
     /// While a copy is read, stores and reads go on; an index build and a
     /// compaction wait until it is done, without holding anyone up.

@@ -216,6 +216,23 @@ impl File for PoolFile {
         }
     }
 
+    async fn write_each(&self, bufs: Vec<(IoBuf, u64)>) -> io::Result<()> {
+        for (buf, offset) in &bufs {
+            check_aligned(*offset, buf.len())?;
+        }
+        self.check_writable()?;
+        let inner = Arc::clone(&self.inner);
+        // One job for all: the worker goes on with the next while the
+        // caller's thread is busy.
+        self.pool
+            .run(move || {
+                bufs.iter().try_for_each(|(buf, offset)| {
+                    platform::write_all_at(&inner.file, buf.as_slice(), *offset)
+                })
+            })
+            .await?
+    }
+
     async fn sync_data(&self) -> io::Result<()> {
         self.check_writable()?;
         let inner = Arc::clone(&self.inner);
