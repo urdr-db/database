@@ -349,6 +349,13 @@ impl<F: Fs + Clone> Database<F> {
     /// before it, so the next recovery starts here.
     pub async fn checkpoint(&self) -> Result<()> {
         self.collect_garbage().await?;
+        self.write_checkpoint().await
+    }
+
+    /// [`checkpoint`](Self::checkpoint) without collecting garbage, for
+    /// callers that collect it in parts
+    /// ([`collect_garbage_until`](Self::collect_garbage_until)).
+    pub async fn write_checkpoint(&self) -> Result<()> {
         self.inner.trees.checkpoint().await?;
         self.inner.state.borrow_mut().checkpoint_end = self.inner.trees.wal().end_lsn().0;
         Ok(())
@@ -366,6 +373,13 @@ impl<F: Fs + Clone> Database<F> {
             .checkpoint_end
             .max(self.inner.trees.redo_start().0);
         end.saturating_sub(since)
+    }
+
+    /// How many pages of old versions were begun since the database was
+    /// created: the difference between two moments says how much there may
+    /// be to collect.
+    pub fn undo_pages_begun(&self) -> u64 {
+        self.inner.state.borrow().undo_seq
     }
 
     /// Checkpoints if at least `log_bytes` were logged since the last
@@ -420,15 +434,16 @@ impl<F: Fs + Clone> Database<F> {
     /// The undo pages, oldest first.
     async fn undo_pages(&self) -> Result<Vec<PageId>> {
         Ok(self
-            .undo_page_entries()
+            .undo_page_entries(usize::MAX)
             .await?
             .into_iter()
             .map(|(_, p)| p)
             .collect())
     }
 
-    /// The undo pages with their meta tree keys, oldest first.
-    pub(crate) async fn undo_page_entries(&self) -> Result<Vec<(Vec<u8>, PageId)>> {
+    /// The undo pages with their meta tree keys, oldest first, at most
+    /// `most` of them.
+    pub(crate) async fn undo_page_entries(&self, most: usize) -> Result<Vec<(Vec<u8>, PageId)>> {
         let mut out = Vec::new();
         self.inner
             .meta
@@ -439,7 +454,7 @@ impl<F: Fs + Clone> Database<F> {
                 if v.len() == 8 {
                     out.push((k.to_vec(), PageId(u64_at(v, 0))));
                 }
-                true
+                out.len() < most
             })
             .await?;
         Ok(out)

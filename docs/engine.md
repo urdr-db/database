@@ -69,11 +69,12 @@ Between jobs the worker also does upkeep:
 
 | What | When |
 | --- | --- |
+| Collect old versions of changed records | A piece after every job while there are some, for a quarter of the time other jobs took since the last piece ([MVCC](storage/mvcc.md#garbage-collection)) |
 | Checkpoint (write cached pages and trim the log) | After a job once 256 MiB were logged since the last one, and after 30 s idle following a change |
 | Build value indexes a bulk import deferred | After 5 minutes idle, and when the database opens |
 | Roll back transactions left open | After their idle timeout (5 minutes by default) |
 | Compaction, when asked | Copies the database into `compact/`, closes it and reopens it on the copy. It waits for reads that are between two batches and for queries that read collections one document at a time and for running backups; reads that start while it waits are fetched in one job each |
-| Read the next piece of a copy for a backup | When the backup's thread asks for it, about 2 ms of reading in one job (decision `copy-in-pieces`) |
+| Read the next piece of a copy for a backup | When the backup's thread asks for it: in one job, a quarter of the time other jobs took since the last piece, from 2 ms to 250 ms (decision `copy-in-pieces`) |
 | Drop document reads left open | After 5 minutes without a request for the next batch |
 
 `resources.rs` keeps the map of open workers. Its lock is held only while
@@ -158,6 +159,7 @@ External variables arrive as protocol `Value`s and become XDM items in
 | `import.rs`, `bulk.rs` | Imports files and folders; a large import defers each collection's value, full-text and range indexes and builds them once at the end | 65, `bulk-import` |
 | `compact.rs` | Compaction on request and after large imports | 77, `compaction-schedule` |
 | `copies.rs` | Reading a database a piece at a time for a backup, between other jobs | `copy-in-pieces` |
+| `turns.rs` | How long the pieces of such work take, and collecting old versions in pieces | `copy-in-pieces` |
 | `backup.rs` | Backups under `<backups>/<database>/<id>/`, made under a `~` name and renamed once durable, and restores into new databases | `database-backup` |
 | `format.rs` | The data-format version each database records in the tree `urdr.format`; opening another version is `urdr:STOR0002`; `Engine::upgrade` backs up and then runs each upgrade step as a compaction | `format-upgrade` |
 | `keys.rs`, `index_list.rs`, `fulltext.rs` | Declared range indexes (key expressions run by the evaluator), index listings, full-text index definitions | 51, 56, `list-indexes` |
