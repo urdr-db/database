@@ -315,7 +315,7 @@ async fn fill_beside(db: &Database<SimFs>, h: &SimHandle, rounds: u32) {
             let r = if h.random_chance(0.3) {
                 tree.delete(&w, &k).await.map(|_| ())
             } else {
-                tree.put(&w, &k, &vec![0xEE; 150]).await
+                tree.put(&w, &k, &[0xEE; 150]).await
             };
             match r {
                 Ok(()) => {}

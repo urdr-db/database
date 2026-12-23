@@ -191,7 +191,8 @@ impl<F: Fs + Clone> Database<F> {
     ///
     /// The copy holds the newest committed version of every record of
     /// every tree, without old versions or undo pages, in pages filled in
-    /// key order. Trees opened through [`VTree::named`](crate::VTree::named) are copied as
+    /// key order. Trees opened through
+    /// [`VTree::named`](crate::VTree::named) are copied as
     /// versioned trees; other named trees are copied byte for byte.
     ///
     /// No transaction may be running, and this handle refuses new ones
