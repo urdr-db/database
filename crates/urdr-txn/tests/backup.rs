@@ -1,7 +1,8 @@
 //! Backup tests (decision `database-backup`): a backup holds exactly the
 //! records committed when it began, opens as a database of its own, and
 //! never replaces the database it was copied from; the database goes on
-//! taking writes afterwards, and a crash during a backup changes nothing.
+//! taking writes while it is copied and afterwards, and a crash during a
+//! backup changes nothing.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::collections::BTreeMap;
@@ -9,7 +10,7 @@ use std::path::Path;
 
 use urdr_bufmgr::BufferConfig;
 use urdr_sim::{FaultConfig, Runner, Sim, SimFs, SimHandle};
-use urdr_txn::{COMPACT_MOVING, COMPACT_READY, Database, DbConfig, TxnError, VTree};
+use urdr_txn::{COMPACT_MOVING, COMPACT_READY, CopyWriter, Database, DbConfig, TxnError, VTree};
 use urdr_wal::WalConfig;
 
 const DIR: &str = "/db";
@@ -151,8 +152,10 @@ fn a_backup_holds_the_data_as_it_was_and_the_database_goes_on() {
     .unwrap();
 }
 
+/// A backup needs no transaction to end: one that is still open, or was
+/// dropped without an end, is not in it, whatever becomes of it later.
 #[test]
-fn a_backup_waits_for_running_transactions() {
+fn a_backup_leaves_out_what_was_not_committed() {
     let sim = Sim::new(12);
     let fs = sim.fs();
     let h = sim.handle();
@@ -160,23 +163,26 @@ fn a_backup_waits_for_running_transactions() {
         let db = Database::create(&fs, Path::new(DIR), ID, config())
             .await
             .unwrap();
-        fill(&db, &h, 5).await;
-        let w = db.begin().await.unwrap();
-        assert!(matches!(
-            db.backup_into(&fs, Path::new(BACKUP), config()).await,
-            Err(TxnError::Busy(_))
-        ));
+        fill(&db, &h, 20).await;
+        let want = contents(&db).await;
         let a = VTree::named(&db, "a").await.unwrap();
+        let old = want["a"].keys().next().unwrap().clone();
+        let w = db.begin().await.unwrap();
         a.put(&w, b"k", b"v").await.unwrap();
-        w.commit().await.unwrap();
+        a.put(&w, &old, b"changed").await.unwrap();
+        let dropped = db.begin().await.unwrap();
+        a.put(&dropped, b"dropped", b"v").await.unwrap();
+        drop(dropped);
         db.backup_into(&fs, Path::new(BACKUP), config())
             .await
             .unwrap();
+        w.commit().await.unwrap();
+        let now = contents(&db).await;
+        assert_eq!(now["a"][&old], b"changed");
         // Backups may follow each other, and compaction after them.
         db.backup_into(&fs, Path::new("/backups/two"), config())
             .await
             .unwrap();
-        db.begin().await.unwrap().commit().await.unwrap();
         db.compact_into(&fs, Path::new("/db/compact"), config())
             .await
             .unwrap();
@@ -185,8 +191,153 @@ fn a_backup_waits_for_running_transactions() {
                 .await,
             Err(TxnError::Retired)
         ));
+        drop(db);
+        for (dir, want) in [(BACKUP, want), ("/backups/two", now)] {
+            let backup = Database::open(&fs, Path::new(dir), config()).await.unwrap();
+            assert_eq!(contents(&backup).await, want, "{dir}");
+        }
     })
     .unwrap();
+}
+
+/// While a copy is read, nothing may change records under its snapshot:
+/// no rebuild and no compaction. Both work again once it is dropped.
+#[test]
+fn a_copy_holds_off_rebuilds_and_compactions() {
+    let sim = Sim::new(13);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let db = Database::create(&fs, Path::new(DIR), ID, config())
+            .await
+            .unwrap();
+        fill(&db, &h, 5).await;
+        let a = VTree::named(&db, "a").await.unwrap();
+        let one = db.begin_copy().await.unwrap();
+        let two = db.begin_copy().await.unwrap();
+        drop(one);
+        assert!(db.is_copying());
+        assert!(matches!(a.rebuild(&db).await, Err(TxnError::Busy(_))));
+        assert!(matches!(db.check_idle().await, Err(TxnError::Busy(_))));
+        assert!(matches!(
+            db.compact_into(&fs, Path::new("/db/compact"), config())
+                .await,
+            Err(TxnError::Busy(_))
+        ));
+        drop(two);
+        assert!(!db.is_copying());
+        let rebuild = a.rebuild(&db).await.unwrap();
+        assert!(matches!(db.begin_copy().await, Err(TxnError::Busy(_))));
+        assert!(!db.is_copying());
+        drop(rebuild);
+        db.compact_into(&fs, Path::new("/db/compact"), config())
+            .await
+            .unwrap();
+    })
+    .unwrap();
+}
+
+/// Writers, checkpoints and garbage collection go on while the copy is
+/// read in small pieces and written by a task of its own. The backup holds
+/// exactly the moment it began.
+#[test]
+fn a_backup_beside_writers_holds_the_moment_it_began() {
+    Runner::new("txn-backup-writers").run(|sim| {
+        let fs = sim.fs();
+        let h = sim.handle();
+        h.block_on(async {
+            let db = Database::create(&fs, Path::new(DIR), ID, config())
+                .await
+                .unwrap();
+            fill(&db, &h, 40).await;
+            // A transaction begun before the backup, ended during it.
+            let a = VTree::named(&db, "a").await.unwrap();
+            let open = db.begin().await.unwrap();
+            a.put(&open, &7u32.to_be_bytes(), b"open").await.unwrap();
+
+            let want = contents(&db).await;
+            let mut reader = db.begin_copy().await.unwrap();
+            let mut writer = CopyWriter::create(
+                &fs,
+                Path::new(BACKUP),
+                reader.database_id(),
+                reader.pages(),
+                config(),
+            )
+            .await
+            .unwrap();
+            let others = {
+                let (db, h2) = (db.clone(), h.clone());
+                h.spawn(async move { fill_beside(&db, &h2, 30).await })
+            };
+            let mut open = Some(open);
+            let bytes = 1 + h.random_below(4000) as usize;
+            while let Some(piece) = reader.next(bytes).await.unwrap() {
+                if h.random_chance(0.1) {
+                    if let Some(w) = open.take() {
+                        w.commit().await.unwrap();
+                    }
+                }
+                writer.add(piece).await.unwrap();
+                h.sleep(std::time::Duration::from_micros(h.random_below(300)))
+                    .await;
+            }
+            drop(reader);
+            let stats = writer.finish().await.unwrap();
+            others.await;
+            drop(open);
+            let records: usize = want.values().map(BTreeMap::len).sum();
+            assert_eq!(stats.records, records as u64);
+            let backup = Database::open(&fs, Path::new(BACKUP), config())
+                .await
+                .unwrap();
+            assert_eq!(contents(&backup).await, want);
+            // What the copy held back is collected once it is gone.
+            db.begin().await.unwrap().commit().await.unwrap();
+            assert!(db.collect_garbage().await.unwrap().undo_pages_left <= 1);
+        })
+        .map_err(|e| e.to_string())
+    });
+}
+
+/// Transactions that may meet the locks of others: a write that conflicts
+/// gives its transaction up.
+async fn fill_beside(db: &Database<SimFs>, h: &SimHandle, rounds: u32) {
+    let a = VTree::named(db, "a").await.unwrap();
+    let b = VTree::named(db, "b").await.unwrap();
+    let raw = db.named_tree("raw").await.unwrap();
+    for round in 0..rounds {
+        let w = db.begin().await.unwrap();
+        let mut conflict = false;
+        for _ in 0..30 {
+            let k = (h.random_below(700) as u32).to_be_bytes();
+            let tree = if h.random_chance(0.7) { a } else { b };
+            let r = if h.random_chance(0.3) {
+                tree.delete(&w, &k).await.map(|_| ())
+            } else {
+                tree.put(&w, &k, &vec![0xEE; 150]).await
+            };
+            match r {
+                Ok(()) => {}
+                Err(TxnError::WriteConflict) => {
+                    conflict = true;
+                    break;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        if conflict || h.random_chance(0.2) {
+            w.abort().await.unwrap();
+        } else {
+            w.commit().await.unwrap();
+        }
+        raw.put(db.trees(), &round.to_be_bytes(), b"later")
+            .await
+            .unwrap();
+        if round % 7 == 6 {
+            db.checkpoint().await.unwrap();
+        }
+    }
 }
 
 /// Crash suite: a crash at a random moment of a backup drops, tears and

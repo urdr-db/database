@@ -5,8 +5,8 @@ Taken on 20 Nov 2026, for work package P1-27.
 **Form and place.** A backup is a packed copy of one database's newest
 committed data, taken at one moment: the same copy compaction makes
 (decision 77), written into the server's own `backups/` folder in the data
-directory instead of being swapped in. Writes to the database wait while
-the copy is made; reads go on. A backup survives a drop of its database
+directory instead of being swapped in. Writes to the database waited while
+the copy was made; since decision `copy-in-pieces` they go on. A backup survives a drop of its database
 and stays until it is deleted. Chosen over streaming the copy to the
 client (more protocol work and large transfers, for a first version) and
 over exporting every document as XML (portable and readable, but a

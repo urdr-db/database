@@ -1135,8 +1135,8 @@ message BuildValueIndexes {
 // `database-backup`). Each request below is answered with exactly one Error
 // frame or the answer given in its comment.
 
-// Backs up a database. Writes to the database wait while the copy is made;
-// reads go on. Needs `manage` on the database. Answered with
+// Backs up a database, as it was when the backup began; reads and writes
+// go on while the copy is made. Needs `manage` on the database. Answered with
 // DatabaseBackedUp.
 message BackupDatabase {
   string name = 1;

@@ -74,6 +74,25 @@ impl Version {
         Ok(Self { value: b, ..head })
     }
 
+    /// The writer of the stored record `b`, or `None` for a settled one.
+    pub(crate) fn writer_of(b: &[u8]) -> Result<Option<u64>> {
+        if b.first() == Some(&FLAG_SETTLED) {
+            return Ok(None);
+        }
+        Self::decode(&b[..VERSION_HEADER.min(b.len())]).map(|v| Some(v.writer))
+    }
+
+    /// The stored record `b`, which is not settled yet, as a settled one:
+    /// the same value without its history. `None` if it is a deletion.
+    pub(crate) fn settle(mut b: Vec<u8>) -> Option<Vec<u8>> {
+        if b.first().is_none_or(|f| f & FLAG_TOMBSTONE != 0) {
+            return None;
+        }
+        b.drain(..VERSION_HEADER - 1);
+        b[0] = FLAG_SETTLED;
+        Some(b)
+    }
+
     pub(crate) fn decode(b: &[u8]) -> Result<Self> {
         if b.first() == Some(&FLAG_SETTLED) {
             return Ok(Self {
@@ -462,7 +481,7 @@ pub fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Follows the version chain from `v` to the version `snapshot` sees.
-async fn resolve<F: Fs + Clone>(
+pub(crate) async fn resolve<F: Fs + Clone>(
     db: &Database<F>,
     snapshot: &Snapshot,
     mut v: Version,

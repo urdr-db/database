@@ -89,6 +89,9 @@ pub(crate) struct Ctx {
     /// Snapshots pinned for queries that read documents late (decision
     /// `late-reads`).
     pub(crate) pins: crate::late::Pins,
+    /// Copies of the database being read for backups (decision
+    /// `copy-in-pieces`).
+    pub(crate) copies: crate::copies::OpenCopies,
 }
 
 /// A future that runs on a database thread.
@@ -212,9 +215,13 @@ impl Worker {
                     // waits for them, and new reads meanwhile leave none
                     // open (decision `caller-thread-decode`). So it does
                     // for queries that read their collections as they come
-                    // to them (decision `collection-pieces`).
-                    ctx.doc_reads.hold(!waiting.is_empty());
+                    // to them (decision `collection-pieces`), and for
+                    // backups (decision `copy-in-pieces`). Those can take
+                    // minutes, so reads go on in batches beside them.
+                    let copied = !ctx.copies.is_empty();
+                    ctx.doc_reads.hold(!waiting.is_empty() && !copied);
                     if !waiting.is_empty()
+                        && !copied
                         && ctx.doc_reads.is_empty()
                         && ctx.pins.none_for(PinFor::Pieces)
                         && ctx.pins.none_for(PinFor::Results)
@@ -300,6 +307,22 @@ impl Worker {
         T: Send + 'static,
         F: for<'a> FnOnce(&'a Ctx) -> LocalFuture<'a, Result<T, EngineError>> + Send + 'static,
     {
+        self.ask(f)?
+            .recv()
+            .unwrap_or_else(|_| Err(storage_error("the database thread stopped")))
+    }
+
+    /// Hands `f` to the database thread, like [`call`](Self::call), but
+    /// does not wait: the result comes through the channel, which closes
+    /// without one if the thread stops first.
+    pub(crate) fn ask<T, F>(
+        &self,
+        f: F,
+    ) -> Result<mpsc::Receiver<Result<T, EngineError>>, EngineError>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(&'a Ctx) -> LocalFuture<'a, Result<T, EngineError>> + Send + 'static,
+    {
         let (tx, rx) = mpsc::sync_channel(1);
         let job: Job = Box::new(move |ctx| {
             Box::pin(async move {
@@ -307,8 +330,7 @@ impl Worker {
             })
         });
         self.send(Msg::Job(job))?;
-        rx.recv()
-            .unwrap_or_else(|_| Err(storage_error("the database thread stopped")))
+        Ok(rx)
     }
 
     /// Compacts the database between jobs and waits until the copy is
@@ -415,6 +437,7 @@ async fn open_database(
         reads: crate::stored_stream::OpenReads::default(),
         doc_reads: crate::doc_reads::OpenDocReads::default(),
         pins: crate::late::Pins::default(),
+        copies: crate::copies::OpenCopies::default(),
     })
 }
 

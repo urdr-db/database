@@ -50,7 +50,7 @@ backup is named by its database and its id.
 
 | Action | Who may do it | What happens |
 | --- | --- | --- |
-| Back up a database | `manage` on the database | Writes to that database wait while the copy is made; queries go on. When it answers, the backup is safely on disk. A failed backup leaves nothing behind. Cancelling does not stop a backup once it has started. |
+| Back up a database | `manage` on the database | Queries and changes go on while the copy is made, a little more slowly; the backup holds the database as it was when it began. When it answers, the backup is safely on disk. A failed backup leaves nothing behind. Cancelling does not stop a backup once it has started. |
 | List backups | anyone | an administrator sees every backup; anyone else sees the backups of the databases they may manage now. You can list one database's backups only. |
 | Restore a backup | the `admin` role | Creates a **new** database from the backup, as it was when the copy was taken. The name must be free (`urdr:RES0002` otherwise). |
 | Delete a backup | the `admin` role | Removes the backup's files. |
@@ -112,8 +112,8 @@ folder holds a week of nights. Backups made by hand (`\backup`, Studio)
 are never deleted by the schedule, nor counted. `databases = ["dict"]`
 backs up only the databases named.
 
-- Writes to a database wait while it is copied, as with any backup;
-  queries go on. Choose a quiet time with `at`.
+- Queries and changes go on while a database is copied, as with any
+  backup, but somewhat more slowly. Choose a quiet time with `at`.
 - Each scheduled backup is an ordinary backup: `\backups` lists it, and
   it is restored like any other.
 - Each run is written to the server's diagnostic log
