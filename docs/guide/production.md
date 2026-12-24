@@ -224,6 +224,24 @@ another urdr server or upgrade" and changes nothing. If you see that
 message after a restart, the old server is still closing its databases:
 wait until it has ended and start again.
 
+### When a database cannot be opened
+
+One broken database does not keep the server from starting. If its files
+are damaged or its disk is full, the others work as usual, the server's
+log has an `ERROR` line with the reason, and requests to that database
+fail with `urdr:STOR0001`. The server leaves its files as they are.
+
+| What happened | What the server does | What you do |
+| --- | --- | --- |
+| It could not be opened | Tries again when a request comes, at most every 30 seconds | Remove the cause the log names. If the files are damaged, drop the database and [restore a backup](backups.md) under its name. |
+| Its disk was full while it ran | Refuses changes, still answers queries, and takes changes again by itself once there is room | [Make room](compaction.md#when-the-disk-gets-full). The log says how much is needed. No restart. |
+| Its disk failed in another way while it ran | Refuses changes until a restart, still answers queries | Check the disk, then restart the server. |
+
+Everything that was confirmed before is safe, unless the disk itself lost
+it. The metric `urdr_database_writable` is 0 in all three cases, so you can be
+told ([Monitoring](monitoring.md)). One case does stop the start: a
+database that needs [`urdr upgrade`](upgrading.md).
+
 ## A certificate browsers trust
 
 ### What a certificate is for

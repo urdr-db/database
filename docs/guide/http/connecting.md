@@ -44,7 +44,8 @@ and [Rust](../rust/connecting.md) clients can do more, and some things
 only they can do:
 
 - **streaming** a large result item by item, and **cancelling** a
-  running query (over HTTP the whole answer is made before it is sent);
+  running query while keeping the connection (over HTTP the whole answer
+  is made before it is sent, and closing the connection stops the query);
 - **explain**, which shows how a query would run;
 - **indexes**, **users and grants**, **backups**, **compaction** and the
   server's log (do these with `urdr shell` or a client);

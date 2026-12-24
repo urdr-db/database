@@ -55,6 +55,12 @@ backup is named by its database and its id.
 | Restore a backup | the `admin` role | Creates a **new** database from the backup, as it was when the copy was taken. The name must be free (`urdr:RES0002` otherwise). |
 | Delete a backup | the `admin` role | Removes the backup's files. |
 
+**What waits for what.** A compaction and an index build at the end of an
+import wait until the backups running on that database have ended.
+Restoring, creating or dropping one database does not hold up the others.
+Stopping the server, or dropping the database, ends a running backup with
+an error, and nothing of it is left.
+
 **Restore never overwrites.** To put a backup in place of a database,
 drop the database first, then restore under its name. This is on purpose,
 so that one wrong call cannot wipe current data.
