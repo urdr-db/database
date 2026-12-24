@@ -18,8 +18,8 @@ still arrive at once, outside the schedule, and `cargo deny` and
 
 These pull requests run CI like any other and skip only the changelog
 fragment check. A Rust update that needs a newer Rust than the minimum
-fails the MSRV job. The pinned `dtolnay/rust-toolchain` release is left
-out (decision `rust-toolchain-pin`).
+fails the MSRV job. The pinned Rust release moves by hand (decision
+`rust-toolchain-pin`).
 
 Before this, updates were made by hand when needed, so they piled up
 into large, risky jumps.

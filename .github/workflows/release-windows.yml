@@ -100,7 +100,7 @@ jobs:
         with:
           ref: ${{ needs.what.outputs.ref }}
       - uses: ./.github/actions/windows-build
-      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: ./.github/actions/rust
         with:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -141,7 +141,7 @@ jobs:
         with:
           ref: ${{ needs.what.outputs.ref }}
       - uses: ./.github/actions/windows-build
-      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: ./.github/actions/rust
         with:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

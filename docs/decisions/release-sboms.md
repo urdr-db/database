@@ -18,10 +18,8 @@ part II, items 1 and 7).
   repository by its full commit hash, with the version in a comment, so a
   moved or hijacked tag cannot change what runs in jobs that hold secrets
   or write access (finding L6 of the security reviews). Dependabot keeps
-  them current. `dtolnay/rust-toolchain` keeps its version name, which
-  `scripts/rust-toolchain.py` checks against `rust-toolchain.toml`
-  (decision `rust-toolchain-pin`); pinning it too means changing that
-  script, and is left for later.
+  them current. Rust comes from the runner's own rustup
+  (`.github/actions/rust`), not from an outside action.
 
 Not yet: signed checksums or build attestations, and SBOMs for the desktop
 app. GitHub's artifact attestations need a public repository on this plan.

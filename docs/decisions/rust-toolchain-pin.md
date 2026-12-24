@@ -8,8 +8,9 @@ clippy warnings treated as errors, a new Rust release every six weeks
 could turn every open pull request red at once; now the toolchain moves
 only in a pull request that bumps it with
 `python3 scripts/rust-toolchain.py bump <version>` and fixes what the new
-release reports. The lint job runs `scripts/rust-toolchain.py check`, so
-the workflows cannot drift from the file.
+release reports. The workflows read the version from the file, through
+`.github/actions/rust` (until 22 Dec 2026 they repeated it in an outside
+action's name, and a script kept the two equal).
 
 The minimum supported Rust (`rust-version` in `Cargo.toml`) rises from
 1.88 (decision 31) to 1.95. The MSRV job had installed 1.88, but the
