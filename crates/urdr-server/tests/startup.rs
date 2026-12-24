@@ -312,8 +312,8 @@ fn serve_with_an_explicit_configuration_file() {
         &["--config", config.to_str().unwrap()],
     );
     served.wait_listening(listen);
+    served.wait_logged("query limits: memory none");
     let log = served.log();
-    assert!(log.contains("query limits: memory none"), "{log}");
     // The memory all queries share is said too, and that one query
     // without a limit of its own can take all of it.
     assert!(log.contains("for all together"), "{log}");
@@ -428,6 +428,7 @@ fn serve_starts_beside_a_damaged_database() {
         ],
     );
     served.wait_listening(listen);
+    served.wait_logged(&format!("metrics: http://{metrics}/metrics"));
     let log = served.log();
     assert!(
         log.contains("ERROR database broken is unavailable"),
@@ -545,17 +546,11 @@ listen = "{metrics}"
     .unwrap();
     let mut served = Served::start(&data, dir.path().join("server.log"), &[]);
     served.wait_listening(listen);
-    let log = served.log();
-    assert!(
-        log.contains(&format!("backups: kept in {}", data.join("nas").display())),
-        "{log}"
-    );
-    assert!(
-        log.contains(&format!(
-            "backups: missing every 24 h, the first at {at}, keeping 3 scheduled ones of each"
-        )),
-        "{log}"
-    );
+    served.wait_logged(&format!("backups: kept in {}", data.join("nas").display()));
+    served.wait_logged(&format!(
+        "backups: missing every 24 h, the first at {at}, keeping 3 scheduled ones of each"
+    ));
+    served.wait_logged(&format!("metrics: http://{metrics}/metrics"));
     // The first run: a database that does not exist fails, and says so.
     let start = Instant::now();
     while !served.log().contains("scheduled backup of missing failed") {

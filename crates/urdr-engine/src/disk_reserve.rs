@@ -78,7 +78,13 @@ impl DiskReserve {
         if self.bytes == 0 {
             return Ok(());
         }
-        let Some(free) = free_space(dir) else {
+        self.check_free(dir, free_space(dir), adding)
+    }
+
+    /// [`check`](Self::check) with `free` bytes free, or `None` if the
+    /// system does not say.
+    fn check_free(&self, dir: &Path, free: Option<u64>, adding: u64) -> Result<(), EngineError> {
+        let Some(free) = free else {
             return Ok(());
         };
         self.note(dir, free);
@@ -193,8 +199,9 @@ mod tests {
 
         DiskReserve::new(0).check(dir.path(), u64::MAX).unwrap();
         // Nothing is refused because the system does not answer.
-        let missing = dir.path().join("missing");
-        DiskReserve::new(u64::MAX).check(&missing, 0).unwrap();
+        let all = DiskReserve::new(u64::MAX);
+        all.check(dir.path(), 0).unwrap_err();
+        all.check_free(dir.path(), None, 0).unwrap();
     }
 
     #[test]
