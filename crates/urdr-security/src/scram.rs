@@ -25,6 +25,7 @@
 //! (RFC 4013) is not applied yet, so a non-ASCII password must be typed in
 //! the same Unicode normalization form every time.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use base64::Engine as _;
@@ -192,6 +193,10 @@ impl ScramCredential {
         self.iterations
     }
 
+    pub(crate) fn shape(&self) -> Shape {
+        (self.iterations, self.salt.len())
+    }
+
     /// The salt.
     pub fn salt(&self) -> &[u8] {
         &self.salt
@@ -229,7 +234,7 @@ fn decode_key(text: &str) -> Result<[u8; 32], ScramError> {
         .ok_or(ScramError::BadCredential)
 }
 
-/// Channel binding the server can offer for this connection.
+/// Channel binding of a connection, as one side of the login sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChannelBinding {
     /// No channel binding available (plaintext or WebSocket without access
@@ -237,6 +242,10 @@ pub enum ChannelBinding {
     None,
     /// The 32-byte `tls-exporter` value of the connection's TLS session.
     TlsExporter(Vec<u8>),
+    /// Only for a client: it could bind, but the server did not offer
+    /// [`SCRAM_SHA_256_PLUS`]. It says so, and a server that did offer it
+    /// then knows that somebody in between took it off the list.
+    NotOffered,
 }
 
 /// Server side of one SCRAM exchange, waiting for the client-final message.
@@ -262,11 +271,10 @@ impl ScramServer {
     /// [`SCRAM_SHA_256_PLUS`]); `binding` is what this connection can
     /// offer, and `plus_offered` says whether the server advertised the
     /// `-PLUS` mechanism (a client that could bind but believes the server
-    /// cannot is then detected as a downgrade). `lookup` returns the user's
-    /// credential, or `None` if the user does not exist; in that case the
-    /// exchange continues with a fake credential and fails only at the end,
-    /// so the answer does not reveal whether the user exists. `fake_key` is
-    /// a server secret that keeps the fake salt stable per user name.
+    /// cannot is then detected as a downgrade). `lookup` returns what to
+    /// check the user against. For a user who does not exist that is a fake
+    /// credential, so the exchange fails only at the end and the answer
+    /// does not reveal whether the user exists.
     ///
     /// Returns the state and the server-first message to send.
     pub fn start(
@@ -274,8 +282,7 @@ impl ScramServer {
         client_first: &[u8],
         binding: &ChannelBinding,
         plus_offered: bool,
-        fake_key: &[u8],
-        lookup: impl FnOnce(&str) -> Option<ScramCredential>,
+        lookup: impl FnOnce(&str) -> LoginCredential,
     ) -> Result<(Self, Vec<u8>), ScramError> {
         let mut nonce = [0u8; NONCE_LEN];
         getrandom::fill(&mut nonce).map_err(|_| ScramError::Random)?;
@@ -284,7 +291,6 @@ impl ScramServer {
             client_first,
             binding,
             plus_offered,
-            fake_key,
             &B64.encode(nonce),
             lookup,
         )
@@ -297,9 +303,8 @@ impl ScramServer {
         client_first: &[u8],
         binding: &ChannelBinding,
         plus_offered: bool,
-        fake_key: &[u8],
         server_nonce: &str,
-        lookup: impl FnOnce(&str) -> Option<ScramCredential>,
+        lookup: impl FnOnce(&str) -> LoginCredential,
     ) -> Result<(Self, Vec<u8>), ScramError> {
         let plus = match mechanism {
             SCRAM_SHA_256 => false,
@@ -340,10 +345,7 @@ impl ScramServer {
             return Err(ScramError::Malformed("client nonce"));
         }
 
-        let (credential, known_user) = match lookup(&user) {
-            Some(c) => (c, true),
-            None => (fake_credential(fake_key, &user), false),
-        };
+        let LoginCredential { credential, known } = lookup(&user);
         let nonce = format!("{client_nonce}{server_nonce}");
         let server_first = format!(
             "r={nonce},s={},i={}",
@@ -353,7 +355,7 @@ impl ScramServer {
         let state = Self {
             user,
             credential,
-            known_user,
+            known_user: known,
             gs2_header: gs2_header.to_owned(),
             cbind_data,
             nonce,
@@ -437,7 +439,8 @@ impl ScramClient {
     ///
     /// With [`ChannelBinding::TlsExporter`] the client uses
     /// [`SCRAM_SHA_256_PLUS`]; with [`ChannelBinding::None`] it uses
-    /// [`SCRAM_SHA_256`] and says it does not support binding.
+    /// [`SCRAM_SHA_256`] and says it does not support binding, and with
+    /// [`ChannelBinding::NotOffered`] that it does but was not offered it.
     pub fn start(
         user: &str,
         password: &str,
@@ -462,6 +465,7 @@ impl ScramClient {
     ) -> (Self, Vec<u8>) {
         let (gs2_header, cbind_data) = match binding {
             ChannelBinding::None => ("n,,".to_owned(), Vec::new()),
+            ChannelBinding::NotOffered => ("y,,".to_owned(), Vec::new()),
             ChannelBinding::TlsExporter(data) => ("p=tls-exporter,,".to_owned(), data),
         };
         let bare = format!("n={},r={nonce}", encode_saslname(user));
@@ -613,40 +617,64 @@ fn is_nonce(nonce: &str) -> bool {
 /// authentication over TLS (decision 75), against a user's stored
 /// credential.
 ///
-/// `credential` is the user's credential, or `None` if the user does not
-/// exist; an unknown user is checked against the same fake credential a
-/// SCRAM login would use (`fake_key`), so the answer takes as long either
-/// way and does not reveal whether the user exists. The password is
-/// prepared as at a SCRAM login: its UTF-8 bytes, without SASLprep.
-pub fn verify_password(
-    credential: Option<&ScramCredential>,
-    user: &str,
-    password: &str,
-    fake_key: &[u8],
-) -> bool {
-    let fake;
-    let (credential, known) = match credential {
-        Some(c) => (c, true),
-        None => {
-            fake = fake_credential(fake_key, user);
-            (&fake, false)
-        }
-    };
+/// An unknown user is checked against the same fake credential a SCRAM
+/// login would use, so the answer takes as long either way and does not
+/// reveal whether the user exists. The password is prepared as at a SCRAM
+/// login: its UTF-8 bytes, without SASLprep.
+pub fn verify_password(login: &LoginCredential, password: &str) -> bool {
+    let LoginCredential { credential, known } = login;
     let salted = salted_password(password.as_bytes(), &credential.salt, credential.iterations);
     let stored_key = sha256(&hmac(&salted, b"Client Key"));
     let matches = constant_time_eq(&stored_key, &credential.stored_key);
-    matches && known
+    matches && *known
 }
 
-/// A stable, fake credential for an unknown user, so that the salt and
-/// iteration count look the same on every attempt.
-fn fake_credential(key: &[u8], user: &str) -> ScramCredential {
-    let digest = hmac(key, user.as_bytes());
-    ScramCredential {
-        iterations: DEFAULT_ITERATIONS,
-        salt: digest[..SALT_LEN].to_vec(),
-        stored_key: hmac(&digest, b"stored"),
-        server_key: hmac(&digest, b"server"),
+/// What a login shows of a credential before the password is checked: its
+/// iteration count and the length of its salt.
+pub(crate) type Shape = (u32, usize);
+
+/// What a login is checked against: a user's credential, or a fake one
+/// that never matches, for a name that no user has.
+#[derive(Clone, Debug)]
+pub struct LoginCredential {
+    credential: ScramCredential,
+    known: bool,
+}
+
+impl LoginCredential {
+    /// The credential of a user who exists.
+    pub fn known(credential: ScramCredential) -> Self {
+        Self {
+            credential,
+            known: true,
+        }
+    }
+
+    /// A fake credential for `user`, who does not exist. `key` is a server
+    /// secret that keeps it the same on every attempt. It looks like one of
+    /// `shapes`, those of the users who exist, or like a new user's if
+    /// there are none. Which one depends on the name and the key, and
+    /// changes only when a better match comes or its own goes.
+    pub(crate) fn unknown(key: &[u8], user: &str, shapes: &BTreeSet<Shape>) -> Self {
+        let digest = hmac(key, user.as_bytes());
+        let (iterations, salt_len) = shapes
+            .iter()
+            .copied()
+            .max_by_key(|(i, len)| hmac(&digest, format!("shape {i} {len}").as_bytes()))
+            .unwrap_or((DEFAULT_ITERATIONS, SALT_LEN));
+        let salt = (0u32..)
+            .flat_map(|block| hmac(&digest, format!("salt {block}").as_bytes()))
+            .take(salt_len)
+            .collect();
+        Self {
+            credential: ScramCredential {
+                iterations,
+                salt,
+                stored_key: hmac(&digest, b"stored"),
+                server_key: hmac(&digest, b"server"),
+            },
+            known: false,
+        }
     }
 }
 
@@ -683,20 +711,55 @@ mod tests {
     #[test]
     fn clear_text_passwords() {
         let c = ScramCredential::new("pencil and paper", 4096).unwrap();
-        assert!(verify_password(Some(&c), "user", "pencil and paper", b"k"));
-        assert!(!verify_password(Some(&c), "user", "pencil and pape", b"k"));
-        assert!(!verify_password(Some(&c), "user", "", b"k"));
+        let login = LoginCredential::known(c.clone());
+        assert!(verify_password(&login, "pencil and paper"));
+        assert!(!verify_password(&login, "pencil and pape"));
+        assert!(!verify_password(&login, ""));
         // A credential parsed back from its text form works the same.
         let parsed = ScramCredential::parse(&c.to_string()).unwrap();
-        assert!(verify_password(
-            Some(&parsed),
-            "user",
-            "pencil and paper",
-            b"k"
-        ));
+        let parsed = LoginCredential::known(parsed);
+        assert!(verify_password(&parsed, "pencil and paper"));
         // Unknown users never pass, whatever the password.
-        assert!(!verify_password(None, "user", "pencil and paper", b"k"));
-        assert!(!verify_password(None, "user", "", b""));
+        let shapes = BTreeSet::from([c.shape()]);
+        for key in [&b"k"[..], b""] {
+            let unknown = LoginCredential::unknown(key, "user", &shapes);
+            assert!(!verify_password(&unknown, "pencil and paper"));
+            assert!(!verify_password(&unknown, ""));
+        }
+    }
+
+    /// A fake credential must not stand out from the real ones, or it shows
+    /// which names exist.
+    #[test]
+    fn unknown_users_look_like_real_ones() {
+        let shape = |user: &str, shapes: &[Shape]| {
+            let shapes = shapes.iter().copied().collect();
+            LoginCredential::unknown(b"k", user, &shapes)
+                .credential
+                .shape()
+        };
+        let names: Vec<String> = (0..200).map(|i| format!("user{i}")).collect();
+        assert_eq!(shape("user", &[]), (DEFAULT_ITERATIONS, SALT_LEN));
+        let (a, b, c) = ((4096, 16), (600_000, 16), (600_000, 40));
+        let mut seen = BTreeSet::new();
+        for name in &names {
+            // The same on every attempt, and one that real users have.
+            let one = shape(name, &[a, b]);
+            assert_eq!(one, shape(name, &[a, b]));
+            assert_eq!(shape(name, &[c]), c);
+            seen.insert(one);
+            // Another user's credential changes it only to that one's.
+            let more = shape(name, &[a, b, c]);
+            assert!(more == one || more == c);
+        }
+        assert_eq!(seen, BTreeSet::from([a, b]));
+        // Two names do not share a salt.
+        let salt = |user| {
+            let fake = LoginCredential::unknown(b"k", user, &BTreeSet::from([c]));
+            fake.credential.salt
+        };
+        assert_ne!(salt("user1"), salt("user2"));
+        assert_ne!(salt("user1")[..8], salt("user1")[32..]);
     }
 
     // RFC 7677 section 3.
@@ -706,6 +769,14 @@ mod tests {
         "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
     const CLIENT_FINAL: &str = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=";
     const SERVER_FINAL: &str = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=";
+
+    fn lookup(user: &str) -> LoginCredential {
+        if user == "user" {
+            LoginCredential::known(rfc_credential())
+        } else {
+            LoginCredential::unknown(b"k", user, &BTreeSet::new())
+        }
+    }
 
     fn rfc_credential() -> ScramCredential {
         let salt = B64.decode("W22ZaJ0SNY7soEsUEjb6gQ==").unwrap();
@@ -723,9 +794,8 @@ mod tests {
             first,
             binding,
             plus_offered,
-            b"fake",
             SERVER_NONCE,
-            |u| (u == "user").then(rfc_credential),
+            lookup,
         )
     }
 
@@ -799,8 +869,7 @@ mod tests {
             &first,
             server_binding,
             plus_offered,
-            b"k",
-            |u| (u == "user").then(rfc_credential),
+            lookup,
         )?;
         let (verifier, last) = client.respond(&server_first)?;
         let server_final = state.finish(&last)?;
@@ -877,6 +946,17 @@ mod tests {
             true,
         );
         assert_eq!(err.err(), Some(ScramError::ChannelBinding));
+        // That is what our own client says when -PLUS was not on the list
+        // it got, and only then.
+        let tls = ChannelBinding::TlsExporter(vec![7; TLS_EXPORTER_LEN]);
+        let no = ChannelBinding::None;
+        let login = |client, server, offered| run("user", "pencil", client, server, offered);
+        assert_eq!(
+            login(ChannelBinding::NotOffered, &tls, true),
+            Err(ScramError::ChannelBinding)
+        );
+        login(ChannelBinding::NotOffered, &no, false).unwrap();
+        login(ChannelBinding::None, &tls, true).unwrap();
         // -PLUS without a binding flag.
         let err = server(
             SCRAM_SHA_256_PLUS,

@@ -31,7 +31,7 @@ use std::sync::{RwLock, RwLockReadGuard};
 
 use serde::{Deserialize, Serialize};
 
-use crate::scram::ScramCredential;
+use crate::scram::{LoginCredential, ScramCredential, Shape};
 use crate::users::ADMIN_USER;
 
 /// Name of the built-in role that allows everything.
@@ -368,6 +368,22 @@ struct State {
     version: u32,
     users: BTreeMap<String, UserEntry>,
     roles: BTreeMap<String, BTreeSet<Grant>>,
+    /// What the credentials of the users look like, which fake ones for
+    /// unknown users copy ([`State::note_shapes`]).
+    #[serde(skip)]
+    shapes: BTreeSet<Shape>,
+}
+
+impl State {
+    /// Sets `shapes` from the users and the administrator.
+    fn note_shapes(&mut self, admin: &ScramCredential) {
+        let users = self.users.values();
+        self.shapes = users
+            .filter_map(|u| ScramCredential::parse(&u.credential).ok())
+            .map(|c| c.shape())
+            .chain([admin.shape()])
+            .collect();
+    }
 }
 
 const FORMAT_VERSION: u32 = 1;
@@ -411,12 +427,14 @@ fn check_name(what: &str, name: &str) -> Result<(), AccessError> {
 impl AccessControl {
     /// Only the administrator, kept in memory. For embedding and tests.
     pub fn in_memory(admin: ScramCredential) -> Self {
+        let mut state = State {
+            version: FORMAT_VERSION,
+            ..State::default()
+        };
+        state.note_shapes(&admin);
         Self {
             admin,
-            state: RwLock::new(State {
-                version: FORMAT_VERSION,
-                ..State::default()
-            }),
+            state: RwLock::new(state),
             file: None,
         }
     }
@@ -424,7 +442,7 @@ impl AccessControl {
     /// Loads the state from `file`, or starts empty if it does not exist.
     /// Changes are saved to it.
     pub fn open(admin: ScramCredential, file: &Path) -> Result<Self, AccessError> {
-        let state = match fs::read(file) {
+        let mut state = match fs::read(file) {
             Ok(bytes) => {
                 let state: State = serde_json::from_slice(&bytes).map_err(|e| {
                     AccessError::Storage(format!("{} is damaged: {e}", file.display()))
@@ -449,6 +467,7 @@ impl AccessControl {
                 )));
             }
         };
+        state.note_shapes(&admin);
         Ok(Self {
             admin,
             state: RwLock::new(state),
@@ -471,6 +490,7 @@ impl AccessControl {
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
         let mut next = guard.clone();
         change(&mut next)?;
+        next.note_shapes(&self.admin);
         if let Some(file) = &self.file {
             save(file, &next)?;
         }
@@ -486,6 +506,17 @@ impl AccessControl {
         let state = self.read();
         let entry = state.users.get(user)?;
         ScramCredential::parse(&entry.credential).ok()
+    }
+
+    /// What a login as `user` is checked against. If there is no such user
+    /// it is a fake credential that never matches and looks like those of
+    /// real users, so the login does not tell which names exist. `key` is a
+    /// server secret that keeps it the same for a name.
+    pub fn login_credential(&self, user: &str, key: &[u8]) -> LoginCredential {
+        match self.credential(user) {
+            Some(c) => LoginCredential::known(c),
+            None => LoginCredential::unknown(key, user, &self.read().shapes),
+        }
     }
 
     /// Whether `user` may do `action`.
@@ -914,6 +945,53 @@ mod tests {
         database: "dict",
         collection: "haller",
     };
+
+    /// Users whose credentials were made with other numbers do not stand out
+    /// from names nobody has.
+    #[test]
+    fn unknown_users_look_like_the_users_there_are() {
+        use crate::scram::{ChannelBinding, SCRAM_SHA_256, ScramServer};
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("access.json");
+        // The iteration count and the salt's length in the first answer.
+        let shown = |a: &AccessControl, user: &str| {
+            let first = format!("n,,n={user},r=abc");
+            let (_, answer) = ScramServer::start(
+                SCRAM_SHA_256,
+                first.as_bytes(),
+                &ChannelBinding::None,
+                false,
+                |u| a.login_credential(u, b"k"),
+            )
+            .unwrap();
+            let answer = String::from_utf8(answer).unwrap();
+            let fields: BTreeMap<_, _> = answer
+                .split(',')
+                .filter_map(|f| f.split_once('='))
+                .collect();
+            (fields["i"].to_owned(), fields["s"].len())
+        };
+        let unknown = |a: &AccessControl| -> BTreeSet<_> {
+            (0..100).map(|i| shown(a, &format!("nobody{i}"))).collect()
+        };
+
+        let a = AccessControl::open(cred("admin"), &file).unwrap();
+        let usual = shown(&a, ADMIN_USER);
+        assert_eq!(unknown(&a), BTreeSet::from([usual.clone()]));
+
+        let strong = ScramCredential::from_parts(50_000, &[1; 40], &[2; 32], &[3; 32]).unwrap();
+        a.create_user("eva", &strong).unwrap();
+        let both = BTreeSet::from([usual.clone(), shown(&a, "eva")]);
+        assert_eq!(both.len(), 2);
+        assert_eq!(unknown(&a), both);
+        let again = AccessControl::open(cred("admin"), &file).unwrap();
+        assert_eq!(unknown(&again), both);
+
+        a.drop_user("eva").unwrap();
+        assert_eq!(unknown(&a), BTreeSet::from([usual]));
+    }
 
     #[test]
     fn grants_cover_what_they_should() {

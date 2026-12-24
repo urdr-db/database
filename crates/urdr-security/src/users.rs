@@ -102,8 +102,7 @@ mod tests {
             &first,
             &ChannelBinding::None,
             false,
-            b"k",
-            |u| dir.credential(u),
+            |u| dir.login_credential(u, b"k"),
         )
         .unwrap();
         let (verifier, cf) = client.respond(&sf).unwrap();

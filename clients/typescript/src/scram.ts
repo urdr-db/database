@@ -125,21 +125,27 @@ export class ScramError extends Error {
 export class ScramClient {
   readonly mechanism: string;
   private readonly gs2Header: string;
+  private readonly channelBinding: Uint8Array | undefined;
   private readonly clientFirstBare: string;
   private expectedServerSignature?: Uint8Array;
 
   /**
    * @param channelBinding the 32-byte `tls-exporter` value of the TLS
    *   session, or `undefined` when there is none (plain SCRAM-SHA-256).
+   * @param offered whether the server offers SCRAM-SHA-256-PLUS. If it does
+   *   not and there is a value, the client says so, and a server that did
+   *   offer it then knows that somebody in between took it off the list.
    */
   constructor(
     user: string,
     private readonly password: string,
-    private readonly channelBinding: Uint8Array | undefined,
+    channelBinding: Uint8Array | undefined,
     private readonly clientNonce: string = randomNonce(),
+    offered = true,
   ) {
-    this.mechanism = channelBinding ? SCRAM_SHA_256_PLUS : SCRAM_SHA_256;
-    this.gs2Header = channelBinding ? "p=tls-exporter,," : "n,,";
+    this.channelBinding = offered ? channelBinding : undefined;
+    this.mechanism = this.channelBinding ? SCRAM_SHA_256_PLUS : SCRAM_SHA_256;
+    this.gs2Header = this.channelBinding ? "p=tls-exporter,," : channelBinding ? "y,," : "n,,";
     this.clientFirstBare = `n=${saslName(user)},r=${clientNonce}`;
   }
 

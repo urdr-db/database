@@ -697,8 +697,7 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
                 &start.initial_response,
                 binding,
                 mechanisms.iter().any(|m| m == SCRAM_SHA_256_PLUS),
-                &shared.login_secret,
-                |u| shared.users.credential(u),
+                |u| shared.users.login_credential(u, &shared.login_secret),
             )
             .map_err(|e| match e {
                 scram::ScramError::Random => {
