@@ -110,7 +110,8 @@ document of several GB prefer keys that look only down, such as
 
 Building the index at the end pauses every write to the whole database,
 not just the collection being imported, like a shop closing its doors
-while it restocks one shelf. So it needs `manage` on the database, the
+while it restocks one shelf. If a backup of the database is running, the
+build waits for it to end first. It needs `manage` on the database, the
 same right compacting needs; `write` on the collection is enough only to
 turn the index off and store documents. An import by a user without
 `manage` keeps the index entry by entry (engine), or leaves the build to

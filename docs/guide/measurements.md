@@ -17,9 +17,9 @@ bigger than its files: they are extra copies of your data, sorted for fast
 lookup. 3× buys automatic indexing of every path and value plus a
 full-text index.
 
-The last nightly run, 100 MB of dictionary XML (night of 30 Nov 2026,
-commit `4ea8c0a`), measured **3.24×** after compaction (323.7 MB for
-100.0 MB of XML), the same as on 29 Nov (commit `381a044`), 28 Nov
+The last run, 100 MB of dictionary XML (23 Dec 2026, commit `e86bd2c`),
+measured **3.24×** after compaction (323.7 MB for 100.0 MB of XML), the
+same as on 30 Nov (commit `4ea8c0a`), 29 Nov (commit `381a044`), 28 Nov
 (commit `ddeccc6`), 27 Nov (commit `56c25e4`) and 26 Nov (commit
 `7a1f8f3`) to the byte, in every part. It was 3.23× on 25 Nov (commit `1aca5c2`) and 3.13× on 24 Nov
 (commit `58b5dd7`). The 0.01× from 25 to 26 Nov is the full-text index,
@@ -29,7 +29,7 @@ of 16 KiB, which makes lookups that read part of a document 10 to 40%
 faster for about 3% more disk (decision `chunk-size`), and the full-text
 index keeps pairs of common words as one entry (decision
 `fulltext-common-pairs`). Before compaction the 100 MB database was
-3.81× on 26 to 30 Nov, 3.41× on 25 Nov and 6.0× on 24 Nov; compaction
+3.81× on 23 Dec and on 26 to 30 Nov, 3.41× on 25 Nov and 6.0× on 24 Nov; compaction
 takes it back to the same size either way. Since 25 Nov the benchmark
 loads the way `urdr import` does, building the indexes once at the end
 ([bulk imports](indexes.md#bulk-imports-building-the-value-index-at-the-end)),
@@ -44,7 +44,7 @@ compaction the 1 GB database was 3.24×.
 
 Where the space goes, per part, as a multiple of the XML size:
 
-| Part | 100 MB, 30 Nov 2026 (`4ea8c0a`) | 100 MB, 29 Nov 2026 (`381a044`) | 1 GB, 29 Nov 2026 (`381a044`) | 1 GB, 22 Nov 2026 (`1fb86af`) | Decision |
+| Part | 100 MB, 23 Dec 2026 (`e86bd2c`) | 100 MB, 30 Nov 2026 (`4ea8c0a`) | 1 GB, 29 Nov 2026 (`381a044`) | 1 GB, 22 Nov 2026 (`1fb86af`) | Decision |
 | --- | --- | --- | --- | --- | --- |
 | Documents | 0.65× | 0.65× | 0.65× | 0.57× | `chunk-size` |
 | Path index | 0.13× | 0.13× | 0.13× | 0.13× | `path-index-lists` |
@@ -86,53 +86,47 @@ hides.
 Also: on the real najdislovo.cz queries, Urdr's median and p95 must be no
 worse than the current MySQL site's.
 
-Last nightly (100 MB, night of 30 Nov 2026, commit `4ea8c0a`, shared CI
-runner with 2 cores of an AMD EPYC 7763 and 7.9 GB of memory, 1,000
-samples each), with the night before (commit `381a044`, on an AMD EPYC
-9V74 runner with 2 cores and 7.9 GB), the weekly 1 GB run of that
-commit (on an AMD EPYC 7763 runner with 2 cores and 7.9 GB) and the
-first 1 GB run:
+Last run (100 MB, 23 Dec 2026, commit `e86bd2c`, shared CI runner with
+4 cores of an AMD EPYC 7763 and 16 GB of memory, 1,000 samples each),
+with the last nightly run (30 Nov 2026, commit `4ea8c0a`, the same CPU
+but 2 cores and 7.9 GB), the last 1 GB run (29 Nov 2026, commit
+`381a044`, also 2 cores and 7.9 GB) and the first 1 GB run:
 
-| Lookup | p99, 100 MB, 30 Nov (`4ea8c0a`) | p99, 100 MB, 29 Nov (`381a044`) | p99, 1 GB, 29 Nov (`381a044`) | p99, 1 GB, 22 Nov (`1fb86af`) | Target |
+| Lookup | p99, 100 MB, 23 Dec (`e86bd2c`) | p99, 100 MB, 30 Nov (`4ea8c0a`) | p99, 1 GB, 29 Nov (`381a044`) | p99, 1 GB, 22 Nov (`1fb86af`) | Target |
 | --- | --- | --- | --- | --- | --- |
-| Exact lemma | 0.06 ms | 0.05 ms | 0.07 ms | 0.14 ms | 5 ms |
-| Lemma prefix, first 50 | 3.1 ms | 2.1 ms | 3.4 ms | 3.8 ms | 20 ms |
-| Undeclared path | 0.06 ms | 0.04 ms | 0.07 ms | 0.15 ms | 50 ms |
-| Full-text phrase, top 20 with snippets | 2.4 ms | 1.9 ms | 13.8 ms | 17.6 ms | 50 ms |
-| Full-text proximity (`NEAR/5`), top 20 with snippets | 4.6 ms | 4.1 ms | 28.5 ms | not measured yet | 50 ms |
-| Full-text fuzzy word, top 20 with snippets | 23.5 ms | 18.9 ms | 34.0 ms | not measured yet | 100 ms |
+| Exact lemma | 0.06 ms | 0.06 ms | 0.07 ms | 0.14 ms | 5 ms |
+| Lemma prefix, first 50 | 2.3 ms | 3.1 ms | 3.4 ms | 3.8 ms | 20 ms |
+| Undeclared path | 0.05 ms | 0.06 ms | 0.07 ms | 0.15 ms | 50 ms |
+| Full-text phrase, top 20 with snippets | 2.3 ms | 2.4 ms | 13.8 ms | 17.6 ms | 50 ms |
+| Full-text proximity (`NEAR/5`), top 20 with snippets | 4.1 ms | 4.6 ms | 28.5 ms | not measured yet | 50 ms |
+| Full-text fuzzy word, top 20 with snippets | 20.2 ms | 23.5 ms | 34.0 ms | not measured yet | 100 ms |
 
 Every lookup meets its target at both sizes, by a wide margin. At
-100 MB every lookup took 14 to 46% longer on 30 Nov than the night
-before, and the medians moved about as much (prefix 1.66 to 2.17 ms, fuzzy
-7.2 to 9.6 ms). Nothing that merged in between changes the query or index code the
-benchmark runs; the 30 Nov run was on an AMD EPYC 7763, the 29 Nov run
-on a 9V74, so this is the runner's CPU, not Urdr. At 1 GB the phrase search is
+100 MB every lookup was 5 to 25% faster at p99 on 23 Dec than on 30 Nov, and
+the medians were 5 to 13% faster. The runner had twice the cores and
+memory this time, so part or all of that may be the machine, not Urdr.
+At 1 GB the phrase search is
 faster than on 22 Nov (17.6 to 13.8 ms) and the exact and path lookups
 take half the time (the 22 Nov runner's CPU was not recorded, so part of that may be the machine); proximity and fuzzy search are measured at 1 GB for
 the first time.
 
-The 30 Nov 100 MB run loaded the 100 MB in 16 s and its memory peaked at
-491 MB, as on the nights before. Two numbers that had grown on 28 and
-29 Nov are back where they were on 26 and 27 Nov:
+The 23 Dec run loaded the 100 MB in 10 s (16 s on 30 Nov) and compacted
+the database in 1.5 s (1.8 s). Its memory peaked at 502 MB (491 MB).
+**Storing one more 171 KB file** afterwards, with every index updated at
+once as when a user saves a document, took 50 ms at the median and 87 ms
+at most (8 files), against 57 ms and 83 ms. The load builds its indexes on
+as many threads as the machine runs at once, so here too the larger
+runner helps.
 
-- **Compaction** took 1.8 s, against 4.7 s on 29 Nov, 3.9 s on 28 Nov
-  and 1.8 s on 26 and 27 Nov.
-- **Storing one more 171 KB file** afterwards, with every index updated
-  at once as when a user saves a document, took 57 ms at the median and
-  83 ms at most (8 files), against 172 ms and 368 ms on 29 Nov,
-  202 ms and 374 ms on 28 Nov, and 56 ms and 83 ms on 27 Nov.
-
-The 28 and 29 Nov runs were on an AMD EPYC 9V74, the others on a 7763.
-So the runner explains both: on the 9V74 lookups are faster but
-compaction and storing a file are slower, and Urdr itself did not get
-slower there. Since 25 Nov the benchmark defers the indexes
+On 28 and 29 Nov compaction took 3.9 and 4.7 s and storing a file 202
+and 172 ms at the median. Those runs were on an AMD EPYC 9V74, all the others
+on a 7763, so that was the runner and not Urdr. Since 25 Nov the benchmark defers the indexes
 during the load and builds them once at the end, as `urdr import` does,
 and since 26 Nov that build reads each document once for all its
 indexes (decision `bulk-import`); that took the load from 85 s plus
 26 s of compaction on 24 Nov to 16 s plus a few seconds.
 
-The weekly 1 GB run of 29 Nov is the first since those changes, and it
+The 1 GB run of 29 Nov, still the latest at that size, is the first since those changes, and it
 shows them:
 
 | | 1 GB, 29 Nov 2026 (`381a044`) | 1 GB, 22 Nov 2026 (`1fb86af`) | Target |
@@ -156,6 +150,22 @@ its target, a regression of more than 5% blocks merging.
 
 Full list: [`docs/benchmarks.md`](../benchmarks.md); how to run them:
 [`docs/testing/benchmarks.md`](../testing/benchmarks.md).
+
+### Backups, compaction and saving beside other work
+
+Since 23 Dec 2026 a backup, a compaction and a checkpoint (writing changed
+pages from memory into the database file) no longer make everybody else
+wait. These numbers were measured by hand when the changes were made, on
+the 1 GB dictionary and a machine with 4 cores. They have no target.
+
+| | Before | After | Decision |
+| --- | --- | --- | --- |
+| Longest wait of a request during a backup | 56 s | 35 ms | `copy-in-pieces` |
+| The backup, with nothing else going on | 56 s | 24 s | `copy-in-pieces` |
+| Longest wait of a request during a compaction, right after saving 260 documents of 171 KB | 52 s | 0.65 s | `online-compaction` |
+| That compaction | 70 s | 47 s | `online-compaction` |
+| Three clients saving 171 KB documents without a break: saves per second | 5.2 | 6.9 | `checkpoints-beside-jobs` |
+| Longest wait of a small request beside them | 1.2 s | 0.6 s | `checkpoints-beside-jobs` |
 
 ### Queries over a whole collection
 
@@ -211,8 +221,9 @@ of 3,177 and 2,273 of 2,273). The latest successful runs on `main`
 28 Nov 2026, commit `da003b3`, CI run 2098, 29 Nov 2026, commit
 `381a044`, CI run 2128, late on 29 Nov 2026, commit `4ea8c0a`, and
 CI run 2179 of urdr-db/database, 30 Nov 2026, commit `17c238b`,
-CI run 2181, 1 Dec 2026, commit `8bcec9e`, and CI run 2208, late on
-22 Dec 2026, commit `4e768cb`) give
+CI run 2181, 1 Dec 2026, commit `8bcec9e`, CI run 2208, late on
+22 Dec 2026, commit `4e768cb`, and CI run 2246, late on 23 Dec 2026,
+commit `3fcc8e4`) give
 exactly the same numbers, holdout included. Since
 28 Nov the runner gives each test's query as many threads as a server
 would by default (the machine's cores, up to four; see
@@ -256,7 +267,23 @@ Details: [`docs/testing/qt3.md`](../testing/qt3.md).
   network interface. MySQL 8.4 runs beside them as a relational reference
   for the exact, prefix and fetch lookups: it cannot query XML, so it shows
   how fast a table database handles the same amount of data and is not
-  ranked with the XML databases (decision `mysql-baseline`). Urdr runs
-  every lookup except phrase search: full-text search from XQuery
-  (`ft:search`) has landed, but the comparison does not use it for Urdr
-  yet ([`docs/testing/comparison.md`](../testing/comparison.md)).
+  ranked with the XML databases (decision `mysql-baseline`).
+  Details: [`docs/testing/comparison.md`](../testing/comparison.md).
+
+The last comparison, 100 MB (23 Dec 2026, commit `453ae34`, shared CI
+runner with 4 cores of an AMD EPYC 7763 and 16 GB of memory, 200 samples
+per lookup). All servers gave the same number of results for every lookup
+they answer. Lookup times are p99, as the client saw them:
+
+| | Urdr | BaseX | eXist-db | MySQL (relational reference) |
+| --- | --- | --- | --- | --- |
+| Bulk load | 9.7 s | 10.4 s | 49.6 s | 7.1 s |
+| Size on disk ÷ XML size | 2.80× | 2.13× | 3.21× | 2.81× |
+| Exact lemma | 0.35 ms | 5.8 ms | 41 ms | 0.21 ms |
+| Lemma prefix, first 50 in Czech order | 3.9 ms | 255 ms | 1,167 ms | 25 ms |
+| Path with an attribute value | 0.91 ms | 3.2 ms | 6.1 ms | not compared |
+| Phrase, best 20 marked | 7.5 ms | 26 ms | 1,662 ms | not compared |
+| One entry from a named document | 1.4 ms | 3.1 ms | 6.8 ms | 0.25 ms |
+
+Urdr is smaller here than under [Disk size](#disk-size) because this
+database has no declared range indexes.

@@ -116,7 +116,7 @@ and the [functions specification](https://www.w3.org/TR/xpath-functions-31/#erro
 | Code | What it means | What to do |
 | --- | --- | --- |
 | `urdr:NIMP0001` | The query uses something this build does not have yet. Urdr never quietly gives a wrong answer instead. | See [What works today](what-works.md). |
-| `urdr:STOR0001` | A disk error or damaged database files. The request had no effect. | Check the disk and the server's log; restore from a backup if needed ([Backups](backups.md)). If the message says that the disk is almost full, delete something and compact, or free space, and send the request again ([When the disk gets full](compaction.md#when-the-disk-gets-full)). |
+| `urdr:STOR0001` | A disk error or damaged database files. The request had no effect. | Check the disk and the server's log; restore from a backup if needed ([When a database cannot be opened](production.md#when-a-database-cannot-be-opened)). If the message says that the disk is almost full, delete something and compact, or free space, and send the request again ([When the disk gets full](compaction.md#when-the-disk-gets-full)). |
 | `urdr:STOR0002` | The database was written in another data format than this build reads. | Run `urdr upgrade` ([Upgrading Urdr](upgrading.md)). |
 | `urdr:PROT0001` to `PROT0005` | The client and server do not understand each other: no shared protocol version, a broken or oversized message. | Update the client; these mean a client bug, not a mistake of yours. |
 | `urdr:HTTP0001` to `HTTP0010` | Problems particular to the HTTP API, such as a wrong content type or too many logins at once. | Listed with their HTTP status in [`docs/http-api.md`](../http-api.md#errors). |
