@@ -864,8 +864,9 @@ mod tests {
             assert!(memory.unwrap() > 1 << 20, "{memory:?}");
         }
         // A folder that is gone is left out; the rest of the page stays.
+        // Windows answers for the drive it was on.
         let gone = Metrics::new(Some(dir.path().join("gone"))).render();
-        assert!(!gone.contains("urdr_disk"), "{gone}");
+        assert_eq!(gone.contains("urdr_disk"), cfg!(windows), "{gone}");
         assert!(gone.contains("urdr_uptime_seconds"));
     }
 
