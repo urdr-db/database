@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 simdutf8 = "0.1.5"
 urdr-xdm = { path = "../urdr-xdm" }
-quick-xml = "0.42"
+quick-xml = "0.43"
 memchr = "2"
 encoding_rs = "0.8"
 

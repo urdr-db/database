@@ -21,7 +21,7 @@ urdr-wal = { path = "../urdr-wal" }
 libc = "0.2"
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Memory"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Memory"] }
 
 [dev-dependencies]
 urdr-sim = { path = "../urdr-sim" }
