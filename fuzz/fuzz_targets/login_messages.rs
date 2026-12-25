@@ -15,14 +15,20 @@ use std::sync::OnceLock;
 use libfuzzer_sys::fuzz_target;
 use urdr_protocol::Message;
 use urdr_protocol::v1::FrameType;
+use urdr_security::access::AccessControl;
 use urdr_security::scram::{
     ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramCredential, ScramServer,
 };
+use urdr_security::users::ADMIN_USER;
 
-fn credential() -> &'static ScramCredential {
-    static CREDENTIAL: OnceLock<ScramCredential> = OnceLock::new();
-    // The fewest iterations SCRAM allows, so each run stays fast.
-    CREDENTIAL.get_or_init(|| ScramCredential::new("pencil", 4096).expect("a valid credential"))
+/// The server's users: only the administrator.
+fn users() -> &'static AccessControl {
+    static USERS: OnceLock<AccessControl> = OnceLock::new();
+    USERS.get_or_init(|| {
+        // The fewest iterations SCRAM allows, so each run stays fast.
+        let admin = ScramCredential::new("pencil", 4096).expect("a valid credential");
+        AccessControl::in_memory(admin)
+    })
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -53,9 +59,11 @@ fuzz_target!(|data: &[u8]| {
         first,
         &binding,
         pick & 4 != 0,
-        &[9; 32],
         "fuzzservernonce",
-        |_| known_user.then(|| credential().clone()),
+        |user| {
+            let user = if known_user { ADMIN_USER } else { user };
+            users().login_credential(user, &[9; 32])
+        },
     );
     if let Ok((server, _server_first)) = started {
         let _ = server.finish(last);
