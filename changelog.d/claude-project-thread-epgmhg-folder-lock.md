@@ -1,1 +1,0 @@
-- `urdr-engine`, `urdr-server`: a data directory is locked while a server or `urdr upgrade` uses it, and a second one is refused before it opens a database. Before, `urdr serve` started twice on one data directory changed the databases of the running server even when it then stopped with "address already in use", and a database could fail to open after the next crash.

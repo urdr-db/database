@@ -4,6 +4,113 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.6.0
+
+- `release`: macOS releases build only the Apple silicon binary (`urdr-VERSION-aarch64-apple-darwin.tar.gz`); the Intel build is dropped (decision `macos-apple-silicon-only`).
+- `docs`: refresh the user guide to `main` at `17c238b`: Urðr Studio and its desktop installers
+  now come from urdr-db/studio releases with their own versions, macOS archives and the desktop
+  `.dmg` are for Apple silicon only, the release SBOMs no longer include Studio, links and image
+  names moved to urdr-db/database and `ghcr.io/urdr-db/urdr`, and the 30 Nov QT3 pass rates.
+- `docs`: refresh the user guide to `main` at `47b7fc8`: the Docker image with Studio now
+  carries Urðr Studio 0.6.1, the production guide says where to report flaws in Studio and the
+  VS Code extension, and the 1 Dec QT3 run is listed (same pass rates).
+- `Cargo.lock`: move `sha2` from the yanked 0.11.2 to 0.11.3, so the licenses and advisories check passes again.
+- Documentation: the monitoring guide says that Studio shows the server's health and when Home warns of it.
+- `urdr-protocol`, `urdr-server`, `urdr-shell`, TypeScript client: administrators can read the server's health with `ReadMetrics` (protocol 1.20): the free space and size of the disks with the databases and the backups, the size of each database's log, whether each database takes changes, and, on Linux, the memory in use. The shell shows them with `\metrics`, and the TypeScript client gives them in `readMetrics()` (decision `server-metrics`).
+- `urdr-server`: on the metrics page, `urdr_database_writable` names each database as the other metrics do, by its folder.
+- `urdr-server`: the metrics no longer list the server's own folders, such as `#settings`, as databases.
+- CI: **Attribution** pins `actions/checkout` to the same commit as every other workflow (v7.0.1), instead of the movable `v4` tag.
+- `urdr-engine`, `urdr-server`: a backup carries checksums of its files. A restore refuses a damaged backup, an upload one that changed on the way, and the new command `urdr verify-backups` checks every backup, also while the server runs. Older backups restore as before.
+- CI: the workflows install Rust with the runner's own rustup, from the version in `rust-toolchain.toml`, instead of an outside action named by a movable tag. The lint job fails if any outside action is not named by its full commit.
+- `urdr-wal`, `urdr-txn`, `urdr-engine`: a database whose disk was full takes changes again once there is room, without a restart. The server's log now says when a disk is full or fails, and how much space is needed. A database whose thread ended, or that could not be opened, is opened again by a later request.
+- `urdr-server`: the metrics page for Prometheus also gives the free space and size of the disks with the databases and the backups, the size of each database's log, whether each database takes changes, and, on Linux, the memory the server uses.
+- `urdr-engine`, `urdr-catalog`, `urdr-server`: 256 MiB of the disk are kept free (`[storage] disk_reserve`, `--disk-reserve`; 0 for none). While less is free, requests that add data fail with `urdr:STOR0001`, and reading, deleting and compacting go on, so there is always a way to make room. The indexes of a bulk import wait until there is room for them, also when a database opens. Backups and compactions stop before they fill the disk, and a disk that is getting full gets checkpoints sooner (decision `disk-reserve`).
+- Docker: the images are built on `gcr.io/distroless/static-debian13` instead of `static-debian12`, which has had no updates since August 2026. A scan with Trivy found four Debian updates missing in the old base (trusted certificates and time zones) and none in the new one.
+- `urdr-engine`, `urdr-server`: a data directory is locked while a server or `urdr upgrade` uses it, and a second one is refused before it opens a database. Before, `urdr serve` started twice on one data directory changed the databases of the running server even when it then stopped with "address already in use", and a database could fail to open after the next crash.
+- Releases: Trivy scans both Docker images for known weaknesses before anything is published, and a serious one with a fix stops the release (`scripts/scan-image.py`, decision `image-scan`).
+- `urdr-server`: the released programs carry the list of the crates they are built from (`cargo auditable`), so tools such as Trivy and `cargo audit bin` can check an installed `urdr`.
+- `urdr-wal`: a log segment that is damaged at its start, cut short or missing no longer passes for the end of the log. Recovery used to drop every later commit without an error; it now refuses to open the database, as it does for a damaged record. Recovery also writes and syncs the end of the log again before it counts it as durable, so a power cut right after a restart cannot take back what the restart found.
+- `urdr-security`, `urdr-client`, TypeScript client: a login over TLS that is not offered channel binding now says that the client supports it, so the server refuses the login if somebody in between removed the offer.
+- `urdr-security`: a login with a name that no user has can no longer be told apart by its iteration count or salt length when some users have credentials with other numbers than the default.
+- Dependencies: move pin-project-lite off the yanked 0.2.17 to 0.2.19, so `cargo deny check` passes again (monthly security sweep, 7 Dec).
+- `urdr-http-api`, `urdr-server`: a query or transformation sent over HTTP stops when its client closes the connection; it used to run on until its time limit. A server that is stopped cancels the queries that run instead of waiting for them, so `docker stop` no longer has to kill it.
+- `urdr-engine`: creating, restoring or dropping a database no longer holds up the requests to every other database until it is done; only its own name is kept meanwhile. Restoring a large backup used to freeze the whole server for as long as the copy took.
+- `urdr-server`, `urdr-client`: TLS uses `aws-lc-rs` instead of `ring`. Connections with current browsers, the `urdr` shell and the Rust client now agree on their key in a way designed to withstand future quantum computers (`X25519MLKEM768`), and open faster; older clients connect as before (decision `tls-library`).
+- `deps`: the monthly minor and patch updates of the Rust crates, with rustls 0.23.49.
+- `urdr-engine`, `urdr-server`: a database that cannot be opened no longer keeps the server from starting. The others work as usual, the log says what is wrong, requests to it answer `urdr:STOR0001`, and an administrator can drop it and restore a backup in its place.
+- `urdr-engine`, `urdr-server`: three tests of the disk reserve, the metrics page and the scheduled backups pass on Windows again, where the system also gives the free space for a folder that does not exist. Nothing changes in the server.
+- CI: `attribution.yml` fails a pull request whose commits are authored as Claude or carry a Claude co-author or session trailer, or whose description has a Claude Code footer or session link (`docs/ci.md`).
+- `testdata`: the fixtures README records that the Haller fixture may be published in this public repository.
+- `docs`: add a cybersecurity risk assessment and a voluntary Cyber
+  Resilience Act self-assessment (`docs/security/`), a procedure for
+  starting over with a clean server in the production guide, and point
+  `SECURITY.md` at urdr-db/database, with Studio's flaws reported in
+  urdr-db/studio (decision `security-policy`).
+- `docs`: refresh the user guide to `main` at `4e768cb`: the Rust client's `timeout` covers only
+  connecting and logging in, when compaction waits or is refused, which queries still read a whole
+  collection first, measured memory of whole-collection queries, and the 22 Dec QT3 run (same pass
+  rates).
+- `docs`: refresh the user guide to `main` at `3fcc8e4`: what to do when a database cannot be opened
+  or its disk fails, that closing an HTTP connection stops its query, what waits for a running
+  backup, all `urdr` commands in the getting-started list, and the 23 Dec benchmark, comparison and
+  QT3 runs.
+- `docs`: release notes for 0.6.0, and 0.6 as the release line that gets security fixes.
+- `docker`: the image with Studio carries Urðr Studio 0.7.0, which shows the server's health.
+- `fuzz`: the login fuzz target builds again after the change to the login exchange, and now takes its made-up credentials for unknown names from the same code as the server.
+- `deps`: move serde, serde_core and serde_derive off the yanked 1.0.229 to 1.0.230, so `cargo deny check` passes again.
+- `urdr-engine`, `urdr-bufmgr`, `urdr-txn`, `urdr-io`, `urdr-storage-api`,
+  `urdr-storage-page`: requests go on while a checkpoint is written. Beside
+  three clients saving 171 KB documents without a break into a 1 GB
+  database, every request waited 0.8 s for each one, every two seconds. That
+  pause is gone, and such clients save about 30% more documents. A restart
+  after a crash can take longer, because up to 768 MB of log are read
+  instead of 256 MB (decision `checkpoints-beside-jobs`).
+- `urdr-engine`: a compaction that cannot follow the changes made meanwhile
+  slows them down until it has ended.
+- `urdr-engine`, `urdr-txn`: old versions of changed records are collected
+  a piece at a time between requests, not all at once at a checkpoint.
+  After a backup beside heavy saving, collecting them had blocked every
+  request of that database for 111 seconds in a test. A backup beside heavy
+  saving also gets about a fifth of the database's time now, not just 2 ms
+  between other requests (decision `copy-in-pieces`).
+- `urdr-engine`, `urdr-xq-exec`: a query that has to read a whole
+  collection reads one document at a time and lets go of each before the
+  next, instead of holding the collection in memory until it ends. It
+  gives the same answer; collections larger than the query memory limit
+  can now be queried. Compaction waits for such queries (decision
+  `collection-pieces`).
+- `urdr-engine`, `urdr-txn`, `urdr-bufmgr`: a backup no longer makes other
+  requests wait. It copies the database a piece at a time, as it was when
+  the backup began, while reads and writes go on. On a 1 GB dictionary the
+  longest wait during a backup fell from 56 s to 35 ms, and the backup
+  itself takes 24 s instead of 56 s. A backup no longer fails while a
+  transaction is open. Index builds and compactions wait for a running
+  backup (decision `copy-in-pieces`).
+- `urdr-engine`: a query that has to hold more documents of a collection
+  than its memory limit has room for, such as a sort over a large
+  collection, puts documents back and reads them again when it needs
+  them. It gets slower and no longer fails with `urdr:LIMT0001`. The
+  documents count at the size of their trees, toward the memory of all
+  queries too (decision `documents-put-back`).
+- `urdr-engine`, `urdr-txn`, `urdr-catalog`, `urdr-bufmgr`: reads and writes go on during a
+  compaction. It copies the database a piece at a time, adds what changes
+  meanwhile, and replaces the files at a quiet moment. On a 1 GB
+  dictionary the longest wait fell from 52 s to 0.65 s, and the
+  compaction takes 47 s instead of 70 s. If open transactions or long reads leave no
+  quiet moment for ten minutes, it gives up and leaves the database as it
+  was (decision `online-compaction`).
+- `urdr-server`: stopping the server ends running backups and compactions
+  instead of waiting for them.
+- `urdr-client`: a request may now take as long as the server needs. The
+  client gave up when the server was silent for 30 seconds, so
+  `urdr import` of 1 GB, `\backup` and long queries reported "no answer
+  within 30 s" although the server finished the work. The limit now covers
+  connecting and logging in only, as in the TypeScript client; a server that
+  vanished is noticed by TCP keep-alive probes.
+- `deps`: serde_json 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+- `docker`: the image with Studio carries Urðr Studio 0.6.1 (the hover card line fix and dependency updates).
+
+
 ## 0.5.3
 
 - `release`: Urðr Studio, its offline app and its desktop app moved to their own repository, urdr-db/studio, with their own version numbers (decision `studio-repository`). Releases here no longer carry Studio zips or desktop installers; the Docker image with Studio carries the Studio release named in `studio.lock`, downloaded and checked by `scripts/fetch-studio.sh`.

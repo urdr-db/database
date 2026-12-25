@@ -1,1 +1,0 @@
-- `urdr-server`: the metrics page for Prometheus also gives the free space and size of the disks with the databases and the backups, the size of each database's log, whether each database takes changes, and, on Linux, the memory the server uses.

@@ -1,2 +1,0 @@
-- Releases: Trivy scans both Docker images for known weaknesses before anything is published, and a serious one with a fix stops the release (`scripts/scan-image.py`, decision `image-scan`).
-- `urdr-server`: the released programs carry the list of the crates they are built from (`cargo auditable`), so tools such as Trivy and `cargo audit bin` can check an installed `urdr`.

@@ -1,1 +1,0 @@
-- `deps`: move serde, serde_core and serde_derive off the yanked 1.0.229 to 1.0.230, so `cargo deny check` passes again.

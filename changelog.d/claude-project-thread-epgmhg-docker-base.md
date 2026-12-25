@@ -1,1 +1,0 @@
-- Docker: the images are built on `gcr.io/distroless/static-debian13` instead of `static-debian12`, which has had no updates since August 2026. A scan with Trivy found four Debian updates missing in the old base (trusted certificates and time zones) and none in the new one.

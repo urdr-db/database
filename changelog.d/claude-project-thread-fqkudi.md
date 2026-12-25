@@ -1,2 +1,0 @@
-- CI: `attribution.yml` fails a pull request whose commits are authored as Claude or carry a Claude co-author or session trailer, or whose description has a Claude Code footer or session link (`docs/ci.md`).
-- `testdata`: the fixtures README records that the Haller fixture may be published in this public repository.

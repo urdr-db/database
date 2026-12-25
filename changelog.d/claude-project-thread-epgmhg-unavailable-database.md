@@ -1,1 +1,0 @@
-- `urdr-engine`, `urdr-server`: a database that cannot be opened no longer keeps the server from starting. The others work as usual, the log says what is wrong, requests to it answer `urdr:STOR0001`, and an administrator can drop it and restore a backup in its place.

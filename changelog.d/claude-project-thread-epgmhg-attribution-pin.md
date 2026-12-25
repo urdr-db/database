@@ -1,1 +1,0 @@
-- CI: **Attribution** pins `actions/checkout` to the same commit as every other workflow (v7.0.1), instead of the movable `v4` tag.

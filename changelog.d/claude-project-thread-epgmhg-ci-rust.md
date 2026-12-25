@@ -1,1 +1,0 @@
-- CI: the workflows install Rust with the runner's own rustup, from the version in `rust-toolchain.toml`, instead of an outside action named by a movable tag. The lint job fails if any outside action is not named by its full commit.

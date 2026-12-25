@@ -1,1 +1,0 @@
-- `docker`: the image with Studio carries Urðr Studio 0.6.1 (the hover card line fix and dependency updates).

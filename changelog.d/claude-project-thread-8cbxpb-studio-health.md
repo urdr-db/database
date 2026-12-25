@@ -1,1 +1,0 @@
-- Documentation: the monitoring guide says that Studio shows the server's health and when Home warns of it.

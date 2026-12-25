@@ -1,1 +1,0 @@
-- `urdr-engine`: creating, restoring or dropping a database no longer holds up the requests to every other database until it is done; only its own name is kept meanwhile. Restoring a large backup used to freeze the whole server for as long as the copy took.

@@ -1,3 +1,0 @@
-- `docs`: release notes for 0.6.0, and 0.6 as the release line that gets security fixes.
-- `docker`: the image with Studio carries Urðr Studio 0.7.0, which shows the server's health.
-- `fuzz`: the login fuzz target builds again after the change to the login exchange, and now takes its made-up credentials for unknown names from the same code as the server.

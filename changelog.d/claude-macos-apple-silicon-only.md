@@ -1,1 +1,0 @@
-- `release`: macOS releases build only the Apple silicon binary (`urdr-VERSION-aarch64-apple-darwin.tar.gz`); the Intel build is dropped (decision `macos-apple-silicon-only`).

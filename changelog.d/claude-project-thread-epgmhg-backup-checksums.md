@@ -1,1 +1,0 @@
-- `urdr-engine`, `urdr-server`: a backup carries checksums of its files. A restore refuses a damaged backup, an upload one that changed on the way, and the new command `urdr verify-backups` checks every backup, also while the server runs. Older backups restore as before.

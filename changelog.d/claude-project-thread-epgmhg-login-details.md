@@ -1,2 +1,0 @@
-- `urdr-security`, `urdr-client`, TypeScript client: a login over TLS that is not offered channel binding now says that the client supports it, so the server refuses the login if somebody in between removed the offer.
-- `urdr-security`: a login with a name that no user has can no longer be told apart by its iteration count or salt length when some users have credentials with other numbers than the default.

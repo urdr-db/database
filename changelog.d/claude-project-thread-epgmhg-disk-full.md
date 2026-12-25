@@ -1,1 +1,0 @@
-- `urdr-wal`, `urdr-txn`, `urdr-engine`: a database whose disk was full takes changes again once there is room, without a restart. The server's log now says when a disk is full or fails, and how much space is needed. A database whose thread ended, or that could not be opened, is opened again by a later request.

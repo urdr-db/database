@@ -1,3 +1,0 @@
-- `urdr-protocol`, `urdr-server`, `urdr-shell`, TypeScript client: administrators can read the server's health with `ReadMetrics` (protocol 1.20): the free space and size of the disks with the databases and the backups, the size of each database's log, whether each database takes changes, and, on Linux, the memory in use. The shell shows them with `\metrics`, and the TypeScript client gives them in `readMetrics()` (decision `server-metrics`).
-- `urdr-server`: on the metrics page, `urdr_database_writable` names each database as the other metrics do, by its folder.
-- `urdr-server`: the metrics no longer list the server's own folders, such as `#settings`, as databases.
