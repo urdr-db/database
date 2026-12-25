@@ -104,4 +104,4 @@ personal names in letters and user accounts deserve protection.
 | 24 Nov 2026 | Release sweep | M7 found and fixed |
 | 30 Nov 2026 | Weekly review | M8 found and fixed (0.5.1) |
 | 6 Dec 2026 | This assessment | Open: L4, L5 (product); M4 (CI only) |
-| 22 Dec 2026 | Security and reliability check | L4, L5 fixed; in the release after 0.5.3 |
+| 22 Dec 2026 | Security and reliability check | L4, L5 fixed; in 0.6.0 |

@@ -45,18 +45,18 @@ For tests and local use, `urdr init --self-signed` writes `urdr-data/tls/server.
 
 ## Docker
 
-Each release pushes an image to `ghcr.io/silencesys/urdr` (decision 73). It holds only the static `urdr` binary and the Urðr Studio release named in `studio.lock` on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. The quickest start is the compose file in the repository, which does all of this and opens Studio on this machine only (`docs/studio/running.md`). By hand, initialise the volume once, then start the server:
+Each release pushes an image to `ghcr.io/urdr-db/urdr` (decision 73). It holds only the static `urdr` binary and the Urðr Studio release named in `studio.lock` on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. The quickest start is the compose file in the repository, which does all of this and opens Studio on this machine only (`docs/studio/running.md`). By hand, initialise the volume once, then start the server:
 
 ```sh
 docker volume create urdr-data
 docker run --rm -v urdr-data:/data -e URDR_ADMIN_PASSWORD='a long passphrase' \
-  ghcr.io/silencesys/urdr:VERSION init --data-dir /data --self-signed --hostname localhost
-docker run -d --name urdr -p 127.0.0.1:7878:7878 -v urdr-data:/data ghcr.io/silencesys/urdr:VERSION
+  ghcr.io/urdr-db/urdr:VERSION init --data-dir /data --self-signed --hostname localhost
+docker run -d --name urdr -p 127.0.0.1:7878:7878 -v urdr-data:/data ghcr.io/urdr-db/urdr:VERSION
 ```
 
 `docker stop` waits 10 s before it kills the container; give it more time after large imports with `docker stop -t 120 urdr` (the compose file sets `stop_grace_period: 2m`). `-p 127.0.0.1:7878:7878` lets only this machine connect; leave out `127.0.0.1:` to open the port to the network. `init --exists-ok` does nothing when the volume is already set up, for scripts that run it on every start. The default command is `serve --data-dir /data --listen 0.0.0.0:7878 --studio /usr/share/urdr/studio`; arguments after the image name replace it, so `urdr.toml` in the volume works as usual, but give the whole command (`serve --data-dir /data ...`) when you want its `listen` setting, since the default command passes `--listen`. The image has no shell. To copy the self-signed certificate out for clients: `docker cp urdr:/data/tls/server.crt .`
 
-Each release also pushes `ghcr.io/silencesys/urdr:VERSION-headless` (and `headless` for the newest release): the same image without Studio, for servers that only answer clients and never serve `/studio/`. It is used the same way; its default command is the one above without `--studio`. Build it from the checkout with `docker build --target headless -t urdr:headless .`, which needs neither Node nor the schema validator.
+Each release also pushes `ghcr.io/urdr-db/urdr:VERSION-headless` (and `headless` for the newest release): the same image without Studio, for servers that only answer clients and never serve `/studio/`. It is used the same way; its default command is the one above without `--studio`. Build it from the checkout with `docker build --target headless -t urdr:headless .`, which needs neither Node nor the schema validator.
 
 To bind-mount a host folder instead of a volume, create it owned by uid 65532 with mode `0700`, or run the container as the folder's owner with `--user`: the server refuses a data directory that other accounts can write.
 

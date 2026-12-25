@@ -12,8 +12,8 @@
 | `urdr-client-VERSION.tgz` | Linux | The npm package of the TypeScript client, as `npm pack` makes it |
 | `urdr-VERSION.cdx.json`, `urdr-client-VERSION.cdx.json`, `urdr-studio-VERSION.cdx.json` | Linux | Software bills of materials (SBOMs) in CycloneDX 1.5 JSON: every component, with its version and licence, of the server (all platforms), the npm package and Studio (decision `release-sboms`). The Docker image holds the server and Studio, so those two describe it too, apart from its distroless base |
 | `SHA256SUMS` | | Checksums of the files above |
-| `ghcr.io/silencesys/urdr:VERSION` | Linux | Docker image of the Linux binary and Studio (see "Docker" in `docs/server.md`) |
-| `ghcr.io/silencesys/urdr:VERSION-headless` | Linux | The same image without Studio: only the server |
+| `ghcr.io/urdr-db/urdr:VERSION` | Linux | Docker image of the Linux binary and Studio (see "Docker" in `docs/server.md`) |
+| `ghcr.io/urdr-db/urdr:VERSION-headless` | Linux | The same image without Studio: only the server |
 
 Each archive holds `urdr` (or `urdr.exe`), `LICENSE` and `README.md`. macOS has no fully static binaries; the macOS build links only the system libraries every Mac has.
 
