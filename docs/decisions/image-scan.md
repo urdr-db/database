@@ -1,6 +1,6 @@
 # Trivy scans the Docker images before a release
 
-Taken on 25 Dec 2026 by Martin. (Draft: the list of crates inside the program is proposed and not yet decided.)
+Taken on 25 Dec 2026 by Martin.
 
 **Choice.** `release.yml` scans both Docker images with [Trivy](https://trivy.dev) after they are built and tested and before anything is published (`scripts/scan-image.py`). The binaries are built with `cargo auditable`, which keeps the list of crates inside the program, so that a scan sees them.
 
