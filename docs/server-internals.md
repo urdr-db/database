@@ -30,7 +30,9 @@ in layer 7 with the protocol, the HTTP API and the clients
 The accept loop (`Server::run` in `lib.rs`) spawns one Tokio task per
 connection. Each task does this:
 
-1. **TLS handshake**, TLS 1.3 only, with the ring crypto provider. The
+1. **TLS handshake**, TLS 1.3 only, with the aws-lc-rs crypto provider
+   (decision `tls-library`). Clients that offer it get the post-quantum
+   key exchange `X25519MLKEM768`; others get X25519 or a NIST curve. The
    handshake must finish within the handshake timeout, or the task just
    ends.
 2. **Pick the front end by ALPN.** ALPN is the field in which a TLS

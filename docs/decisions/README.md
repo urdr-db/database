@@ -152,6 +152,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`stylesheet-packages`](stylesheet-packages.md) | 2026-11-23 | `xsl:use-package` finds packages in the `packages/` collection of the stylesheet's database, the highest matching version first |
 | [`stylesheet-query-modules`](stylesheet-query-modules.md) | 2026-11-26 | A stylesheet the server runs loads stored XQuery modules with `fn:load-xquery-module`, with the permission and trust rules of queries; relative hints resolve against the stylesheet |
 | [`tests-against-the-standard`](tests-against-the-standard.md) | 2026-11-28 | A conformance test is matched only where the specification allows its answer; a test that expects what the specification rules out stays failing and is listed |
+| [`tls-library`](tls-library.md) | 2026-12-25 | TLS uses `aws-lc-rs` instead of `ring`, which has no post-quantum key exchange; clients without one still connect |
 | [`tool-parity`](tool-parity.md) | 2026-11-23 | A package that adds a protocol request also adds the shell command and the `urdr-client` method, tested; Studio and TypeScript alone are not done |
 | [`tool-parity-check`](tool-parity-check.md) | 2026-11-25 | Every protocol field is listed with, for each tool, yes, n/a or gap; `cargo xtask check-parity` fails a pull request that adds a field without its line |
 | [`transform-request`](transform-request.md) | 2026-11-22 | Stylesheets run through a `Transform` request on every interface; the principal result and every `xsl:result-document` come back, nothing is stored |
