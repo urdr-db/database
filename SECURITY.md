@@ -31,7 +31,7 @@ Urðr is still at 0.x (decision `release-versioning`).
 
 | Version | Security fixes |
 | --- | --- |
-| The latest 0.x minor release (now 0.5) | Yes, as a patch release of that line |
+| The latest 0.x minor release (now 0.6) | Yes, as a patch release of that line |
 | Any earlier 0.x line | No: update to the latest release |
 | Pre-releases (`-rc`, `-alpha`) | No |
 

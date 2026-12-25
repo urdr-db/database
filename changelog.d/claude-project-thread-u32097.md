@@ -1,0 +1,2 @@
+- `docs`: release notes for 0.6.0, and 0.6 as the release line that gets security fixes.
+- `docker`: the image with Studio carries Urðr Studio 0.7.0, which shows the server's health.

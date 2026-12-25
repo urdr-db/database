@@ -454,8 +454,8 @@ if you find a hole yourself. The rules are in
 [`SECURITY.md`](../../SECURITY.md) (decision `security-policy`); in short:
 
 - **Which versions get fixes.** Only the latest 0.x minor line, such as
-  0.5, gets security fixes, as a patch release without new features
-  (0.5.1, 0.5.2 and so on). Earlier lines and pre-releases (`-rc`,
+  0.6, gets security fixes, as a patch release without new features
+  (0.6.1, 0.6.2 and so on). Earlier lines and pre-releases (`-rc`,
   `-alpha`) do not: update to the latest release. 1.0 will say how long
   each line is supported.
 - **Where fixes are announced.** Every fixed flaw that reached a release
@@ -501,7 +501,7 @@ had `urdr-studio-VERSION.cdx.json` for Urðr Studio; Studio is now
 released on its own, in urdr-db/studio, and its releases have no SBOM
 yet. The image's base and the desktop app have none either.
 
-Since the release after 0.5.3, the program also carries the list inside
+Since 0.6.0, the program also carries the list inside
 itself, like an ingredients label printed on the food and not only on the
 box. You can check an image or an installed program at any time, also long
 after its release, when new flaws have become known:
