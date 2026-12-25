@@ -15,7 +15,7 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 | `attribution.yml` | Every pull request, and when its description is edited | Linux, no build | Fails if a commit is authored or committed as Claude, has a Claude co-author or session trailer, or the description has a Claude Code footer or claude.ai session link (see below) |
 | `conflicts.yml` | Every push to `main`, and every push to a pull request | Linux, no build | Labels pull requests that conflict with their base branch (see below) |
 | `artifacts-cleanup.yml` | On demand | Linux, no build | Deletes workflow artifacts older than the hours given (6 by default), when Actions storage is full |
-| `release.yml` | A pushed `v*` tag, or on demand | Linux, macOS, Windows | `cargo test --workspace` with the QT3 suite; release binaries, the Docker image (tested with the slice 1 scenario) and the npm package; for a tag, a draft release and the image on GHCR (see `docs/releasing.md`) |
+| `release.yml` | A pushed `v*` tag, or on demand | Linux, macOS, Windows | `cargo test --workspace` with the QT3 suite; release binaries, the Docker image (tested with the slice 1 scenario and scanned for known weaknesses, decision `image-scan`) and the npm package; for a tag, a draft release and the image on GHCR (see `docs/releasing.md`) |
 
 ## Rules in `ci.yml`
 

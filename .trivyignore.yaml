@@ -1,0 +1,9 @@
+# Weaknesses the image scan accepts (scripts/scan-image.py, decision
+# `image-scan`). Only for one that does not affect Urðr, with the reason
+# and a date after which it stops a release again:
+#
+# vulnerabilities:
+#   - id: CVE-2026-12345
+#     expired_at: 2027-03-31
+#     statement: Urðr never calls the affected function (link to the analysis)
+vulnerabilities: []

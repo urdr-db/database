@@ -17,7 +17,7 @@
 
 Each archive holds `urdr` (or `urdr.exe`), `LICENSE` and `README.md`. macOS has no fully static binaries; the macOS build links only the system libraries every Mac has.
 
-Before anything is published, both Docker images must pass the slice 1 scenario (`tests/slice1`, run with `URDR_DOCKER_IMAGE`), the npm package must pass its tests and `npm publish --dry-run`, and `cargo test --workspace` must pass on all three platforms.
+Before anything is published, both Docker images must pass the slice 1 scenario (`tests/slice1`, run with `URDR_DOCKER_IMAGE`), the npm package must pass its tests and `npm publish --dry-run`, and `cargo test --workspace` must pass on all three platforms. Trivy must find no serious weakness with a fix in the images either ("When the image scan stops a release" below).
 
 ## Dry run
 
@@ -92,6 +92,16 @@ Or set the version yourself first:
 To publish only the Docker image, after setting the version run **Release** from the Actions tab with only **docker** ticked, or push an `image-v` tag instead of a `v` tag: `git tag image-v0.1.0 && git push origin image-v0.1.0`. The workflow then runs the Linux tests, builds only the Linux binary, tests the image with the slice 1 scenario and pushes it to GHCR as `VERSION` and `VERSION-headless` (and `latest` and `headless`, unless the version has a hyphen). It uses no macOS or Windows runners and makes no GitHub release, so there are no archives, npm package or Studio zip to publish. The version must still match `Cargo.toml` and `package.json`. A later full release of the same version can be made by pushing `vVERSION` on the same commit; it pushes the same image tag again.
 
 The first GHCR push creates a private package. To let anyone pull the image, set its visibility to public once under the package's settings on GitHub.
+
+## When the image scan stops a release
+
+The **Image scan** job compares both Docker images with public lists of known weaknesses (decision `image-scan`). It stops the release for a weakness rated high or critical that has a fix; its summary on the run's page names the package and the fixed version. What to do depends on where the package is:
+
+1. **In the base image** (a Debian package such as `tzdata`): run the release again. The build takes the newest base each time. If the base has no update yet, look whether a newer one exists, as when `static-debian12` was replaced by `static-debian13`.
+2. **In a Rust crate:** update it with `cargo update -p CRATE`, merge that, and run the release again.
+3. **If it does not affect Urðr**, or there is no other way: add it to `.trivyignore.yaml` with the reason and an end date, and merge that.
+
+If Trivy could not download its list, run the failed job again. To scan on your own machine: `python3 scripts/scan-image.py IMAGE`.
 
 ## When macOS or Windows fails
 

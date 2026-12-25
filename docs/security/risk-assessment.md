@@ -74,7 +74,7 @@ personal names in letters and user accounts deserve protection.
 | User management | A user manager making themselves administrator | A manager hands out only what they hold; only administrators give the `admin` role or restore backups | decision 76, decision `database-backup` |
 | Metrics port (off by default) | Information leak | Off unless set; warning when not on loopback; no query text, content or user names | decision `server-metrics` |
 | Files on disk: data, write-ahead log, backups, exports | Theft of a disk or backup | **Not encrypted by Urðr.** Operators keep them on encrypted storage; the server refuses to start if other accounts can read `security/` or write the data directory | decision `data-at-rest`, `docs/guide/production.md` |
-| Dependencies and CI | A compromised library or action | `cargo deny` (advisories, licences, sources), Dependabot, actions pinned to commits, SBOMs on every release, `unsafe` only in three crates | `deny.toml`, decision `release-sboms`, `cargo xtask check-layers` |
+| Dependencies and CI | A compromised library or action | `cargo deny` (advisories, licences, sources), Dependabot, actions pinned to commits, SBOMs on every release, a scan of the Docker images before each release, `unsafe` only in three crates | `deny.toml`, decision `release-sboms`, `cargo xtask check-layers` |
 | Releases | Tampered downloads | Built only by the release workflow from a tested commit; `SHA256SUMS`; image runs distroless as a non-root user | `docs/releasing.md` |
 
 ## Risks we accept, and why
