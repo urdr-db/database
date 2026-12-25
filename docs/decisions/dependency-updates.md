@@ -27,3 +27,6 @@ into large, risky jumps.
 The first run, on 24 Nov 2026, opened a pull request for each major
 version, and most failed because they needed code changes or each other.
 Majors were grouped and the exceptions above added the same day.
+
+The December 2026 update of rustls marked its `ring` provider as
+deprecated, so it was taken up by hand (decision `tls-library`).

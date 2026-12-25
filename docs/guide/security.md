@@ -21,6 +21,26 @@ so nobody can find out which user names exist.
 
 Full detail: [`docs/security/authentication.md`](../security/authentication.md).
 
+## Encrypted connections
+
+Every connection is encrypted with **TLS 1.3**, whichever client you use.
+Client and server first agree on a secret key that only the two of them
+know, as if they built a new lock together for each conversation. Future
+**quantum computers** may be able to work out keys that are agreed in the
+way that was usual until now. Somebody could therefore record traffic
+today and read it years later. Urdr prevents that with a key agreement
+designed to withstand quantum computers too (`X25519MLKEM768`, decision
+`tls-library`).
+
+You do not have to switch anything on, but both sides must know it. The
+`urdr` shell and the Rust client do, and so do current browsers. A program
+in Node.js, Python or another language does if the TLS library it uses is
+recent enough, such as OpenSSL 3.5. Older clients still connect, with
+the usual key agreement.
+
+This is about what travels over the network. For files on disk see
+[Keeping stored data private](production.md#keeping-stored-data-private).
+
 ## Login rate limits
 
 Checking a password is deliberately slow (4096 rounds of PBKDF2), which

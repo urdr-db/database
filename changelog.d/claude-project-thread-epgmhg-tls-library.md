@@ -1,0 +1,2 @@
+- `urdr-server`, `urdr-client`: TLS uses `aws-lc-rs` instead of `ring`. Connections with current browsers, the `urdr` shell and the Rust client now agree on their key in a way designed to withstand future quantum computers (`X25519MLKEM768`), and open faster; older clients connect as before (decision `tls-library`).
+- `deps`: the monthly minor and patch updates of the Rust crates, with rustls 0.23.49.

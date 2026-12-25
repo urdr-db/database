@@ -343,7 +343,7 @@ impl Client {
     async fn connect(server: &TestServer) -> Client {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(server.cert.clone()).unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut config = rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
@@ -3825,6 +3825,80 @@ async fn a_new_password_ends_tokens_for_good() {
 }
 
 // ---------------------------------------------------------------------------
+// Key exchange (decision `tls-library`)
+
+/// The key exchange a client that offers `groups` (the library's own list
+/// when `None`) agrees on with the server.
+async fn key_exchange(
+    server: &TestServer,
+    groups: Option<Vec<&'static dyn rustls::crypto::SupportedKxGroup>>,
+) -> rustls::NamedGroup {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(server.cert.clone()).unwrap();
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    if let Some(groups) = groups {
+        provider.kx_groups = groups;
+    }
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![tls::ALPN.to_vec()];
+    let tcp = TcpStream::connect(server.addr).await.unwrap();
+    let stream = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    let group = stream.get_ref().1.negotiated_key_exchange_group();
+    group.unwrap().name()
+}
+
+#[tokio::test]
+async fn connections_use_a_post_quantum_key_exchange() {
+    use rustls::NamedGroup;
+    use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, X25519, X25519MLKEM768};
+    let server = start().await;
+    let offered = key_exchange(&server, None).await;
+    assert_eq!(offered, NamedGroup::X25519MLKEM768);
+    // The server prefers it even when the client names it last.
+    let last = key_exchange(&server, Some(vec![X25519, X25519MLKEM768])).await;
+    assert_eq!(last, NamedGroup::X25519MLKEM768);
+    // Clients without it still connect.
+    let old = key_exchange(&server, Some(vec![X25519])).await;
+    assert_eq!(old, NamedGroup::X25519);
+    let older = key_exchange(&server, Some(vec![SECP256R1])).await;
+    assert_eq!(older, NamedGroup::secp256r1);
+}
+
+#[tokio::test]
+async fn the_rust_client_offers_a_post_quantum_key_exchange() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cert_pem, key_pem) = tls::generate_self_signed(&["localhost".into()]).unwrap();
+    let (cert, key) = (dir.path().join("c.pem"), dir.path().join("k.pem"));
+    std::fs::write(&cert, &cert_pem).unwrap();
+    std::fs::write(&key, &key_pem).unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(tls::server_config(&cert, &key).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let accepted = async {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let stream = acceptor.accept(tcp).await.unwrap();
+        let group = stream.get_ref().1.negotiated_key_exchange_group();
+        group.unwrap().name()
+    };
+    let options = urdr_client::ConnectOptions {
+        server_name: "localhost".into(),
+        ca_pem: Some(cert_pem.into_bytes()),
+        ..urdr_client::ConnectOptions::new(&address, "admin", PASSWORD)
+    };
+    // The listener hangs up after the handshake, so the login fails.
+    let (group, login) = tokio::join!(accepted, urdr_client::Client::connect(&options));
+    assert_eq!(group, rustls::NamedGroup::X25519MLKEM768);
+    assert!(login.is_err());
+}
+
+// ---------------------------------------------------------------------------
 // Limits (security report M1, M2, M3, L1)
 
 #[tokio::test]
@@ -3840,7 +3914,7 @@ async fn connections_over_the_cap_are_closed() {
     let tcp = TcpStream::connect(server.addr).await.unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(server.cert.clone()).unwrap();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -3858,7 +3932,7 @@ async fn connections_over_the_cap_are_closed() {
         let tcp = TcpStream::connect(server.addr).await.unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(server.cert.clone()).unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut config = rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
