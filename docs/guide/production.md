@@ -501,6 +501,19 @@ had `urdr-studio-VERSION.cdx.json` for Urðr Studio; Studio is now
 released on its own, in urdr-db/studio, and its releases have no SBOM
 yet. The image's base and the desktop app have none either.
 
+Since the release after 0.5.3, the program also carries the list inside
+itself, like an ingredients label printed on the food and not only on the
+box. You can check an image or an installed program at any time, also long
+after its release, when new flaws have become known:
+
+```sh
+trivy image ghcr.io/urdr-db/urdr:VERSION
+cargo audit bin /usr/local/bin/urdr
+```
+
+Before a release is published, the same scan has to pass for its Docker
+images (decision `image-scan`).
+
 ## Urdr behind your own application
 
 A common setup is a web application that keeps its data in Urdr, with a

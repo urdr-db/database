@@ -73,6 +73,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`greek-numbering-final-sigma`](greek-numbering-final-sigma.md) | 2026-11-28 | The format token `α` counts the 25 code points α to ω, with the final sigma `ς` as other processors do; with a Greek language it is the alphabet of 24 letters |
 | [`hashed-write-locks`](hashed-write-locks.md) | 2026-11-27 | Write locks are kept by a secret-keyed 64-bit hash of the tree and key, not a copy of the key; a hash collision is a write conflict |
 | [`http-scope`](http-scope.md) | 2026-11-23 | The HTTP API stays a data API; it adds opt-in raw query output, request logging and a health check, and administration stays in the shell and clients |
+| [`image-scan`](image-scan.md) | 2026-12-25 | Trivy scans the Docker images before a release; a high or critical weakness with a fix stops it; binaries carry the list of their crates |
 | [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
 | [`import-all-files`](import-all-files.md) | 2026-11-25 | A folder import keeps other files, byte for byte, only when asked (`--all`), never hidden ones; eXist-db's `__contents__.xml` backup descriptors are always skipped |
 | [`index-admin`](index-admin.md) | 2026-11-23 | Range indexes and the value index switch are managed from every tool with `CreateRangeIndex`, `DropRangeIndex` and `SetCollectionSettings` (protocol 1.10), needing `manage` on the collection |
