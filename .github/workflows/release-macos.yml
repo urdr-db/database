@@ -156,7 +156,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
-      - run: cargo build --release --locked -p urdr-server --target ${{ matrix.target }}
+      # `cargo auditable` keeps the list of crates inside the program, so
+      # anyone can check it for known weaknesses (decision `image-scan`).
+      - name: Install cargo-auditable
+        run: cargo install --locked cargo-auditable --version 0.7.8
+      - run: cargo auditable build --release --locked -p urdr-server --target ${{ matrix.target }}
       - name: Package
         env:
           VERSION: ${{ needs.what.outputs.version }}

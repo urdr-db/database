@@ -332,7 +332,11 @@ jobs:
       - name: Install musl tools
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked -p urdr-server --target ${{ matrix.target }}
+      # `cargo auditable` keeps the list of crates inside the program, so
+      # anyone can check it for known weaknesses (decision `image-scan`).
+      - name: Install cargo-auditable
+        run: cargo install --locked cargo-auditable --version 0.7.8
+      - run: cargo auditable build --release --locked -p urdr-server --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |
@@ -441,6 +445,28 @@ jobs:
           path: urdr-image.tar.gz
           if-no-files-found: error
 
+  # Known weaknesses in the finished images (decision `image-scan`). A
+  # job of its own, without secrets: the scanner is somebody else's program,
+  # and what it is given here cannot reach the images that are pushed.
+  scan:
+    name: Image scan
+    needs: [version, docker]
+    if: needs.version.outputs.docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docker-image
+      - run: gunzip -c urdr-image.tar.gz | docker load
+      - run: python3 scripts/scan-image.py urdr:release urdr:release-headless
+
   npm:
     name: npm package
     needs: version
@@ -527,9 +553,10 @@ jobs:
       && contains(fromJSON('["success","skipped"]'), needs.test.result)
       && contains(fromJSON('["success","skipped"]'), needs.binaries.result)
       && contains(fromJSON('["success","skipped"]'), needs.docker.result)
+      && contains(fromJSON('["success","skipped"]'), needs.scan.result)
       && contains(fromJSON('["success","skipped"]'), needs.npm.result)
       && contains(fromJSON('["success","skipped"]'), needs.sbom.result)
-    needs: [version, test, binaries, macos, windows, docker, npm, sbom]
+    needs: [version, test, binaries, macos, windows, docker, scan, npm, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
