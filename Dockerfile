@@ -24,7 +24,7 @@ RUN mkdir -p /data && chown 65532:65532 /data && chmod 0700 /data
 
 # The server alone. The server serves Studio only when given a folder
 # (`--studio`), so leaving the folder and the flag out is all it takes.
-FROM gcr.io/distroless/static-debian12:nonroot AS headless
+FROM gcr.io/distroless/static-debian13:nonroot AS headless
 ARG URDR_BINARY=target/x86_64-unknown-linux-musl/release/urdr
 COPY --from=layout --chown=65532:65532 /data /data
 COPY --chmod=0755 ${URDR_BINARY} /usr/local/bin/urdr
