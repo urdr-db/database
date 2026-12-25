@@ -12,7 +12,7 @@ Taken on 25 Dec 2026 by Martin.
 | --- | --- | --- | --- |
 | Opening a connection, computing on both sides | 1.8 ms | 2.9 ms | 0.8 ms with ML-KEM, 0.7 ms without |
 | Post-quantum key exchange | no | no | yes |
-| `urdr` for Linux, compressed | | 37.6 MB | 39.3 MB |
+| `urdr` for Linux, as released (without debug information) | | 30.5 MB | 32.6 MB |
 
 Opening a connection sends about 1.2 KB more from the client and 1.1 KB more from the server. Nothing changes once it is open, except that encrypting was about 10 % faster.
 
