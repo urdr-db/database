@@ -1,14 +1,12 @@
 //! Parse-only throughput over XMark documents.
 //!
-//! `quick-xml` is the raw event stream `urdr-xml-parse` is built on,
-//! decoding every name, attribute and text node; `urdr-xml-parse` is the
-//! parser the database stores documents with (namespaces on, as
-//! `NodeStore::store_xml` parses). The gap between the two is the cost of
-//! our layer: well-formedness and namespace checks, and the owned names,
-//! attributes and text of each event. `urdr-xml-parse-read` reads the
-//! same document from memory with a `Handler` (`Parser::read`), the road
-//! that borrows tags and text instead of making owned events, as
-//! `parse_tree` reads.
+//! `quick-xml` is a bare tokenizer, for comparison, with every name,
+//! attribute and text node looked at. `urdr-xml-parse` reads a stream
+//! (`Parser::new`) into owned events (`Parser::next_event`), with all
+//! checks and namespaces on. `urdr-xml-parse-read` reads the same document
+//! from memory with a `Handler` (`Parser::read`), the road that borrows
+//! tags and text instead of making owned events: it is how the database
+//! reads the documents it stores and `parse_tree` its trees.
 
 use std::path::Path;
 

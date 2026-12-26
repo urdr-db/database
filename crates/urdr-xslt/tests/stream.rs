@@ -149,6 +149,9 @@ fn leaves_out_whitespace_in_dtd_element_content() {
     let (out, stats) = same(body, source);
     assert_eq!(out, r#"<a><g n="2"><i/><i/></g><t> </t></a>"#);
     assert_eq!(stats.bursts, 1);
+    // Also when a comment comes before the document type declaration.
+    let (out, _) = same(body, &format!("<!--c-->{source}"));
+    assert_eq!(out, r#"<!--c--><a><g n="2"><i/><i/></g><t> </t></a>"#);
 }
 
 #[test]

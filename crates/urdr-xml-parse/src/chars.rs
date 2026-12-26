@@ -80,6 +80,19 @@ pub(crate) fn is_name(s: &str) -> bool {
     chars.next().is_some_and(is_name_start) && chars.all(is_name_char)
 }
 
+/// Whether `s` is a `Name` of ASCII characters without a colon, and so an
+/// `NCName`: one pass over the bytes answers it for most names. `false`
+/// says nothing.
+pub(crate) fn is_ascii_ncname(s: &str) -> bool {
+    let [first, rest @ ..] = s.as_bytes() else {
+        return false;
+    };
+    let starts = (NAME_BYTE[usize::from(*first)] & START != 0) & (*first != b':');
+    rest.iter().fold(starts, |ok, &b| {
+        ok & (NAME_BYTE[usize::from(b)] != 0) & (b != b':')
+    })
+}
+
 /// `NCName` from Namespaces in XML 1.0.
 pub(crate) fn is_ncname(s: &str) -> bool {
     is_name(s) && !s.contains(':')
