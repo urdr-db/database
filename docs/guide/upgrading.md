@@ -50,6 +50,30 @@ It prints one line per upgraded database, with the backup's ID.
   never upgrades on its own: a surprise long start with no chance to back
   up first is worse than a clear error.
 
+## What to know when you move to 0.6.0
+
+The data format stays the same, so `urdr upgrade` has nothing to do. A few
+things behave differently after an update from 0.5.3 or older:
+
+- **Free disk space.** Urdr now keeps 256 MiB of the disk free and refuses
+  to store anything new while less is free. On a very small disk, lower
+  `disk_reserve` ([Configuration](configuration.md)), or set it to 0 to
+  keep nothing free.
+- **Docker.** The image is now `ghcr.io/urdr-db/urdr`. Change the name in
+  your compose file, or you stay on the old version. The repository's own
+  `docker-compose.yml` still has the old name: start it with
+  `URDR_IMAGE=ghcr.io/urdr-db/urdr:VERSION` set.
+- **Mac.** Programs are built for Apple silicon only, no longer for Intel
+  Macs.
+- **Clients.** Older clients still work. Update them too, for the safer
+  login ([Logging in](security.md#logging-in)) and to read the server's
+  health ([Monitoring](monitoring.md)).
+
+Everything that is new is in the
+[release notes](../releases/0.6.0.md).
+
+## Index layouts
+
 Separately, some index layouts carry their own version. When one of them
 changes, the index is rebuilt by itself the first time the database
 opens, with no command needed (see [Indexes](indexes.md)).

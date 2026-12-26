@@ -8,6 +8,15 @@ the server stores only a derived credential, never the password. Over the
 binary protocol the login is also tied to the TLS connection
 (`SCRAM-SHA-256-PLUS`), so a man in the middle cannot relay it.
 
+The server offers that tie at the start of a login. Up to 0.5.3, somebody
+already in the middle of the connection could take the offer off the list,
+and the login went on without the tie. Since 0.6.0 the client tells the
+server when it saw no offer. A server that did make one then knows that
+somebody interfered, and refuses the login with `urdr:AUTH0001`. Both the
+server and the client need 0.6.0 for this, so update your programs too.
+It concerns the `urdr` shell, the Rust client and the TypeScript client in
+Node.js. A browser cannot tie a login to its connection at all.
+
 The **HTTP API** cannot run that exchange, so it takes HTTP Basic
 authentication (the password, protected by TLS). A client that makes many
 requests should trade its password for a **token**: `POST /v1/tokens`

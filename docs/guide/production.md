@@ -207,7 +207,9 @@ A server that is stopped cleanly writes everything it holds in memory
 to the database files and closes them. One that is killed leaves the
 next start to replay its log first: that is safe, nothing acknowledged
 is lost, but after a big import it can take a minute or more (30 to 80 s
-after a 1 GB import). Urdr stops cleanly on Ctrl-C and on `SIGTERM`, the
+after a 1 GB import). Beside clients that save without a break, up to
+768 MB of log can wait to be replayed. In a test with a 1 GB database
+that took 5 to 6 seconds (decision `checkpoints-beside-jobs`). Urdr stops cleanly on Ctrl-C and on `SIGTERM`, the
 signal `docker stop`, `systemctl stop` and a plain `kill` send. Queries
 that run then are cancelled rather than waited for. What
 matters is that the service manager waits long enough before it gives
