@@ -1,0 +1,2 @@
+- `urdr-xml-parse`: streams, other encodings and entity text are cut by our own tokenizer in a sliding window instead of by `quick-xml`; reading the 100 MB XMark document as a stream into events takes 35% less time, and from memory with a `Handler` 12% less (decision `own-xml-tokenizer`).
+- `urdr-xslt`: a streamed transformation reads text and end tags without copying them, a third faster on a copy of XMark; a comment before the document type declaration no longer hides the declaration's element content and unparsed entities from it.

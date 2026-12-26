@@ -202,9 +202,9 @@ fn canonical(events: &[Event], xml11: bool) -> String {
     out
 }
 
-/// How a test document is read: as a stream (`Parser::new`, tokenized by
-/// `quick-xml`) or from memory (`Parser::from_bytes`, which tokenizes
-/// UTF-8 itself). Every test must give the expected answer both ways.
+/// How a test document is read: as a stream (`Parser::new`, cut in
+/// a sliding window) or from memory (`Parser::from_bytes`, which cuts
+/// UTF-8 where it lies). Every test must give the expected answer both ways.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Road {
     Stream,

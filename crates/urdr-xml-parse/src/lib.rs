@@ -1,5 +1,5 @@
 //! Streaming XML 1.0 parser layer: well-formedness, namespaces, DTD
-//! entities and attribute defaults, on top of the `quick-xml` tokenizer.
+//! entities and attribute defaults, on top of its own tokenizer.
 //!
 //! Layer: 2. See `ARCHITECTURE.md` for what this crate may depend on.
 //!
