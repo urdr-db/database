@@ -69,7 +69,7 @@ and the [functions specification](https://www.w3.org/TR/xpath-functions-31/#erro
 
 | Code | What it means | What to do |
 | --- | --- | --- |
-| `urdr:AUTH0001` | The login failed: unknown user or wrong password. Urdr does not say which, so nobody can find out which user names exist. | Check both. Over HTTP this is `401`. |
+| `urdr:AUTH0001` | The login failed: unknown user or wrong password. Urdr does not say which, so nobody can find out which user names exist. A login is refused with the same code when something between client and server took over the encrypted connection or changed the login. | Check both. If they are right, check whether a proxy opens the encryption on the way ([Logging in](security.md#logging-in)). Over HTTP this is `401`. |
 | `urdr:PERM0001` | You are logged in, but your roles do not allow this, or the sandbox keeps the query away from a file, host or program. | Ask an administrator for the grant ([Users, security and limits](security.md)). |
 
 **Databases, collections and documents**

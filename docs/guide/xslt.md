@@ -407,7 +407,9 @@ error code: [`docs/xslt.md`](../xslt.md#schema-awareness).
   transform whose initial mode is `streamable="yes"` already streams its
   source, stored or sent, on the server, and programs that embed Urdr
   (Rust API only) can stream a file through
-  `urdr_xslt::stream::Streamer`. The check the standard asks of a streaming
+  `urdr_xslt::stream::Streamer`. A source that is sent may declare its
+  element content and unparsed entities in a `<!DOCTYPE>`, since
+  26 Dec 2026 also after a comment. The check the standard asks of a streaming
   processor (are the parts marked streamable really streamable?
   `err:XTSE3430` if not) exists as `CompileOptions::streamability`; the
   server leaves it off, so such stylesheets simply run.
