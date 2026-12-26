@@ -209,6 +209,21 @@ The last row and the sorts got slower, because they read documents twice:
 that is the price for the lower memory. "Limit" is `query_memory`
 ([Memory](configuration.md#memory)).
 
+### Transforming a document as a stream
+
+A streamed XSLT transformation reads its document piece by piece instead
+of holding all of it in memory ([Transforming with XSLT](xslt.md)). Since
+26 Dec 2026 Urdr reads XML from a stream with its own code instead of a
+library's. Measured by hand when the change was made, on the 100 MB XMark
+document (commit `2b293e8`, decision `own-xml-tokenizer`). There is no
+target. It helps with XML sent along with the request, not with documents
+stored in Urdr, which are read from the database without parsing them again.
+
+| | Before | After |
+| --- | --- | --- |
+| Reading the document from a stream | 838 ms | 545 ms |
+| A streamed transformation that copies it | 2.21 s | 1.50 s |
+
 ## Correctness: W3C QT3 pass rate
 
 **QT3** is the W3C's official test suite for XPath and XQuery, about
