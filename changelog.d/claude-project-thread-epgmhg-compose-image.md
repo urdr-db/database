@@ -1,0 +1,1 @@
+- Docker: `docker-compose.yml` uses the image at its new address, `ghcr.io/urdr-db/urdr`. It still named the old address, where no release after 0.5.2 arrives, so `docker compose pull` found no updates. If you copied the file, change the address in your copy too.
