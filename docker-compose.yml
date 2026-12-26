@@ -13,7 +13,7 @@
 services:
   # Sets up the data volume on the first start; does nothing later.
   init:
-    image: ${URDR_IMAGE:-ghcr.io/silencesys/urdr:latest}
+    image: ${URDR_IMAGE:-ghcr.io/urdr-db/urdr:latest}
     command: ["init", "--data-dir", "/data", "--self-signed", "--hostname", "localhost", "--exists-ok"]
     environment:
       URDR_ADMIN_PASSWORD: ${URDR_ADMIN_PASSWORD:-}
@@ -21,7 +21,7 @@ services:
       - urdr-data:/data
 
   urdr:
-    image: ${URDR_IMAGE:-ghcr.io/silencesys/urdr:latest}
+    image: ${URDR_IMAGE:-ghcr.io/urdr-db/urdr:latest}
     depends_on:
       init:
         condition: service_completed_successfully
