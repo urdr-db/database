@@ -60,9 +60,7 @@ things behave differently after an update from 0.5.3 or older:
   `disk_reserve` ([Configuration](configuration.md)), or set it to 0 to
   keep nothing free.
 - **Docker.** The image is now `ghcr.io/urdr-db/urdr`. Change the name in
-  your compose file, or you stay on the old version. The repository's own
-  `docker-compose.yml` still has the old name: start it with
-  `URDR_IMAGE=ghcr.io/urdr-db/urdr:VERSION` set.
+  your compose file, or you stay on the old version.
 - **Mac.** Programs are built for Apple silicon only, no longer for Intel
   Macs.
 - **Clients.** Older clients still work. Update them too, for the safer
