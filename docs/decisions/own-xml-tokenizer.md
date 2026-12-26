@@ -18,9 +18,10 @@ hold the two to that over every file of the XML conformance suite and
 random documents, and the conformance test runs every case both through
 a stream and from memory, requiring all of them to pass.
 
-Streams (`Parser::new`), other encodings, XML 1.1 documents and the
-replacement text of entities are still tokenized by `quick-xml`, which
-stays a dependency until they move as well.
+Since 26 Dec 2026 streams (`Parser::new`), other encodings, XML 1.1
+documents and the replacement text of entities are cut by the same
+tokenizer, in a sliding window. `quick-xml` stays a dependency for its
+error types, and as the reader the tests hold the tokenizer to.
 
 The options were weighed with Martin: keeping `quick-xml` and only
 making the layer above it copy less (about half the gain), our own
@@ -30,4 +31,4 @@ for now because a memory-safety bug in code that reads untrusted
 documents could let a crafted document crash or take over the server.
 
 Updates decision D11 of `docs/xml/parser.md` (tokenizing by
-`quick-xml`) for documents in memory.
+`quick-xml`).

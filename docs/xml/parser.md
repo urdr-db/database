@@ -7,10 +7,10 @@ nodes.
 
 ## What it does
 
-- **Tokenizing** of UTF-8 documents in memory is done by our own
-  tokenizer (`src/tokenize.rs`, decision `own-xml-tokenizer`), of streams
-  by `quick-xml` (decision D11); both cut the document the same way. They
-  are fast but lenient, so this crate re-checks everything they let through:
+- **Tokenizing** is done by our own tokenizer (`src/tokenize.rs`,
+  decision `own-xml-tokenizer`), which cuts a document exactly as
+  `quick-xml` does (decision D11). It is fast but lenient, so the parser
+  re-checks everything it lets through:
   names, characters, attribute syntax, comments, processing instructions,
   the XML declaration, where text may appear, and so on.
 - **Encodings**: UTF-8, UTF-16 (with byte order mark), ISO-8859-1,
@@ -49,6 +49,15 @@ the files of the XML conformance suite and random documents. Other encodings, an
 XML 1.1 documents (whose line ends are translated before tokenizing), go
 the way of `Parser::new`. Both give the same events, positions and
 errors; `tests/memory.rs` holds them to that.
+
+A stream is cut by the same tokenizer, in a sliding window: each read
+(64 KiB) is checked for UTF-8 and added to the window, the tokenizer cuts
+what is there, and the used part is dropped before the next read. A piece
+that reaches the window's end may go on in the next read, so it is looked
+at again with more text; a piece longer than 64 KiB only each time it has
+doubled, which keeps the work in proportion to its length. The window
+holds one read, or the longest single tag, text or comment. Entity
+replacement text is read in a window too.
 
 Reading the 20 MB dictionary of the Saxon comparison
 (`docs/testing/xslt-comparison.md`) into events takes 2.2 thousand
@@ -109,6 +118,23 @@ On the XMark benchmark document (scale 1, 100 MB), measured on one
 machine, `quick-xml` alone reads about 490 MB/s. This road read 255 MB/s
 with owned tags and `quick-xml` underneath, 290 MB/s with borrowed tags,
 and about 385 MB/s with our own tokenizer.
+
+On 26 December 2026, on another machine, the same document (three
+readings each, `quick-xml` 0.43 at about 224 ms):
+
+| Road | Before | After |
+| --- | --- | --- |
+| Stream, owned events (`Parser::new`, `next_event`) | 838 ms | 545 ms |
+| Memory, owned events | 625 ms | 518 ms |
+| Memory, `Handler` (`read`) | 306 ms | 270 ms |
+| Streamed XSLT copying the document | 2.21 s | 1.50 s |
+
+Streams moved from `quick-xml` to our tokenizer; a tag that is a simple
+name alone and an end tag that is just the open element's name take a
+short way; and an event waits in the queue only when more text may follow
+it. The streaming XSLT executor reads with a `Handler` now, so text and
+end tags are no longer copied for it. What is left between the first and
+third rows is making the owned names, values and texts of the events.
 
 Most of a document is plain: text with no carriage return, no `]`, no
 control character and nothing near U+FFFE, and tags that are a name

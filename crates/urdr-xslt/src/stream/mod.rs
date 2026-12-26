@@ -26,7 +26,9 @@ use std::sync::Arc;
 
 use urdr_xdm::{Item, NodeHandle, Sequence, TreeSource};
 use urdr_xml_parse::tree::TreeBuilder;
-use urdr_xml_parse::{Event, ParseOptions, Parser, StartElement};
+use urdr_xml_parse::{
+    ErrorKind, Event, Handler, NameRef, ParseOptions, Parser, StartElement, StartTag, XmlError,
+};
 
 use crate::compile::{Instr, Stylesheet};
 use crate::error::{Result, XsltError};
@@ -184,17 +186,25 @@ impl Streamer {
         let mut run = self.start(stylesheet, parse.base_uri, out, options);
         run.run.unnamed = parse.unnamed;
         let mut parser = Parser::new(input, parse).map_err(|e| parse_error(&e))?;
-        while let Some(event) = parser.next_event().map_err(|e| parse_error(&e))? {
-            if !run.started && is_node(&event) {
-                // The document type declaration comes before the first
-                // node: the trees made for the nodes keep its unparsed
-                // entities.
-                run.run.unparsed = parser.unparsed_entities();
-                run.run.element_content = ElementContent::of(parser.document_type());
+        let mut reading = Reading {
+            run,
+            doctype: false,
+            failed: None,
+        };
+        loop {
+            match parser.read(&mut reading) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => return Err(reading.failed.unwrap_or_else(|| parse_error(&e))),
             }
-            run.event(event)?;
+            if std::mem::take(&mut reading.doctype) {
+                // The trees made for the nodes keep the unparsed entities
+                // of the document type declaration.
+                reading.run.run.unparsed = parser.unparsed_entities();
+                reading.run.run.element_content = ElementContent::of(parser.document_type());
+            }
         }
-        run.finish()
+        reading.run.finish()
     }
 
     /// Starts streaming a document whose parser events the host gives
@@ -259,7 +269,70 @@ impl std::fmt::Debug for StreamRun<'_, '_> {
     }
 }
 
+/// Hands what the parser reads to a [`StreamRun`]. Text and end tags are
+/// looked at where they are, without an owned event for each.
+struct Reading<'a, 'w> {
+    run: StreamRun<'a, 'w>,
+    /// The document type declaration was just read.
+    doctype: bool,
+    /// The error of the transformation that made the parser stop.
+    failed: Option<XsltError>,
+}
+
+impl Reading<'_, '_> {
+    /// Stops the parser when the transformation failed, keeping the error.
+    fn note(&mut self, done: Result<()>) -> std::result::Result<(), XmlError> {
+        done.map_err(|e| {
+            let stop = XmlError::new(ErrorKind::External, e.to_string());
+            self.failed = Some(e);
+            stop
+        })
+    }
+}
+
+impl Handler for Reading<'_, '_> {
+    fn start_element(&mut self, start: &StartTag<'_>) -> std::result::Result<(), XmlError> {
+        let done = self.run.before_node();
+        let done = done.and_then(|()| self.run.run.start(start.to_start_element()));
+        self.note(done)
+    }
+
+    fn end_element(&mut self, _name: &NameRef<'_>) -> std::result::Result<(), XmlError> {
+        let done = self.run.before_node().and_then(|()| self.run.run.end());
+        self.note(done)
+    }
+
+    fn text(&mut self, text: &str) -> std::result::Result<(), XmlError> {
+        self.run.text.push_str(text);
+        Ok(())
+    }
+
+    fn event(
+        &mut self,
+        event: Event,
+        _location: Option<&str>,
+    ) -> std::result::Result<(), XmlError> {
+        self.doctype |= matches!(event, Event::Doctype { .. });
+        let done = self.run.event(event);
+        self.note(done)
+    }
+}
+
 impl StreamRun<'_, '_> {
+    /// Does what is due before a node other than text: starts the
+    /// document, and hands on the text read since the last node.
+    fn before_node(&mut self) -> Result<()> {
+        if !self.started {
+            self.started = true;
+            self.run.document()?;
+        }
+        if !self.text.is_empty() {
+            let t = std::mem::take(&mut self.text);
+            self.run.text(t)?;
+        }
+        Ok(())
+    }
+
     /// Takes the next event of the document, in the order a parser
     /// reports them; entity boundaries and declarations are passed over.
     ///
@@ -275,14 +348,7 @@ impl StreamRun<'_, '_> {
             ref e if !is_node(e) => return Ok(()),
             _ => {}
         }
-        if !self.started {
-            self.started = true;
-            self.run.document()?;
-        }
-        if !self.text.is_empty() {
-            let t = std::mem::take(&mut self.text);
-            self.run.text(t)?;
-        }
+        self.before_node()?;
         match event {
             Event::StartElement(s) => self.run.start(s),
             Event::EndElement(_) => self.run.end(),

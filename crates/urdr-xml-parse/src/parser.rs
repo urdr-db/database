@@ -1,22 +1,21 @@
-//! The pull parser: drives `quick-xml` over the document and over each
-//! entity's replacement text, and checks what `quick-xml` leaves out.
+//! The pull parser: drives the tokenizer over the document and over each
+//! entity's replacement text, and checks what the tokenizer leaves out.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::io::{self, BufRead, Cursor, Read};
-use std::rc::Rc;
+use std::io::{self, BufRead, Read};
 
-use quick_xml::Reader;
+#[cfg(test)]
 use quick_xml::events::Event as Raw;
 
 use crate::chars::{
-    is_name, is_name_start, is_ncname, is_referable, is_restricted, is_space, normalize_line_ends,
+    is_ascii_ncname, is_name, is_name_start, is_ncname, is_referable, is_restricted, is_space,
+    normalize_line_ends,
 };
 use crate::dtd::{ContentKind, Dtd, DtdReader, Lookup, char_reference, collapse};
 use crate::encoding::{self, Detected};
 use crate::error::{ErrorKind, Result, XmlError, limit, ns, wf};
-use crate::tokenize::{Token, Tokenizer};
+use crate::tokenize::{Stream, Token, Tokenizer};
 use crate::{
     AttributeRef, AttributeType, Budget, Event, Handler, NameRef, NamespaceRef, ParseOptions,
     StartTag, check_pi, parse_declaration,
@@ -24,44 +23,6 @@ use crate::{
 
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
-
-/// Copies the bytes the tokenizer consumes, so the parser can see a
-/// construct exactly as written (`quick-xml` normalizes `<!DOCTYPE`).
-/// Only a document type declaration is read back, so the copying stops
-/// (`seen` is `None`) once the root element has started.
-struct Tap<R> {
-    inner: R,
-    seen: Seen,
-}
-
-/// The bytes a [`Tap`] has copied since the parser last cleared them.
-type Seen = Rc<RefCell<Option<Vec<u8>>>>;
-
-impl<R: BufRead> Read for Tap<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let available = self.fill_buf()?;
-        let n = available.len().min(buf.len());
-        buf[..n].copy_from_slice(&available[..n]);
-        self.consume(n);
-        Ok(n)
-    }
-}
-
-impl<R: BufRead> BufRead for Tap<R> {
-    fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        self.inner.fill_buf()
-    }
-
-    fn consume(&mut self, amt: usize) {
-        if let Some(seen) = self.seen.borrow_mut().as_mut()
-            && let Ok(buf) = self.inner.fill_buf()
-        {
-            let n = amt.min(buf.len());
-            seen.extend_from_slice(&buf[..n]);
-        }
-        self.inner.consume(amt);
-    }
-}
 
 /// Normalizes XML 1.1 line ends in UTF-8 input before the tokenizer sees
 /// it, so that NEL (U+0085) and LS (U+2028) count as line ends everywhere,
@@ -168,27 +129,35 @@ fn declares_xml11(start: &[u8]) -> bool {
 
 /// What a frame reads its entity from.
 enum Source<'a> {
-    /// A stream: each event is copied into the frame's buffer.
-    Stream(Reader<Box<dyn BufRead + 'a>>),
-    /// UTF-8 text held in memory ([`Parser::from_bytes`]), cut by our own
-    /// tokenizer: tokens borrow from it, and `input` is what the
-    /// tokenizer was given, to read a construct back as written.
-    Bytes {
-        reader: Tokenizer<'a>,
-        input: &'a [u8],
-    },
+    /// A stream, or the replacement text of an entity: tokens borrow from
+    /// the frame's window.
+    Stream(Stream<'a>),
+    /// UTF-8 text held in memory ([`Parser::from_bytes`]): tokens borrow
+    /// from it.
+    Bytes(Tokenizer<'a>),
 }
 
 impl Source<'_> {
     fn position(&self) -> u64 {
         match self {
-            Self::Stream(reader) => reader.buffer_position(),
-            Self::Bytes { reader, .. } => reader.position() as u64,
+            Self::Stream(stream) => stream.position(),
+            Self::Bytes(reader) => reader.position() as u64,
+        }
+    }
+
+    /// Whether markup comes next, so that no text can follow the text
+    /// before it.
+    fn at_markup(&self) -> bool {
+        match self {
+            Self::Stream(stream) => stream.at_markup(),
+            Self::Bytes(reader) => reader.at_markup(),
         }
     }
 }
 
-/// The piece `quick-xml` read, as a [`Token`]: the same text.
+/// The piece `quick-xml` read, as a [`Token`]: the same text. The tests
+/// hold the tokenizer to it.
+#[cfg(test)]
 pub(crate) fn token<'e>(raw: &'e Raw<'_>) -> Token<'e> {
     match raw {
         Raw::Decl(d) => Token::Decl(d),
@@ -207,8 +176,8 @@ pub(crate) fn token<'e>(raw: &'e Raw<'_>) -> Token<'e> {
 
 struct Frame<'a> {
     source: Source<'a>,
-    /// Holds the event being read from a stream.
-    buf: Vec<u8>,
+    /// The text read from a stream and not yet used ([`Stream`]).
+    window: String,
     /// The entity's name; `None` for the document entity.
     entity: Option<String>,
     /// Open elements when the entity started; its content must close
@@ -295,7 +264,6 @@ impl Open {
 pub struct Parser<'a> {
     options: ParseOptions<'a>,
     frames: Vec<Frame<'a>>,
-    tap: Seen,
     detected: Detected,
     encoding: &'static str,
     dtd: Dtd,
@@ -312,6 +280,9 @@ pub struct Parser<'a> {
     /// In-scope namespace bindings, innermost last; `None` prefix is the
     /// default namespace, `None` URI undeclares.
     bindings: Bindings,
+    /// Text read for [`Parser::next_event`] that more text may follow.
+    text: Option<String>,
+    /// Events read and not yet handed out, which come after `text`.
     queue: VecDeque<Event>,
     /// The document declares XML 1.1 and [`ParseOptions::xml11`] is set.
     xml11: bool,
@@ -364,28 +335,50 @@ trait Sink {
     fn other(&mut self, event: Event, location: Option<&str>) -> Result<()>;
 }
 
-/// The parser's queue of events.
-struct Queued<'q>(&'q mut VecDeque<Event>);
+/// What one step of the parser gave, as events. Almost every step gives
+/// one event, which is kept apart from the queue so that it is moved
+/// once.
+struct Queued {
+    /// Text not followed by anything yet: more may come.
+    text: Option<String>,
+    /// The event after `text`.
+    next: Option<Event>,
+    /// The events after `next`.
+    more: VecDeque<Event>,
+}
 
-impl Sink for Queued<'_> {
+impl Queued {
+    fn push(&mut self, event: Event) {
+        if self.next.is_none() {
+            self.next = Some(event);
+        } else {
+            self.more.push_back(event);
+        }
+    }
+}
+
+impl Sink for Queued {
     fn text(&mut self, text: Cow<'_, str>) -> Result<()> {
-        self.0.push_back(Event::Text(text.into_owned()));
+        // Text comes before any other event of its step.
+        match &mut self.text {
+            Some(before) => before.push_str(&text),
+            None => self.text = Some(text.into_owned()),
+        }
         Ok(())
     }
 
     fn start(&mut self, start: &StartTag<'_>) -> Result<()> {
-        self.0
-            .push_back(Event::StartElement(start.to_start_element()));
+        self.push(Event::StartElement(start.to_start_element()));
         Ok(())
     }
 
     fn end(&mut self, name: NameRef<'_>) -> Result<()> {
-        self.0.push_back(Event::EndElement(name.to_qname()));
+        self.push(Event::EndElement(name.to_qname()));
         Ok(())
     }
 
     fn other(&mut self, event: Event, _location: Option<&str>) -> Result<()> {
-        self.0.push_back(event);
+        self.push(event);
         Ok(())
     }
 }
@@ -409,17 +402,6 @@ impl<H: Handler> Sink for Direct<'_, H> {
     fn other(&mut self, event: Event, location: Option<&str>) -> Result<()> {
         self.0.event(event, location)
     }
-}
-
-fn quick<R>(reader: R) -> Reader<R> {
-    let mut r = Reader::from_reader(reader);
-    let c = r.config_mut();
-    c.check_end_names = false;
-    c.allow_unmatched_ends = true;
-    c.check_comments = false;
-    c.expand_empty_elements = false;
-    c.trim_text(false);
-    r
 }
 
 /// Whether `s` is text of an XML 1.0 document that needs no look at its
@@ -494,7 +476,7 @@ impl<'a> Parser<'a> {
         options: ParseOptions<'a>,
     ) -> std::result::Result<Self, XmlError> {
         let mut opened = encoding::open(Box::new(input))?;
-        // `quick-xml` drops a byte order mark at the start of its input; a
+        // The one byte order mark a document may have is taken off; a
         // second one after the real one is text before the root element.
         let start = opened
             .reader
@@ -508,14 +490,8 @@ impl<'a> Parser<'a> {
         } else {
             opened.reader
         };
-        let tap = Rc::new(RefCell::new(Some(Vec::new())));
-        let reader: Box<dyn BufRead + 'a> = Box::new(Tap {
-            inner: input,
-            seen: Rc::clone(&tap),
-        });
         Ok(Self::over(
-            Source::Stream(quick(reader)),
-            tap,
+            Source::Stream(Stream::new(Some(input))),
             opened.detected,
             opened.encoding,
             options,
@@ -546,11 +522,7 @@ impl<'a> Parser<'a> {
             return Self::new(input, options);
         }
         Ok(Self::over(
-            Source::Bytes {
-                reader: Tokenizer::new(text),
-                input: text,
-            },
-            Rc::new(RefCell::new(None)),
+            Source::Bytes(Tokenizer::new(text)),
             detected,
             "UTF-8",
             options,
@@ -559,7 +531,6 @@ impl<'a> Parser<'a> {
 
     fn over(
         source: Source<'a>,
-        tap: Seen,
         detected: Detected,
         encoding: &'static str,
         options: ParseOptions<'a>,
@@ -568,12 +539,11 @@ impl<'a> Parser<'a> {
             options,
             frames: vec![Frame {
                 source,
-                buf: Vec::new(),
+                window: String::new(),
                 entity: None,
                 start_depth: 0,
                 base: options.base_uri.map(str::to_owned),
             }],
-            tap,
             detected,
             encoding,
             dtd: Dtd::default(),
@@ -585,6 +555,7 @@ impl<'a> Parser<'a> {
             names: String::new(),
             pools: Pools::default(),
             bindings: Vec::new(),
+            text: None,
             queue: VecDeque::new(),
             xml11: false,
             part: None,
@@ -624,11 +595,7 @@ impl<'a> Parser<'a> {
         options: ParseOptions<'a>,
     ) -> Self {
         let mut parser = Self::over(
-            Source::Bytes {
-                reader: Tokenizer::new(text),
-                input: text,
-            },
-            Rc::new(RefCell::new(None)),
+            Source::Bytes(Tokenizer::new(text)),
             detected,
             "UTF-8",
             options,
@@ -648,10 +615,7 @@ impl<'a> Parser<'a> {
         if let (Some(part), [frame]) = (&mut self.part, self.frames.as_mut_slice())
             && let Some(state) = part.paused.take()
         {
-            frame.source = Source::Bytes {
-                reader: Tokenizer::new(text),
-                input: text,
-            };
+            frame.source = Source::Bytes(Tokenizer::new(text));
             self.state = state;
             part.at = Some(at);
             part.outer = depth;
@@ -674,35 +638,39 @@ impl<'a> Parser<'a> {
     /// The first well-formedness, namespace, encoding or limit error. After
     /// an error the parser should not be used further.
     pub fn next_event(&mut self) -> std::result::Result<Option<Event>, XmlError> {
+        if let Some(event) = self.queue.pop_front() {
+            return Ok(Some(event));
+        }
         loop {
-            // Adjacent text (split by character references or by the
-            // reader) is delivered as one event.
-            let complete = match (self.queue.front(), self.queue.back()) {
-                (Some(Event::Text(_)), Some(Event::Text(_))) => self.state == State::Done,
-                (Some(_), _) => true,
-                (None, _) => false,
-            };
-            if complete {
-                let first = self.queue.pop_front();
-                if let Some(Event::Text(mut text)) = first {
-                    while let Some(Event::Text(next)) = self.queue.front() {
-                        text.push_str(next);
-                        self.queue.pop_front();
-                    }
-                    return Ok(Some(Event::Text(text)));
-                }
-                return Ok(first);
-            }
             if self.state == State::Done {
-                return Ok(None);
+                return Ok(self.text.take().map(Event::Text));
             }
             let offset = self.offset();
             self.budget.input = offset;
-            // The queue is taken out while the step fills it.
-            let mut queue = std::mem::take(&mut self.queue);
-            let done = self.step(&mut Queued(&mut queue));
-            self.queue = queue;
-            done.map_err(|e| e.at(offset))?;
+            // Adjacent text (split by character references or by the
+            // tokenizer) is delivered as one event: it waits for the
+            // first event of another kind.
+            let mut out = Queued {
+                text: self.text.take(),
+                next: None,
+                more: VecDeque::new(),
+            };
+            self.step(&mut out).map_err(|e| e.at(offset))?;
+            if !out.more.is_empty() {
+                self.queue = out.more;
+            }
+            match (out.text, out.next) {
+                (Some(text), Some(next)) => {
+                    self.queue.push_front(next);
+                    return Ok(Some(Event::Text(text)));
+                }
+                (None, Some(next)) => return Ok(Some(next)),
+                // Text up to a `<` is complete.
+                (Some(text), None) if self.frames.last().is_some_and(|f| f.source.at_markup()) => {
+                    return Ok(Some(Event::Text(text)));
+                }
+                (text, None) => self.text = text,
+            }
         }
     }
 
@@ -779,34 +747,47 @@ impl<'a> Parser<'a> {
 
     fn step<S: Sink>(&mut self, sink: &mut S) -> Result<()> {
         let document = self.frames.len() == 1;
-        if document && let Some(seen) = self.tap.borrow_mut().as_mut() {
-            seen.clear();
-        }
         let first = self.state == State::Start;
         let reading = self.frames.len().saturating_sub(1);
         let Some(frame) = self.frames.last_mut() else {
             self.state = State::Done;
             return Ok(());
         };
-        // An event from a stream lies in the frame's buffer, which is
-        // taken out for as long as the event is looked at; one from text
-        // in memory lies in that text. `written` is the bytes of the
-        // event as the text has them.
-        let mut buf = std::mem::take(&mut frame.buf);
-        buf.clear();
-        let streamed;
-        let (raw, written): (Token<'_>, Option<&'a [u8]>) = match &mut frame.source {
-            Source::Stream(reader) => {
-                streamed = reader.read_event_into(&mut buf).map_err(|e| convert(&e))?;
-                (token(&streamed), None)
+        // A piece of a stream lies in the frame's window, which is taken
+        // out for as long as the piece is looked at; one from text in
+        // memory lies in that text. `written` is the piece as the text
+        // has it.
+        let mut window = std::mem::take(&mut frame.window);
+        // Most end tags are just the name of the open element.
+        if let Some(open) = self.elements.last()
+            && self.elements.len() > frame.start_depth
+        {
+            let name = open.lexical(&self.names);
+            let closed = match &mut frame.source {
+                Source::Stream(stream) => stream.end_tag(&window, name),
+                Source::Bytes(reader) => reader.end_tag(name),
+            };
+            if closed {
+                frame.window = window;
+                return self.close(sink);
             }
-            Source::Bytes { reader, input } => {
+        }
+        let (raw, written): (Token<'_>, &str) = match &mut frame.source {
+            Source::Stream(stream) => loop {
+                match stream.next(&window) {
+                    Some(piece) => {
+                        break piece.map_err(|e| convert(&quick_xml::Error::from(e)))?;
+                    }
+                    None => stream.fill(&mut window).map_err(|e| convert(&e))?,
+                }
+            },
+            Source::Bytes(reader) => {
                 let from = reader.position();
                 let raw = reader
                     .next()
                     .map_err(|e| convert(&quick_xml::Error::from(e)))?;
                 self.piece = (from, reader.position());
-                (raw, input.get(from..reader.position()))
+                (raw, reader.written(from, reader.position()))
             }
         };
         if document && first && !matches!(raw, Token::Decl(_) | Token::Eof) {
@@ -824,21 +805,7 @@ impl<'a> Parser<'a> {
                     ))
                 }
             }
-            Token::DocType(_) => {
-                let seen = match written {
-                    Some(written) => written.to_vec(),
-                    None => self
-                        .tap
-                        .borrow_mut()
-                        .as_mut()
-                        .map(std::mem::take)
-                        .unwrap_or_default(),
-                };
-                match String::from_utf8(seen) {
-                    Ok(text) => self.doctype(&text, document, sink),
-                    Err(_) => Err(crate::error::encoding("the input is not valid UTF-8")),
-                }
-            }
+            Token::DocType(_) => self.doctype(written, document, sink),
             Token::Start(s) => self.start(s, false, sink),
             Token::Empty(s) => self.start(s, true, sink),
             Token::End(e) => self.end(e, sink),
@@ -851,7 +818,7 @@ impl<'a> Parser<'a> {
         // The frame that was read is still where it was, unless its
         // entity has ended.
         if let Some(frame) = self.frames.get_mut(reading) {
-            frame.buf = buf;
+            frame.window = window;
         }
         done
     }
@@ -1075,16 +1042,9 @@ impl<'a> Parser<'a> {
         self.budget
             .expand(text.0.len(), self.frames.len(), self.frames.len() > 1)?;
         sink.other(Event::StartEntity(name.to_owned()), text.1.as_deref())?;
-        // `quick-xml` would drop a leading U+FEFF, which here is content.
-        let mut body = text.0;
-        if body.starts_with('\u{feff}') {
-            body.drain(..'\u{feff}'.len_utf8());
-            sink.text(Cow::Borrowed("\u{feff}"))?;
-        }
-        let reader: Box<dyn BufRead + 'a> = Box::new(Cursor::new(body.into_bytes()));
         self.frames.push(Frame {
-            source: Source::Stream(quick(reader)),
-            buf: Vec::new(),
+            source: Source::Stream(Stream::new(None)),
+            window: text.0,
             entity: Some(name.to_owned()),
             start_depth: self.elements.len(),
             base: text.1,
@@ -1131,13 +1091,36 @@ impl<'a> Parser<'a> {
         if self.elements.len() >= self.options.limits.max_depth {
             return Err(limit("elements are nested too deeply"));
         }
-        if self.state != State::Root {
-            // No document type declaration can follow.
-            *self.tap.borrow_mut() = None;
-        }
         self.state = State::Root;
-        // Most tags are a name alone, and need no vectors. The vectors of
-        // the others keep their room from one tag to the next.
+        // Most tags are a simple name alone, for which there is nothing to
+        // split, normalize or take from the DTD.
+        if self.dtd.attlists.is_empty()
+            && raw.len() <= self.options.limits.max_name_length
+            && is_ascii_ncname(raw)
+        {
+            let uri = match binding(&self.bindings, None) {
+                Some(i) if self.options.namespaces => Uri::Bound(i),
+                _ => Uri::None,
+            };
+            let name = NameRef {
+                prefix: None,
+                local: raw,
+                uri: uri.get(&self.bindings),
+            };
+            sink.start(&StartTag {
+                name,
+                attributes: &[],
+                namespaces: &[],
+                empty,
+            })?;
+            if empty {
+                sink.end(name)?;
+            }
+            self.opened(raw, None, uri, self.bindings.len(), empty);
+            return Ok(());
+        }
+        // Many of the others are a name alone too, and need no vectors.
+        // The vectors of the rest keep their room from one tag to the next.
         let alone = raw.len() <= self.options.limits.max_name_length && is_name(raw);
         let mut raw_attrs = Vec::new();
         let name = if alone {
@@ -1323,6 +1306,13 @@ impl<'a> Parser<'a> {
         if !problems.is_empty() {
             self.dtd.model.problems.extend(problems);
         }
+        self.opened(name, prefix, uri, ns_mark, empty);
+        Ok(())
+    }
+
+    /// Notes the element whose start tag was read: as open, or as ended
+    /// when its tag is an `empty` one.
+    fn opened(&mut self, name: &str, prefix: Option<usize>, uri: Uri, ns_mark: usize, empty: bool) {
         if empty {
             self.bindings.truncate(ns_mark);
             if self.elements.is_empty() {
@@ -1350,7 +1340,6 @@ impl<'a> Parser<'a> {
                 content,
             });
         }
-        Ok(())
     }
 
     /// Splits a start tag (without `<`, `/` and `>`) into its name and its
@@ -1464,6 +1453,11 @@ impl<'a> Parser<'a> {
                 open.lexical(&self.names)
             )));
         }
+        self.close(sink)
+    }
+
+    /// Closes the innermost open element, whose end tag was read.
+    fn close<S: Sink>(&mut self, sink: &mut S) -> Result<()> {
         let Some(open) = self.elements.pop() else {
             return Ok(());
         };
