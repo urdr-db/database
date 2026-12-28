@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use urdr_engine::{
     AccessControl, CancelToken, DocumentRef, Engine, EngineError, Grant, Privilege, QueryLimits,
-    QueryRequest, ScramCredential, Session, StoreMode, Transaction,
+    QueryRequest, Sandbox, SandboxConfig, ScramCredential, Session, StoreMode, Transaction,
 };
 
 const PASSWORD: &str = "a long enough password";
@@ -315,4 +315,45 @@ fn the_snapshot_is_let_go_when_the_query_ends() {
         run(&a, "count(collection('d/c')//entry[lemma])").unwrap(),
         [(DOCS * 60).to_string()]
     );
+}
+
+/// A query that can no longer read a document back takes it for an empty
+/// one until it ends. It writes no file in that time: what a file held
+/// before is worth more.
+#[test]
+fn no_file_is_written_from_documents_that_cannot_be_read_back() {
+    let (dir, engine) = engine(Some(TIGHT), 1);
+    let root = crate::real_path(dir.path());
+    let out = root.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let config = SandboxConfig {
+        write_folders: vec![out.clone()],
+        ..SandboxConfig::default()
+    };
+    let engine = engine.with_sandbox(Sandbox::new(&config, &[&root.join("db")]).unwrap());
+    let a = engine.session("admin");
+    let file = |name: &str| out.join(name);
+    std::fs::write(file("all.xml"), "before").unwrap();
+    let path = |name: &str| file(name).to_string_lossy().into_owned();
+    // Holds every document, says so, and waits until the database is gone.
+    let query = format!(
+        "declare variable $all := for $d in collection('d/c') order by number($d/doc/@n) descending return $d; \
+         (sum($all/doc/@n)[. lt 0], file:write-text('{}', ''), \
+          (some $i in 1 to 100000000 satisfies file:exists(concat('{}', $i[. lt 0])))[not(.)], \
+          file:write('{}', $all))",
+        path("held"),
+        path("gone"),
+        path("all.xml"),
+    );
+    std::thread::scope(|scope| {
+        let ran = scope.spawn(|| run(&engine.session("admin"), &query));
+        while !file("held").exists() && !ran.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        a.drop_database("d").unwrap();
+        std::fs::write(file("gone"), "").unwrap();
+        assert_eq!(code(ran.join().unwrap()), "urdr:STOR0001");
+    });
+    assert!(file("held").exists());
+    assert_eq!(std::fs::read(file("all.xml")).unwrap(), b"before");
 }

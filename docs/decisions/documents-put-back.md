@@ -55,7 +55,8 @@ stylesheets, which still read everything first and count stored sizes.
 - *A result may end with an error.* If a document cannot be read back,
   because the disk fails, the database was dropped or the result waited
   too long, the query or its result ends with that error. It never goes
-  on with a document that is missing something.
+  on with a document that is missing something, and a query changes no
+  file with the File functions after that.
 
 **Alternatives.** Stopping such queries at the real size of their trees
 keeps the memory in check, but refuses queries that ran until now.

@@ -2486,19 +2486,19 @@ impl AvailableDocuments for Available {
         data: urdr_xq_exec::FileData<'_>,
         append: bool,
     ) -> Result<(), DynamicError> {
-        self.files(path)?.file_write(path, data, append)
+        self.files_to_change(path)?.file_write(path, data, append)
     }
 
     fn file_create_dir(&self, path: &Path) -> Result<(), DynamicError> {
-        self.files(path)?.file_create_dir(path)
+        self.files_to_change(path)?.file_create_dir(path)
     }
 
     fn file_delete(&self, path: &Path, recursive: bool) -> Result<(), DynamicError> {
-        self.files(path)?.file_delete(path, recursive)
+        self.files_to_change(path)?.file_delete(path, recursive)
     }
 
     fn file_move(&self, from: &Path, to: &Path) -> Result<(), DynamicError> {
-        self.files(from)?.file_move(from, to)
+        self.files_to_change(from)?.file_move(from, to)
     }
 }
 
@@ -2520,6 +2520,17 @@ impl Available {
         };
         let uris = outside.folder_uris(uri, &folder)?;
         Ok(Some((outside, uris)))
+    }
+
+    /// [`files`](Self::files) for a function that changes them. After a
+    /// document could not be read back the query goes on for a moment with
+    /// an empty one in its place; nothing it makes then may replace a file,
+    /// which unlike its result cannot be thrown away.
+    fn files_to_change(&self, path: &Path) -> Result<&crate::outside::Outside, DynamicError> {
+        match self.failed() {
+            Some(e) => Err(e.clone()),
+            None => self.files(path),
+        }
     }
 
     /// The files and hosts open to the query, for the EXPath File
