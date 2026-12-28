@@ -278,6 +278,14 @@ return file:write("/srv/urdr/export/" || $name, $letter)
 - **Writes happen at once**, as the query runs, the way BaseX and
   eXist-db do it. A query that fails halfway leaves the files it already
   wrote; there is no rollback for files.
+- **No files from missing documents.** A query that holds many
+  documents may put some back and read them again later
+  ([Searching collections](collections.md#which-lookups-stay-fast)). If
+  one cannot be read again, for example because somebody dropped its
+  database meanwhile, the query ends with an error. Since 28 Dec 2026 it
+  also writes, moves and deletes no more files from that moment on.
+  Before, it could still replace a good file with one that lacked those
+  documents.
 - A query that writes files runs exactly once. (A query that uses a
   full-text search's best hits is otherwise sometimes run a second time
   with every hit; one that writes files gets every hit the first time.)
