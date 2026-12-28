@@ -11,12 +11,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use urdr_bufmgr::BufferConfig;
+use urdr_io::Fs;
 use urdr_sim::{FaultConfig, Runner, Sim, SimFs, SimHandle};
 use urdr_storage_api::PAGE_SIZE;
 use urdr_txn::{
     COMPACT_MOVING, COMPACT_READY, CopyWriter, DATA_FILE, Database, DbConfig, TxnError, VTree,
 };
-use urdr_wal::WalConfig;
+use urdr_wal::{Wal, WalConfig};
 
 const DIR: &str = "/db";
 const COPY: &str = "/db/compact";
@@ -95,7 +96,7 @@ async fn contents(db: &Database<SimFs>) -> Contents {
 }
 
 async fn exists(fs: &SimFs, path: &str) -> bool {
-    use urdr_io::{DirectIo, Fs, OpenOptions};
+    use urdr_io::{DirectIo, OpenOptions};
     let o = OpenOptions {
         create: false,
         direct: DirectIo::Prefer,
@@ -743,6 +744,116 @@ fn a_failing_record_map_leaves_the_database_as_it_was() {
         drop(db);
         let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
         assert_eq!(contents(&db).await, want);
+    })
+    .unwrap();
+}
+
+/// Renames every file of the database in `from`, and of a copy in its
+/// folder [`COPY`], to the same place in `to`.
+async fn move_folder(fs: &SimFs, from: &str, to: &str) {
+    let mut names = vec![COMPACT_READY.to_owned(), COMPACT_MOVING.to_owned()];
+    for sub in ["", "compact/"] {
+        names.push(format!("{sub}{DATA_FILE}"));
+        let logs = Wal::file_names(fs, Path::new(&format!("{from}/{sub}"))).await;
+        names.extend(logs.unwrap().iter().map(|n| format!("{sub}{n}")));
+    }
+    for name in names {
+        if exists(fs, &format!("{from}/{name}")).await {
+            rename(fs, &format!("{from}/{name}"), &format!("{to}/{name}")).await;
+        }
+    }
+}
+
+async fn rename(fs: &SimFs, from: &str, to: &str) {
+    fs.rename(Path::new(from), Path::new(to)).await.unwrap();
+}
+
+/// A database whose copy is finished and marked, closed before the swap,
+/// and what it holds.
+async fn before_the_swap(fs: &SimFs, h: &SimHandle, rounds: u32) -> Contents {
+    let db = Database::create(fs, Path::new(DIR), ID, config())
+        .await
+        .unwrap();
+    fill(&db, h, rounds).await;
+    compact_beside(&db, fs, h, COPY).await.unwrap();
+    contents(&db).await
+}
+
+/// The swap finds the copy in the database's folder, also when that was
+/// moved after a crash, and does not touch what is at the old place now.
+#[test]
+fn a_moved_folder_finishes_its_compaction() {
+    // How far the swap had come: not begun; the old log deleted; the data
+    // file moved in, too.
+    for steps in 0..3 {
+        let sim = Sim::new(31 + steps);
+        let fs = sim.fs();
+        let h = sim.handle();
+        h.block_on(async {
+            let want = before_the_swap(&fs, &h, 25).await;
+            if steps > 0 {
+                Wal::remove_files(&fs, Path::new(DIR)).await.unwrap();
+                let (ready, moving) = (COMPACT_READY, COMPACT_MOVING);
+                rename(&fs, &format!("{DIR}/{ready}"), &format!("{DIR}/{moving}")).await;
+            }
+            if steps > 1 {
+                let (from, to) = (format!("{COPY}/{DATA_FILE}"), format!("{DIR}/{DATA_FILE}"));
+                rename(&fs, &from, &to).await;
+            }
+            move_folder(&fs, DIR, "/moved").await;
+            let other = before_the_swap(&fs, &h, 12).await;
+            assert!(want != other);
+
+            for (dir, want) in [("/moved", &want), (DIR, &other)] {
+                let db = Database::open(&fs, Path::new(dir), config()).await.unwrap();
+                same(&contents(&db).await, want);
+                assert!(!exists(&fs, &format!("{dir}/{COMPACT_READY}")).await);
+                assert!(!exists(&fs, &format!("{dir}/{COMPACT_MOVING}")).await);
+            }
+        })
+        .unwrap();
+    }
+}
+
+/// Without the whole copy the swap does not begin, and changes nothing: it
+/// goes through once the copy is back.
+#[test]
+fn a_swap_without_its_copy_changes_nothing() {
+    let sim = Sim::new(41);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let want = before_the_swap(&fs, &h, 20).await;
+        let log = Wal::file_names(&fs, Path::new(DIR)).await.unwrap();
+        for file in [DATA_FILE, "wal.ctl"] {
+            rename(&fs, &format!("{COPY}/{file}"), "/elsewhere").await;
+            let e = Database::open(&fs, Path::new(DIR), config()).await;
+            assert!(matches!(e, Err(TxnError::Corrupt(_))), "{:?}", e.err());
+            assert!(exists(&fs, &format!("{DIR}/{COMPACT_READY}")).await);
+            assert_eq!(Wal::file_names(&fs, Path::new(DIR)).await.unwrap(), log);
+            rename(&fs, "/elsewhere", &format!("{COPY}/{file}")).await;
+        }
+        let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
+        same(&contents(&db).await, &want);
+    })
+    .unwrap();
+}
+
+/// A copy outside the database's folder would be lost when that is moved.
+#[test]
+fn a_copy_elsewhere_is_not_used() {
+    let sim = Sim::new(42);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let db = Database::create(&fs, Path::new(DIR), ID, config())
+            .await
+            .unwrap();
+        fill(&db, &h, 5).await;
+        assert!(compact_beside(&db, &fs, &h, "/copy").await.is_err());
+        assert!(!exists(&fs, &format!("{DIR}/{COMPACT_READY}")).await);
+        db.go_on_without_copy(&fs).await.unwrap();
+        fill(&db, &h, 5).await;
     })
     .unwrap();
 }

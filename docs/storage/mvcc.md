@@ -251,7 +251,8 @@ the database directory names the copy's directory and files. From then on
 the copy wins, and `Database::open` finishes the swap before anything
 else, so a crash at any point of it is finished by the next open:
 
-1. While `compact.ready` exists: delete the old log
+1. While `compact.ready` exists: see that every file of the copy is there,
+   and refuse to open the database if not. Then delete the old log
    (`Wal::remove_files`: every segment, newest first, including any a
    crash left before the first one, so none can be read as part of the
    copy's log, which has the same database ID; then the control file).
@@ -263,6 +264,12 @@ A crash before the marker leaves the old database as it was and a partial
 copy in `target`, which the caller deletes before trying again. Moving a
 file within one file system is a rename, so the copy must be on the same
 file system as the database.
+
+`target` must be inside the database directory. Of the path in the marker
+only its last part counts: after a crash somebody may move the directory
+or copy it, or start the server with another relative path to it, and the
+copy goes along. What is at the old path then may belong to another
+database.
 
 **In the server** (decisions `compaction-schedule` and
 `online-compaction`). The database's thread reads the records and the
