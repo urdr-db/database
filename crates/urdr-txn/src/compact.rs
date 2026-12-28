@@ -13,7 +13,8 @@
 //! directory, written only once the copy is durable, says that the copy is
 //! complete; from then on the copy wins:
 //!
-//! 1. `compact.ready` (the copy's directory and file names): delete the old
+//! 1. `compact.ready` (the copy's directory and file names): see that the
+//!    copy is there, in this directory, wherever that is now; delete the old
 //!    log (`Wal::remove_files`: every segment, newest first so a retry finds
 //!    the rest, then its control file), then rename the marker to
 //!    `compact.moving`.
@@ -107,6 +108,10 @@ fn encode_marker(target: &Path, names: &[String]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The name of the copy's directory, and its files. The marker has the path
+/// of that directory as it was when the copy was made. The database
+/// directory, which it is in, may have been moved or copied since, and what
+/// is at the old path then belongs to another database.
 fn decode_marker(b: &[u8]) -> Result<(PathBuf, Vec<String>)> {
     if b.len() < 16 || b[0..8] != MARKER_MAGIC {
         return Err(corrupt("compaction marker has a bad magic"));
@@ -122,9 +127,11 @@ fn decode_marker(b: &[u8]) -> Result<(PathBuf, Vec<String>)> {
     let text =
         std::str::from_utf8(payload).map_err(|_| corrupt("compaction marker is not UTF-8"))?;
     let mut lines = text.split('\n');
-    let target = PathBuf::from(lines.next().unwrap_or_default());
+    let name = Path::new(lines.next().unwrap_or_default())
+        .file_name()
+        .ok_or_else(|| corrupt("compaction marker names no directory"))?;
     let names = lines.map(str::to_owned).collect();
-    Ok((target, names))
+    Ok((name.into(), names))
 }
 
 async fn write_file<F: Fs>(fs: &F, path: &Path, data: &[u8]) -> Result<()> {
@@ -154,6 +161,32 @@ async fn read_marker<F: Fs>(fs: &F, path: &Path) -> Result<Option<(PathBuf, Vec<
     decode_marker(&buf.as_slice()[..len]).map(Some)
 }
 
+async fn is_there<F: Fs>(fs: &F, path: &Path) -> Result<bool> {
+    match fs.open(path, opts(false)).await {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_err(e)),
+    }
+}
+
+/// How many of the files `names` are in `place`.
+async fn how_many<F: Fs>(fs: &F, place: &Path, names: &[String]) -> Result<usize> {
+    let mut found = 0;
+    for name in names {
+        found += usize::from(is_there(fs, &place.join(name)).await?);
+    }
+    Ok(found)
+}
+
+/// The error for a swap whose copy is not whole. Nothing may be changed
+/// then: what is there may be all there is of the database.
+fn incomplete(copy: &Path) -> TxnError {
+    corrupt(format!(
+        "a compaction was interrupted, and files of its finished copy are missing in {}",
+        copy.display()
+    ))
+}
+
 /// Finishes a compaction whose copy is complete: swaps the copy's files
 /// into `dir`. Does nothing when `dir` has no marker. [`Database::open`]
 /// calls this first, so a crash during a swap is finished on the next open.
@@ -161,9 +194,13 @@ pub(crate) async fn finish_swap<F: Fs>(fs: &F, dir: &Path) -> Result<()> {
     let ready = dir.join(COMPACT_READY);
     let moving = dir.join(COMPACT_MOVING);
     if read_marker(fs, &moving).await?.is_none() {
-        let Some(_) = read_marker(fs, &ready).await? else {
+        let Some((name, names)) = read_marker(fs, &ready).await? else {
             return Ok(());
         };
+        let copy = dir.join(name);
+        if how_many(fs, &copy, &names).await? < names.len() {
+            return Err(incomplete(&copy));
+        }
         // Step 1: the old log goes, every segment of it, so none is left to
         // be read as part of the copy's log, which has the same database ID.
         Wal::remove_files(fs, dir).await?;
@@ -171,19 +208,28 @@ pub(crate) async fn finish_swap<F: Fs>(fs: &F, dir: &Path) -> Result<()> {
         fs.sync_dir(dir).await.map_err(io_err)?;
     }
     // Step 2: the copy moves in.
-    let Some((target, names)) = read_marker(fs, &moving).await? else {
+    let Some((name, names)) = read_marker(fs, &moving).await? else {
         return Err(corrupt("compaction marker vanished during the swap"));
     };
+    let copy = dir.join(name);
     for name in &names {
-        match fs.rename(&target.join(name), &dir.join(name)).await {
+        match fs.rename(&copy.join(name), &dir.join(name)).await {
             Ok(()) => {}
             // Moved by an earlier attempt.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(io_err(e)),
         }
     }
+    if how_many(fs, dir, &names).await? < names.len() {
+        return Err(incomplete(&copy));
+    }
     fs.sync_dir(dir).await.map_err(io_err)?;
-    fs.sync_dir(&target).await.map_err(io_err)?;
+    // The copy's directory is empty now, and may be gone since an earlier
+    // attempt.
+    match fs.sync_dir(&copy).await {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_err(e)),
+        _ => {}
+    }
     fs.remove(&moving).await.map_err(io_err)?;
     fs.sync_dir(dir).await.map_err(io_err)?;
     Ok(())
@@ -191,7 +237,7 @@ pub(crate) async fn finish_swap<F: Fs>(fs: &F, dir: &Path) -> Result<()> {
 
 impl<F: Fs + Clone> Database<F> {
     /// Copies the database, packed, into `target`, an existing empty
-    /// directory, and marks the copy as ready. The next
+    /// directory inside this one, and marks the copy as ready. The next
     /// [`open`](Self::open) of this database's directory swaps it in.
     ///
     /// The copy holds the newest committed version of every record of
@@ -279,6 +325,12 @@ impl<F: Fs + Clone> Database<F> {
     pub async fn use_copy(&self, fs: &F, copy: &CopyFiles) -> Result<()> {
         let marker = encode_marker(&copy.target, &copy.names)?;
         let dir = self.dir();
+        if copy.target.parent() != Some(dir) {
+            return Err(corrupt(format!(
+                "the copy in {} is not inside the database directory",
+                copy.target.display()
+            )));
+        }
         let tmp = dir.join(format!("{COMPACT_READY}.tmp"));
         write_file(fs, &tmp, &marker).await?;
         fs.rename(&tmp, &dir.join(COMPACT_READY))
@@ -378,7 +430,7 @@ mod tests {
         let b = encode_marker(Path::new("/db/compact"), &names).unwrap();
         assert_eq!(b.len() % IO_ALIGN, 0);
         let (t, n) = decode_marker(&b).unwrap();
-        assert_eq!(t, PathBuf::from("/db/compact"));
+        assert_eq!(t, PathBuf::from("compact"));
         assert_eq!(n, names);
         let mut bad = b.clone();
         bad[20] ^= 1;
