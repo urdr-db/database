@@ -26,7 +26,9 @@
 //!    [`stays_inside_hits`] shows the query never looks elsewhere. For
 //!    one that changes stored nodes in place ([`changes_nodes_in_place`])
 //!    the nodes next to the hits are read too (decision `edit-reads`),
-//!    since the new version is built from the tree the query read.
+//!    since the new version is built from the tree the query read. The
+//!    context document is read in part in the same way when the query
+//!    looks at it only through index scans (decision `context-reads`).
 //!
 //! 5. A scan the query only counts (`count(collection("db/c")//entry)`,
 //!    `exists(...)`, `empty(...)`) is counted in the path index, and a
@@ -61,8 +63,8 @@ use urdr_xdm::{AtomicType, AtomicValue, NodeHandle, NodeKey, SentNode, TreeId, T
 use urdr_xq_exec::{AvailableDocuments, DynamicError, FileEntry, IndexResults, LateItems};
 use urdr_xq_plan::{
     Axis, DocumentCall, IndexPath, KeyKind, Op, OpKind, ScanRef, UserFunction, ValueTest, VarName,
-    VarSource, any_operator, changes_nodes_in_place, document_calls, fulltext_scans, index_scans,
-    operand_fits, range_scans, revalidates, use_range_indexes,
+    VarSource, any_operator, changes_nodes_in_place, context_scans, context_use, document_calls,
+    fulltext_scans, index_scans, operand_fits, range_scans, revalidates, use_range_indexes,
 };
 
 use crate::counted::Use;
@@ -123,6 +125,10 @@ pub(crate) struct Wanted {
     /// Whether documents read only for scan hits may be read in part:
     /// [`stays_inside_hits`] holds for the query.
     pub(crate) partial: bool,
+    /// Whether the context document may be read in part, for the hits of
+    /// the scans over it: the query looks at it only through those
+    /// (decision `context-reads`).
+    pub(crate) context_partial: bool,
     /// Whether the query may change nodes in place
     /// ([`changes_nodes_in_place`]), so that a document read in part needs
     /// what is around the hits as well (decision `edit-reads`).
@@ -158,6 +164,18 @@ const PARTIAL_READ_MAX_HITS: usize = 24;
 /// collection fail with `urdr:LIMT0001`, although it reads a few
 /// kilobytes of each.
 const PARTIAL_READ_BYTES_PER_HIT: u64 = 8 * 1024;
+
+/// The stored size from which a context document is read in part for a
+/// query that changes nothing (decision `context-reads`). A smaller one is
+/// read whole in a few milliseconds and kept for the next query, which
+/// often has the same context document.
+const CONTEXT_PART_FROM: u64 = 256 * 1024;
+
+/// A label no node has, for a document read for no node at all: only its
+/// document node, which is above every label, comes out.
+fn nowhere() -> OrdPath {
+    OrdPath::from_ordinals(&[i64::MIN + 1])
+}
 
 /// The built-in functions that look at nodes outside the subtree of the
 /// node they are given (its root, ancestors or the whole document), or
@@ -201,12 +219,27 @@ fn leaves_subtree(function: &urdr_xq_functions::BuiltinFunction) -> bool {
 /// `partial-reads`). Deliberately strict: every axis step anywhere in the
 /// query, the bodies of the functions it declares included, goes down
 /// (child, descendant, attribute, self), there is no `/` root expression
-/// and no path that starts at the root (`//entry`, also as an index scan),
-/// no call of a function that reaches the root, the ancestors or the
+/// and no path from the root (`//entry`, also as an index scan) but those
+/// asked of the context document, no call of a function that reaches the root, the ancestors or the
 /// whole document, no call of a declared function without a body (an
 /// external one), and no function item, whose body could do any of that
 /// out of sight.
 pub(crate) fn stays_inside_hits(plan: &Op) -> bool {
+    // `//entry` starts at the root of the document it is asked in, which
+    // may be a hit's.
+    goes_down(plan) && !context_use(plan).inner_scans
+}
+
+/// Whether the query looks at its context document only through index
+/// scans, and from the nodes they find goes nowhere else, so that it may
+/// be read in part for them (decision `context-reads`). Where such a scan
+/// is asked does not matter: the index answers it for this document.
+fn scans_its_context(plan: &Op) -> bool {
+    goes_down(plan) && !context_use(plan).read
+}
+
+/// [`stays_inside_hits`], but for the index scans from a root.
+fn goes_down(plan: &Op) -> bool {
     // The bodies of the declared functions are part of the plan, so the
     // check below goes through them too: a call of one stays inside when
     // its body does.
@@ -226,11 +259,7 @@ pub(crate) fn stays_inside_hits(plan: &Op) -> bool {
         OpKind::UserCall { function, .. } => {
             declared.get(*function).is_none_or(|f| f.body.is_none())
         }
-        // `//entry` starts at the root of the document it is asked in,
-        // which may be a hit's.
         OpKind::Root
-        | OpKind::IndexScan { source: None, .. }
-        | OpKind::RangeScan { .. }
         | OpKind::FunctionRef(_)
         | OpKind::InlineFunction(_)
         | OpKind::DynamicCall { .. }
@@ -539,10 +568,13 @@ impl Plan {
         // (decision `late-reads`). So is a document that is validated
         // once it is changed.
         let edits = changes_nodes_in_place(plan);
-        let partial = !out.computed && stays_inside_hits(plan) && !(edits && revalidates(plan));
+        let may = !out.computed && !(edits && revalidates(plan));
+        let partial = may && stays_inside_hits(plan);
+        let context_partial = may && scans_its_context(plan);
         let pieces = !changes_stored(plan);
         for w in out.databases.values_mut() {
             w.partial = partial;
+            w.context_partial = context_partial;
             w.edits = edits;
             w.pin = out.computed;
             w.pieces = pieces;
@@ -1722,12 +1754,35 @@ pub(crate) async fn read(
         rewritten = Some(plan);
     }
 
-    // The documents to read whole: the context document, the ones
-    // `fn:doc` names, and whole collections. A document read only for
-    // scan hits is read in part when the query stays inside them, or
-    // whole otherwise.
+    // The scans that need the context document, when it can be read in
+    // part for them: the index answered each.
+    let (kept, incarnation) = kept;
+    let in_part = wanted
+        .context
+        .as_ref()
+        .filter(|_| wanted.context_partial)
+        .filter(|path| {
+            wanted.edits
+                || known.entry(path).is_some_and(|e| {
+                    // One an earlier request kept costs nothing more.
+                    e.size >= CONTEXT_PART_FROM
+                        && !(shared && kept.get(incarnation, e.version, &join(db, path)).is_some())
+                })
+        })
+        .zip(rewritten.as_ref())
+        .and_then(|(path, plan)| {
+            let answered = |id| got.context_scans.iter().any(|(i, _)| *i == id);
+            Some((path, context_scans(plan, &answered)?))
+        });
+
+    // The documents to read whole: the context document unless its scans
+    // say what it is needed for, the ones `fn:doc` names, and whole
+    // collections. A document read only for scan hits is read in part
+    // when the query stays inside them, or whole otherwise.
     let mut whole: BTreeSet<String> = BTreeSet::new();
-    whole.extend(wanted.context.iter().cloned());
+    if in_part.is_none() {
+        whole.extend(wanted.context.iter().cloned());
+    }
     for path in &wanted.docs {
         if got.doc_results.get(path).is_some_and(Result::is_ok) {
             whole.insert(path.clone());
@@ -1790,11 +1845,34 @@ pub(crate) async fn read(
             whole.insert(path.clone());
         }
     }
+    if let Some((path, scans)) = in_part.filter(|(path, _)| !whole.contains(*path)) {
+        let set = parts.entry(path.clone()).or_default();
+        let many = got
+            .context_scans
+            .iter()
+            .filter(|(id, _)| scans.contains(id))
+            .flat_map(|(_, labels)| labels)
+            .any(|l| {
+                set.insert(l.clone());
+                set.len() > PARTIAL_READ_MAX_HITS
+            });
+        if many {
+            parts.remove(path);
+            whole.insert(path.clone());
+        } else if set.is_empty() {
+            // The query has its context item all the same.
+            set.insert(nowhere());
+        }
+    }
     // A document an update may change is read around its hits, here, or
     // whole when that is no less work (decision `edit-reads`).
     let mut around: BTreeMap<String, Arc<StoredDocument>> = BTreeMap::new();
     if wanted.edits {
         for (path, labels) in &parts {
+            // Nothing in it can be changed.
+            if labels.contains(&nowhere()) {
+                continue;
+            }
             let Some(e) = known.entry(path) else {
                 continue;
             };
@@ -1815,7 +1893,7 @@ pub(crate) async fn read(
                 }
             }
         }
-        parts.retain(|path, _| around.contains_key(path));
+        parts.retain(|path, labels| around.contains_key(path) || labels.contains(&nowhere()));
     }
     let mut needed: BTreeSet<String> = whole.clone();
     needed.extend(parts.keys().cloned());
@@ -1904,7 +1982,6 @@ pub(crate) async fn read(
     // (decision `caller-thread-decode`).
     let mut paths = Vec::new();
     let mut wants = Vec::new();
-    let (kept, incarnation) = kept;
     for path in needed {
         let Some(e) = known.entry(&path) else {
             continue;
@@ -2801,12 +2878,11 @@ mod tests {
         )));
         // A path from the root looks at all of the hit's document, also
         // where the plan makes an index scan of it.
-        let scanned = |q: &str| {
-            stays_inside_hits(&urdr_xq_plan::use_path_index(
-                crate::keys::compile(q).unwrap(),
-            ))
-        };
+        let plan = |q: &str| urdr_xq_plan::use_path_index(crate::keys::compile(q).unwrap());
+        let scanned = |q: &str| stays_inside_hits(&plan(q));
         assert!(scanned(hits));
+        // Not the context document, which is another.
+        assert!(scanned(&format!("//k/@n, {hits}")));
         for q in [
             format!("{hits}/count(//k)"),
             format!("{hits}[empty(//k[. = 'x'])]"),

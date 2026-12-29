@@ -99,6 +99,8 @@ a database is created, opened or dropped, never while a job runs.
    ancestors are read (decision `partial-reads`). A query that changes
    stored nodes in place reads the nodes beside the hits too, since the
    new version is built from the tree it read (decision `edit-reads`).
+   The context document is read in part too when the query looks at it
+   only through index scans (decision `context-reads`).
    Everything else is read whole. The documents a query holds at the same time must fit in its
    memory limit (`urdr:LIMT0001` otherwise). The worker finds the documents and fetches their chunks;
    the caller's thread decodes them (`doc_reads.rs`).

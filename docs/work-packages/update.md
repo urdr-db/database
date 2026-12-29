@@ -97,7 +97,7 @@ A write that touches a record an unfinished transaction holds fails at once with
 - **Crates:** `urdr-engine`, `urdr-xq-update`, `urdr-nodestore`. **Depends on:** U-08. **Review.**
 - **Do:** let an update query whose targets an index finds read only the parts of the document it changes, and save them against the version it read.
 - **Done when:** for random documents and updates the result equals that of reading the whole document, and updates that need the rest of the document still read it.
-- **State:** done (decision `edit-reads`), also in `urdr-index` and `urdr-catalog`, which say how much of a document an edit needs for the indexes. A context document is still read whole.
+- **State:** done (decision `edit-reads`), also in `urdr-index` and `urdr-catalog`, which say how much of a document an edit needs for the indexes. A context document is read in part since decision `context-reads`.
 
 ### U-11 Unit numbers that stay
 - **Crates:** `urdr-fulltext`, `urdr-catalog`. **Depends on:** U-08. **Review.**
