@@ -256,8 +256,9 @@ of 3,177 and 2,273 of 2,273). The latest successful runs on `main`
 CI run 2179 of urdr-db/database, 30 Nov 2026, commit `17c238b`,
 CI run 2181, 1 Dec 2026, commit `8bcec9e`, CI run 2208, late on
 22 Dec 2026, commit `4e768cb`, CI run 2246, late on 23 Dec 2026,
-commit `3fcc8e4`, CI run 2275, 25 Dec 2026, commit `1f36d84`, and
-CI run 2286, 28 Dec 2026, commit `875ec1c`) give
+commit `3fcc8e4`, CI run 2275, 25 Dec 2026, commit `1f36d84`,
+CI run 2286, 28 Dec 2026, commit `875ec1c`, and CI run 2290, late on
+28 Dec 2026, commit `4d16558`) give
 exactly the same numbers, holdout included. Since
 28 Nov the runner gives each test's query as many threads as a server
 would by default (the machine's cores, up to four; see
