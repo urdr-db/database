@@ -102,6 +102,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`page-cache-size`](page-cache-size.md) | 2026-11-20 | Each database caches up to 1 GiB of pages by default, configurable per server |
 | [`page-check-once`](page-check-once.md) | 2026-11-25 | A B+tree page is checked in full once for each version of its bytes, remembered by a mark in the buffer manager that every change clears, instead of on every access |
 | [`parallel-builds`](parallel-builds.md) | 2026-11-21 | Bulk loads and index builds may use several CPU cores: helper threads do work that needs no storage, and the database thread applies their results in document order, so what is stored is the same |
+| [`edit-reads`](edit-reads.md) | 2026-12-29 | An update query whose nodes an index finds reads only those nodes, the elements above them and their neighbours; the indexes say when they need more of the document |
 | [`partial-reads`](partial-reads.md) | 2026-11-20 | Documents read only for index hits are read in part when the query, with the functions it declares, provably looks only inside the hits |
 | [`partial-writes`](partial-writes.md) | 2026-12-29 | An edit writes only the chunks and index entries it changes; what changed is found by comparing the two versions, so nothing but the comparison decides it, and lists and chunks may be cut anywhere |
 | [`path-index-lists`](path-index-lists.md) | 2026-11-20 | Path index entries are lists per path and document |

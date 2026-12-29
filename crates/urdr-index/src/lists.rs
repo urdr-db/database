@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use urdr_io::Fs;
 use urdr_nodestore::OrdPath;
-use urdr_txn::{Txn, VTree, prefix_end};
+use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
 
 use crate::path::{LIST_BYTES, Result, corrupt, fits, put_label, varint};
 
@@ -206,6 +206,26 @@ pub(crate) async fn edit<F: Fs + Clone>(
         }
     }
     Ok(())
+}
+
+/// Whether node `label` is filed under `head`.
+pub(crate) async fn has<F: Fs + Clone>(
+    tree: &VTree,
+    db: &Database<F>,
+    snapshot: &Snapshot,
+    head: &[u8],
+    label: &OrdPath,
+    node_end: NodeEnd,
+) -> Result<bool> {
+    let mut upto = head.to_vec();
+    upto.extend_from_slice(label.as_bytes());
+    upto.push(0);
+    let Some((k, v)) = tree.before(db, snapshot, head, &upto).await? else {
+        return Ok(false);
+    };
+    let mut nodes = Vec::new();
+    nodes_of(&k[head.len()..], &v, node_end, &mut nodes)?;
+    Ok(nodes.iter().any(|(l, _)| l == label.as_bytes()))
 }
 
 /// Removes every entry under `head`.

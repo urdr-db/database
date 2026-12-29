@@ -210,12 +210,13 @@ pub(crate) fn changes(
             continue;
         };
         touched.database(db)?;
-        // The new version is built from the tree the query read, so one
-        // read in part (decision `partial-reads`) would lose every node
-        // the read left out. The engine reads documents whole for
-        // queries that change nodes in place; this refuses the save, and
-        // changes nothing, should one ever slip through.
-        if doc.is_partial() {
+        // The new version is built from the tree the query read. One read
+        // in part for looking only (decision `partial-reads`) lacks what
+        // is next to the nodes it was read for. The engine reads what a
+        // query changes whole, or around those nodes (decision
+        // `edit-reads`); this refuses the save, and changes nothing,
+        // should one ever slip through.
+        if doc.is_partial() && doc.whole_parts().is_empty() {
             return Err(EngineError::new(
                 ErrorCode::NIMP0001,
                 format!(

@@ -39,19 +39,19 @@ The job runs nightly and publishes its results next to the other benchmarks.
 
 A regression of more than 5% on any row blocks merge once the row is green.
 
-## Small edits to a large document (U-08)
+## Small edits to a large document (U-08, U-10)
 
-Measured on 29 Dec 2026 on a 4-core cloud machine: one update query on a 20 MB document of 133,000 entries, in a collection with the automatic indexes, then also with a full-text index on the entries. "Before" stores the whole document again (U-07), "after" writes only what changed (decision `partial-writes`).
+Measured on 29 Dec 2026 on a 4-core cloud machine: one update query on a 20 MB document of 133,000 entries, in a collection with the automatic indexes, then also with a full-text index on the entries. "Before" stores the whole document again (U-07), "writes little" writes only what changed (U-08, decision `partial-writes`), and "reads little" also reads only what is around it (U-10, decision `edit-reads`).
 
-| Edit | Before | After |
-| --- | --- | --- |
-| One attribute, text, entry or element name | 5.5 to 6.7 s | 1.8 to 2.0 s |
-| One attribute, with a full-text index | 8.8 to 10.6 s | 2.1 s |
-| Some words of one entry, with a full-text index | 9.4 to 9.7 s | 2.6 s |
-| One entry added or deleted, with a full-text index | 9.6 to 9.7 s | 5.0 to 5.8 s |
-| A value in every 100th entry | 5.7 to 6.2 s | 2.3 s |
-| A value in every entry | 47 s | 3.6 to 4.6 s |
+| Edit | Before | Writes little | Reads little |
+| --- | --- | --- | --- |
+| One attribute, text, entry or element name | 5.5 to 6.7 s | 1.8 to 2.0 s | 5 to 21 ms |
+| One attribute, with a full-text index | 8.8 to 10.6 s | 2.1 s | 3 ms |
+| Some words of one entry, with a full-text index | 9.4 to 9.7 s | 2.6 s | 0.6 s |
+| One entry added or deleted, with a full-text index | 9.6 to 9.7 s | 5.0 to 5.8 s | 3.9 to 4.3 s |
+| A value in every 100th entry | 5.7 to 6.2 s | 2.3 s | the same |
+| A value in every entry | 47 s | 3.6 to 4.6 s | the same |
 
-What is left is mostly reading and comparing the whole document (U-10) and redoing its full-text entries (U-11).
+What is left is redoing a document's full-text entries (U-11).
 
 Reading a document stays fast however often it was edited. A document of 1 MB, with 5,000 paragraphs, was edited 100,000 times, one paragraph at a time. Forty reads of it then took 83.5 ms, against 77.4 ms for the same content freshly stored: 8% slower, within the 10% that U-08 allows. `URDR_WEAR_EDITS=100000 cargo test --release -p urdr-nodestore a_document_edited_often -- --nocapture` repeats this.

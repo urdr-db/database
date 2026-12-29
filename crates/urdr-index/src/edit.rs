@@ -9,19 +9,27 @@
 //! only those, for both versions, and writes only what is not the same.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use urdr_io::Fs;
 use urdr_nodestore::{Changes, OrdPath, StoredDocument};
+use urdr_txn::Snapshot;
 use urdr_xdm::{NodeKey, NodeKind, TreeSource};
 
 use crate::path::{NodeTest, PathId, PathIndex, PathStep, Result, corrupt};
+use crate::range::{KeyEvaluator, RangeIndexHandle};
+use crate::value::ValueIndex;
 
 /// The namespace of `xml:lang`.
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// Two versions of a document and the nodes whose index entries may
 /// differ between them.
+///
+/// The versions may be the same part of the document, read around the
+/// nodes an edit changed ([`StoredDocument::whole_parts`]);
+/// [`reach`](Self::reach) says whether that part is enough.
 #[derive(Debug)]
 pub struct DocEdit {
     pub(crate) old: Arc<StoredDocument>,
@@ -163,6 +171,104 @@ impl DocEdit {
     /// The version after.
     pub fn new_version(&self) -> &Arc<StoredDocument> {
         &self.new
+    }
+}
+
+/// How much of a document the indexes need to follow an edit that was made
+/// from only parts of it ([`DocEdit::reach`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// What the edit has.
+    Enough,
+    /// These nodes with their subtrees, in document order.
+    Parts(Vec<OrdPath>),
+    /// All of it.
+    Whole,
+}
+
+impl DocEdit {
+    /// The elements around the changes of which this edit, read in parts,
+    /// has only some of the content, in document order.
+    fn cut_off(&self) -> BTreeSet<OrdPath> {
+        let mut out = BTreeSet::new();
+        for top in self.old.whole_parts() {
+            let mut up = top.parent();
+            while let Some(p) = up.filter(|p| self.around.contains(p)) {
+                up = p.parent();
+                out.insert(p);
+            }
+        }
+        out
+    }
+
+    /// How much of the document the path index, `values` and `ranges`
+    /// need for this edit. `values` is `None` for a collection without a
+    /// value index, or one that is built later. What an index says of an
+    /// element may depend on all of its content: its value, or the key of
+    /// a range index on it.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn reach<F: Fs + Clone>(
+        &self,
+        snapshot: &Snapshot,
+        paths: &PathIndex<F>,
+        values: Option<&ValueIndex<F>>,
+        ranges: &[Rc<RangeIndexHandle>],
+        eval: &dyn KeyEvaluator,
+    ) -> Result<Reach> {
+        if !self.old.is_partial() {
+            return Ok(Reach::Enough);
+        }
+        let below = |i: &Rc<RangeIndexHandle>| {
+            let mut fields = i.def().fields.iter();
+            fields.all(|f| eval.reads_subtree_only(&f.expr))
+        };
+        if !ranges.is_empty() && (self.namespaces || !ranges.iter().all(below)) {
+            return Ok(Reach::Whole);
+        }
+        let targets: Vec<PathId> = ranges
+            .iter()
+            .flat_map(|i| paths.match_paths(&i.def().target))
+            .collect();
+        let mut at = Paths::new(paths, &self.old);
+        let mut parts: Vec<OrdPath> = Vec::new();
+        let inside = |parts: &[OrdPath], l: &OrdPath| {
+            let last = parts.last();
+            last.is_some_and(|p| l.as_bytes().starts_with(p.as_bytes()))
+        };
+        for label in self.cut_off() {
+            if inside(&parts, &label) {
+                continue;
+            }
+            let path = at
+                .of(&label)
+                .await?
+                .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
+            let whole = targets.contains(&path)
+                || match values {
+                    Some(v) => !v.wraps(snapshot, path, self, &label).await?,
+                    None => false,
+                };
+            if whole {
+                if label.depth() <= 1 {
+                    return Ok(Reach::Whole);
+                }
+                parts.push(label);
+            }
+        }
+        if parts.is_empty() {
+            return Ok(Reach::Enough);
+        }
+        parts.extend(self.old.whole_parts().iter().cloned());
+        parts.sort_unstable();
+        let mut out: Vec<OrdPath> = Vec::with_capacity(parts.len());
+        for p in parts {
+            if !inside(&out, &p) {
+                out.push(p);
+            }
+        }
+        Ok(Reach::Parts(out))
     }
 }
 

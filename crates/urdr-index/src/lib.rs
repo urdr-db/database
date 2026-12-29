@@ -26,7 +26,7 @@ mod range;
 pub mod sort;
 mod value;
 
-pub use edit::DocEdit;
+pub use edit::{DocEdit, Reach};
 pub use path::{
     IndexError, NameTest, NodeTest, PathEntries, PathId, PathIndex, PathStep, PathTable, Posting,
     Result, Step, StepAxis, StoredPaths, path_tally,

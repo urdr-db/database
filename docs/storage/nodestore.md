@@ -212,6 +212,19 @@ exception: whether an ancestor's attributes run on into the next chunk.
 That is asked only when a chunk's last label is a child of the ancestor,
 and answered by stepping over the chunk's records without building any.
 
+**For an edit** (U-10, decision `edit-reads`) `NodeStore::read_around(
+snapshot, doc, targets)` reads more: the target's neighbours, up to and
+with the next element on each side, of which only its own record. The node
+after a target follows its subtree. The one before is found from the
+record in front of the target: that record is the neighbour or lies inside
+it, so its label names the neighbour, whose record is then read from its
+own chunk. An attribute stands for its element. Markers are left out: they
+stay as stored in front of nodes that do not change. The result says which
+subtrees it has whole (`StoredDocument::whole_parts`), and
+`prepare_version` accepts it as the old version. When more than a quarter
+of the chunks would be read, or a target is the document element, there is
+no result and the caller reads the document whole.
+
 ## Decoding on other threads (decisions `parallel-builds`, `caller-thread-decode`)
 
 Index builds read every document of a collection, and decompressing and
@@ -300,8 +313,11 @@ again (`edit.rs`):
   directory does.
 
 When more than half of a document's chunks have a change, it is written whole
-as if it were new. `store_version` returns the changes, from which the
-indexes find the entries to change (`docs/storage/indexes.md`).
+as if it were new, unless `old` is only a part of it. `store_version`
+returns the changes, from which the indexes find the entries to change
+(`docs/storage/indexes.md`). It is `prepare_version`, which makes the
+version and its changes, and `write_version`, which writes it: the catalog
+asks the indexes in between how much of the document they need.
 
 The events of an edited document usually come from a tree, which knows
 nothing of entity references, CDATA sections, how attributes were written,

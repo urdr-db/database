@@ -32,6 +32,14 @@ The shell says how many documents a query changed, for example
 `(1 document changed, saved)`. Over HTTP, every query answer carries the
 header `Urdr-Documents-Changed` (`0` for a query that changes nothing).
 
+**Large documents.** An update that finds its nodes by a value an
+[index](indexes.md) knows, like the one above, reads and writes only those
+places in the document. Changing one entry of a 20 MB file takes a few
+milliseconds. Name the document with `doc()`, as above, and look only
+inside the nodes you found. An update that finds them by position
+(`//book[500]`), or steps to their parents or neighbours, reads the whole
+document first, which takes a second or two for 20 MB.
+
 Besides changing nodes, an update query can create, replace, delete and
 rename whole stored documents:
 

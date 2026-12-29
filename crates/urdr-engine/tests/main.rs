@@ -16,6 +16,7 @@ mod conditional_store;
 mod counted;
 mod disk_reserve;
 mod doc_reads;
+mod edit_reads;
 mod explain;
 mod fn_transform;
 mod folder_lock;

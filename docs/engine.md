@@ -96,10 +96,10 @@ a database is created, opened or dropped, never while a job runs.
    Index scans that start at such a call are answered from the path and
    value indexes, and only documents with hits are read. When the query
    provably looks only inside those hits, only the hit subtrees and their
-   ancestors are read (decision `partial-reads`), unless the query
-   changes stored nodes in place: an update's new version is built from
-   the tree it read, so it reads its documents whole. Everything else is read
-   whole. The documents a query holds at the same time must fit in its
+   ancestors are read (decision `partial-reads`). A query that changes
+   stored nodes in place reads the nodes beside the hits too, since the
+   new version is built from the tree it read (decision `edit-reads`).
+   Everything else is read whole. The documents a query holds at the same time must fit in its
    memory limit (`urdr:LIMT0001` otherwise). The worker finds the documents and fetches their chunks;
    the caller's thread decodes them (`doc_reads.rs`).
    A scan the query only counts (`count`, `exists`, `empty`), alone or

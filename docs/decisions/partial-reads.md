@@ -64,3 +64,7 @@ always its whole size. At 1 GB in the comparison, a lemma prefix with
 hits in most of the 5,800 files (`rid`) failed with `urdr:LIMT0001`,
 because its documents together took 1.19 GB, although the query read a
 few kilobytes of each.
+
+**Updates read in part too (2026-12-29).** Decision `edit-reads`
+replaces the rule of 23 Nov: a query that changes stored nodes in place
+reads its documents around the nodes it changes, under the same check.
