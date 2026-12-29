@@ -220,6 +220,72 @@ fn a_failing_update_changes_nothing() {
     assert_eq!(version(&s, "c/1.xml"), v1);
 }
 
+/// A stored document keeps exactly one root element (decision
+/// `one-root`); a copy the query made may have any content.
+#[test]
+fn an_update_leaves_a_stored_document_one_root() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    store(&s, "c/1.xml", "<!--a--><r><e/></r>");
+    let xml = text(&s, "c/1.xml");
+    store(&s, "c/2.xml", "<r><e/></r>");
+    let v = version(&s, "c/1.xml");
+    for (query, says) in [
+        ("delete node /r", "without a root element"),
+        ("replace node /r with ()", "without a root element"),
+        ("replace node /r with <!--x-->", "without a root element"),
+        ("delete node /node()", "without a root element"),
+        ("insert node <s/> after /r", "with 2 root elements"),
+        ("insert node <s/> as first into /", "with 2 root elements"),
+        (
+            "replace node /r with (<a/>, <b/>, <c/>)",
+            "with 3 root elements",
+        ),
+        ("insert node text { 'x' } before /r", "with text outside"),
+        ("insert node text { ' ' } into /", "with text outside"),
+        // The other document is not changed either.
+        (
+            "delete node doc('d/c/2.xml')//e, delete node /r",
+            "/d/c/1.xml without a root element",
+        ),
+        (
+            "delete node /r, urdr:rename-document('d/c/1.xml', 'd/c/9.xml')",
+            "without a root",
+        ),
+    ] {
+        let e = run(&s, query, Some("c/1.xml")).unwrap_err();
+        assert_eq!(e.code.to_string(), "urdr:DOC0001", "{query}: {e:?}");
+        assert!(e.message.contains(says), "{query}: {}", e.message);
+        assert_eq!(text(&s, "c/1.xml"), xml, "{query}");
+        assert_eq!(version(&s, "c/1.xml"), v, "{query}");
+        assert_eq!(text(&s, "c/2.xml"), "<r><e/></r>", "{query}");
+    }
+    for (query, want) in [
+        ("replace node /r with <s><e/></s>", "<!--a--><s><e/></s>"),
+        ("insert node <t/> before /s, delete node /s", "<!--a--><t/>"),
+        (
+            "insert node <?p q?> after /t, delete node /comment()",
+            "<t/><?p q?>",
+        ),
+        ("rename node /t as 'r'", "<r/><?p q?>"),
+    ] {
+        assert_eq!(run(&s, query, Some("c/1.xml")).unwrap().1, 1, "{query}");
+        let now = text(&s, "c/1.xml").replace('\n', "");
+        assert_eq!(now, want, "{query}");
+    }
+    // A document that is deleted or replaced needs no root before that.
+    let r = run(
+        &s,
+        "delete node /r, fn:put(<new/>, 'd/c/1.xml')",
+        Some("c/1.xml"),
+    );
+    assert_eq!(r.unwrap().1, 1);
+    assert_eq!(text(&s, "c/1.xml"), "<new/>");
+    // What the query made itself may have any content.
+    let copy = "copy $c := (/) modify delete node $c/new return count($c/node())";
+    assert_eq!(run(&s, copy, Some("c/1.xml")).unwrap().0, ["0"]);
+}
+
 #[test]
 fn updates_need_write() {
     let (_dir, engine) = engine();

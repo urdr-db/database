@@ -159,7 +159,8 @@ impl Touched<'_> {
 /// two document operations name one document (`XUDY0031` for two
 /// `fn:put`); `urdr:TXN0002` for changes in more than one database
 /// (decision U-D3); `urdr:DOC0001` if a stored node breaks a parser
-/// limit; `urdr:NIMP0001` for a change to a document the query read only
+/// limit, or a stored document would not have exactly one root element
+/// (decision `one-root`); `urdr:NIMP0001` for a change to a document the query read only
 /// in part, which the engine does not do.
 pub(crate) fn changes(
     pul: &PendingUpdates,
@@ -240,6 +241,7 @@ pub(crate) fn changes(
         if replaced {
             continue;
         }
+        one_root(&version.events, &format!("/{db}/{path}"))?;
         let kept = version
             .origins
             .iter()
@@ -286,6 +288,44 @@ pub(crate) fn changes(
         puts,
         count,
     }))
+}
+
+/// Refuses a new version of the stored document at `path` that is no XML
+/// document (decision `one-root`): one without exactly one root element,
+/// or with text beside it. XQuery Update allows it, but nobody could
+/// store that text again.
+///
+/// # Errors
+/// `urdr:DOC0001`.
+fn one_root(events: &[Event], path: &str) -> Result<(), EngineError> {
+    let mut depth = 0usize;
+    let mut roots = 0usize;
+    let mut text = false;
+    for e in events {
+        match e {
+            Event::StartElement(_) => {
+                roots += usize::from(depth == 0);
+                depth += 1;
+            }
+            Event::EndElement(_) => depth = depth.saturating_sub(1),
+            Event::Text(_) | Event::CData(_) => text |= depth == 0,
+            _ => {}
+        }
+    }
+    let left = match (roots, text) {
+        (1, false) => return Ok(()),
+        (1, true) => "with text outside its root element".to_owned(),
+        (0, _) => "without a root element".to_owned(),
+        (n, _) => format!("with {n} root elements"),
+    };
+    Err(EngineError::new(
+        ErrorCode::DOC0001,
+        format!(
+            "the update would leave {path} {left}; a stored document has exactly one, \
+             and nothing but comments and processing instructions beside it. Nothing \
+             was changed"
+        ),
+    ))
 }
 
 /// The documents `fn:put` stores, as parser events: each node as the
