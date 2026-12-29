@@ -8,6 +8,9 @@
 # makes a random password: `docker compose cp
 # init:/data/security/initial-admin-password .` copies it out.
 #
+# The image is private. Log in with `docker login ghcr.io` and an account
+# that has access, or build it (docs/server.md, Docker) and set URDR_IMAGE.
+#
 # To open it to other machines, read https://github.com/urdr-db/studio/blob/main/docs/running.md first.
 
 services:

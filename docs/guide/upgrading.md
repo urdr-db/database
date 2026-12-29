@@ -63,7 +63,10 @@ a backup made after the upgrade.
   then the server does not start. With the compose file from the
   repository: `docker compose pull`, `docker compose stop`,
   `docker compose run --rm --no-deps urdr upgrade --data-dir /data`, then
-  `docker compose up -d`.
+  `docker compose up -d`. The image is private: log in with
+  `docker login ghcr.io` and an account that has access, or
+  [build it yourself](https://github.com/urdr-db/database/blob/main/docs/server.md#docker)
+  and leave out the `pull`.
 - **The first start takes longer** with large full-text indexes, because
   they are built again.
 - **Some queries take longer, and are right now.** A query that looked at

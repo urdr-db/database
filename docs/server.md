@@ -45,7 +45,7 @@ For tests and local use, `urdr init --self-signed` writes `urdr-data/tls/server.
 
 ## Docker
 
-Each release pushes an image to `ghcr.io/urdr-db/urdr` (decision 73). It holds only the static `urdr` binary and the Urðr Studio release named in `studio.lock` on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. The quickest start is the compose file in the repository, which does all of this and opens Studio on this machine only (`docs/studio/running.md`). By hand, initialise the volume once, then start the server:
+Each release pushes an image to `ghcr.io/urdr-db/urdr` (decision 73). It holds only the static `urdr` binary and the Urðr Studio release named in `studio.lock` on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. The image is private: log in first with a GitHub account that has access (`docker login ghcr.io`), or build it yourself as shown at the end of this section. The quickest start is the compose file in the repository, which does all of this and opens Studio on this machine only (`docs/studio/running.md`). By hand, initialise the volume once, then start the server:
 
 ```sh
 docker volume create urdr-data
@@ -60,7 +60,18 @@ Each release also pushes `ghcr.io/urdr-db/urdr:VERSION-headless` (and `headless`
 
 To bind-mount a host folder instead of a volume, create it owned by uid 65532 with mode `0700`, or run the container as the folder's owner with `--user`: the server refuses a data directory that other accounts can write.
 
-Building the image yourself takes the Linux binary and the Urðr Studio release named in `studio.lock` first. `scripts/fetch-studio.sh` downloads that release's zip from urdr-db/studio, checks it against the SHA-256 in `studio.lock` and unpacks it into `dist/studio` (decision `studio-repository`):
+To build the image without a Rust toolchain, take the Linux binary from the release. In a checkout of the release's tag, with `curl` and `unzip` installed:
+
+```sh
+V=0.7.0
+mkdir -p dist
+curl -fsSL https://github.com/urdr-db/database/releases/download/v$V/urdr-$V-x86_64-unknown-linux-musl.tar.gz | tar -xz --strip-components=1 -C dist
+scripts/fetch-studio.sh
+docker build --build-arg URDR_BINARY=dist/urdr -t urdr:$V .
+echo "URDR_IMAGE=urdr:$V" >> .env   # the compose file then uses it
+```
+
+Building everything from source takes the Linux binary and the Urðr Studio release named in `studio.lock` first. `scripts/fetch-studio.sh` downloads that release's zip from urdr-db/studio, checks it against the SHA-256 in `studio.lock` and unpacks it into `dist/studio` (decision `studio-repository`):
 
 ```sh
 cargo build --release --locked -p urdr-server --target x86_64-unknown-linux-musl
