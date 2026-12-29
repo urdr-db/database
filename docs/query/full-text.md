@@ -237,6 +237,10 @@ server packs every word's postings of all documents into shared records
 from 0.80× to 0.35× the XML. After that, two transactions that change
 different documents with words in common may conflict, and one retries.
 
+**Edits.** An update query changes only the postings of the units it
+touches (decision `unit-numbers`): a unit keeps its number in the index
+when others are put in or taken out.
+
 **Versions.** The index records `FOLD_VERSION`, `ANALYZER_VERSION` and
 its layout version; when the catalog opens a database built with others,
 it rebuilds every full-text index in one transaction.

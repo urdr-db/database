@@ -84,7 +84,7 @@ A write that touches a record an unfinished transaction holds fails at once with
 - **Do:** compare an edited document with the stored one; rewrite only the chunks whose records changed, splitting and merging them as they grow and shrink; add and remove only the path, value, range and full-text entries that changed; write the document whole, as before, when more of it changed than a measured share.
 - **Done when:** after random edits every index equals a rebuilt one and the document reads back the same; a crash suite finds the old version or the new one; reading a document after 100,000 edits is no more than 10% slower than reading it freshly stored; `docs/benchmarks.md` has the edit times before and after.
 - **Must not touch:** the page format or log record kinds; the wire protocol.
-- **State:** done (decision `partial-writes`). A change that may alter a unit's words still redoes the document's full-text entries whole, until U-11.
+- **State:** done (decision `partial-writes`). A change that may alter a unit's words redid the document's full-text entries whole, until U-11.
 
 ### U-09 A check of a database's indexes
 - **Crates:** `urdr-catalog`, `urdr-engine`, `urdr-protocol`, `urdr-client`, `urdr-shell`; `clients/typescript`. **Depends on:** U-07. **Review** (`spec/protocol`).
@@ -103,3 +103,4 @@ A write that touches a record an unfinished transaction holds fails at once with
 - **Crates:** `urdr-fulltext`, `urdr-catalog`. **Depends on:** U-08. **Review.**
 - **Do:** number a document's full-text units so that inserting or deleting one leaves the others' postings alone.
 - **Done when:** the U-08 tests pass for edits that insert and delete units, and such an edit writes only its own unit's postings.
+- **State:** done (decision `unit-numbers`), also in `urdr-fulltext-core` and `urdr-index`.

@@ -15,7 +15,9 @@
 
 mod build;
 mod check;
+mod edit;
 mod index;
+mod number;
 mod shared;
 
 pub use urdr_fulltext_core::analysis;

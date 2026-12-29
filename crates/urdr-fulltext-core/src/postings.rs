@@ -8,9 +8,9 @@
 //! appends, and a phrase is matched by walking its rarest word's units and
 //! seeking each other word's list forward to the same unit.
 
-/// A unit: document and the unit's number in it (its place in document
-/// order among the document's units).
-pub type UnitKey = (u64, u32);
+/// A unit: document and the unit's number in it. Numbers grow in document
+/// order; they need not follow one another.
+pub type UnitKey = (u64, u64);
 
 /// The units holding a word, in (document, unit) order, with each unit's
 /// number of words and the word's positions in it, in order.
@@ -295,12 +295,12 @@ mod tests {
     }
 
     fn unit() -> impl proptest::strategy::Strategy<Value = UnitKey> {
-        (0u64..6, 0u32..6)
+        (0u64..6, 0u64..6)
     }
 
     /// A unit's number of words, the same wherever it is added.
     fn words_of(u: UnitKey) -> u32 {
-        (u.0 * 7 + u64::from(u.1)) as u32 + 1
+        (u.0 * 7 + u.1) as u32 + 1
     }
 
     fn adds() -> impl proptest::strategy::Strategy<Value = Vec<(UnitKey, Vec<u32>)>> {

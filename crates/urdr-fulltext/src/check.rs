@@ -4,16 +4,17 @@
 //!
 //! What is compared is each word at each position of each unit, not how
 //! records are cut or whether a document's postings are its own or were
-//! packed into shared records.
+//! packed into shared records. The number a unit has depends on the edits
+//! its document went through, so a document's words are counted with the
+//! numbers its stored units have.
 
 use urdr_index::Result;
 use urdr_index::check::{Compared, Records, Tally, hash_bytes, hash_number};
 
 use crate::build::DocWords;
-use crate::index::{
-    corrupt, decode_own, index_of, read_doc, read_label, split_term, unit_key, varint,
-};
-use crate::shared;
+use crate::edit::numbers_of;
+use crate::index::{corrupt, decode_own, index_of, read_doc, read_unit_row, split_term, unit_key};
+use crate::{number, shared};
 
 // What an entry says, before its parts.
 const WORD: u64 = 1;
@@ -32,7 +33,7 @@ const FULL_RECORD: usize = 200;
 #[derive(Debug, Default)]
 struct Words {
     term: u64,
-    last: Option<(u32, u32)>,
+    last: Option<(u64, u32)>,
     /// Whether the next position must come after `last`, not repeat it:
     /// it is in another record, though the last one was not full, so that
     /// record is there twice.
@@ -49,8 +50,8 @@ impl Words {
     }
 
     /// Adds one piece; `false` when it does not come after the last one.
-    fn add(&mut self, unit: u32, words: u32, positions: &[u32], tally: &mut Tally) -> bool {
-        let head = hash_number(self.term, u64::from(unit) << 32 | u64::from(words));
+    fn add(&mut self, unit: u64, words: u32, positions: &[u32], tally: &mut Tally) -> bool {
+        let head = hash_number(hash_number(self.term, unit), u64::from(words));
         for &p in positions {
             match self.last {
                 Some(last) if last == (unit, p) && !self.apart => continue,
@@ -69,26 +70,23 @@ impl Words {
 /// The units of one document, tallied from its records in order.
 #[derive(Debug, Default)]
 struct Units {
-    /// How many came before.
-    count: u64,
-    /// The last one's label.
-    last: Vec<u8>,
+    /// The last one's label and number.
+    last: Option<(Vec<u8>, u64)>,
 }
 
 impl Units {
     fn add(&mut self, record: &[u8], tally: &mut Tally) -> Result<()> {
-        let mut prev = Vec::new();
+        let (mut label, mut number) = (Vec::new(), 0);
         let mut at = 0;
         while at < record.len() {
-            read_label(record, &mut at, &mut prev)?;
-            let words = varint(record, &mut at)?;
-            if self.last.as_slice() >= prev.as_slice() && self.count > 0 {
+            let words = read_unit_row(record, &mut at, &mut label, &mut number)?;
+            if let Some((l, n)) = &self.last
+                && (*l >= label || *n >= number)
+            {
                 return Err(corrupt("full-text units are out of order"));
             }
-            self.last.clone_from(&prev);
-            let h = hash_number(hash_number(UNIT, self.count), words as u64);
-            tally.add_hash(hash_bytes(h, &prev));
-            self.count += 1;
+            self.last = Some((label.clone(), number));
+            tally.add_hash(hash_bytes(hash_number(UNIT, u64::from(words)), &label));
         }
         Ok(())
     }
@@ -101,15 +99,22 @@ impl DocWords {
     }
 
     /// The document's entries in the index counted for a check
-    /// ([`urdr_index::check`]).
+    /// ([`urdr_index::check`]), its units with the numbers they have in
+    /// `stored`, the document's units records
+    /// ([`units_of`](crate::FullTextIndex::units_of)).
     ///
     /// # Errors
     /// None in practice: the words were just read.
-    pub fn tally(&self) -> Result<Tally> {
+    pub fn tally(&self, stored: &Records) -> Result<Tally> {
         let mut t = Tally::default();
+        // Damaged records, or ones of other units, do not match in any
+        // case; the check says so when it comes to them.
+        let numbers = numbers_of(stored).unwrap_or_default();
         self.each_term(|term, postings| {
             let mut words = Words::new(term.as_bytes());
             for (_, unit, count, positions) in postings {
+                let place = number::place(unit);
+                let unit = numbers.get(place).copied().unwrap_or(unit);
                 if !words.add(unit, count, &positions, &mut t) {
                     return Err(corrupt("words are out of order"));
                 }

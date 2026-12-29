@@ -17,7 +17,8 @@
 //! - `ft.shared`, postings of many documents per record, made by
 //!   [`FullTextIndex::pack`] before compaction and by
 //!   [`FullTextIndex::build`] (see `shared`).
-//! - `ft.units`: the label and number of words of every unit.
+//! - `ft.units`: the label, number and number of words of every unit. A
+//!   unit keeps its number when others come or go (see `number`).
 //! - `ft.stats`: per document, its number of units and words. The totals
 //!   over all documents give the averages ranking needs; keeping them per
 //!   document means two transactions loading different documents never
@@ -51,7 +52,7 @@ use urdr_fulltext_core::{FtQuery, FullTextDef, UnitText};
 
 use crate::build::FullTextBuild;
 use crate::check::FullTextTree;
-use crate::shared;
+use crate::{number, shared};
 
 /// A damaged index.
 pub(crate) fn corrupt(w: impl Into<String>) -> IndexError {
@@ -70,10 +71,11 @@ pub const BUILD_MEMORY: usize = 64 << 20;
 /// Target size of one postings or units record's value.
 pub(crate) const RECORD_BYTES: usize = 640;
 /// Most positions written in one piece of a postings record.
-const PIECE_POSITIONS: usize = 64;
+pub(crate) const PIECE_POSITIONS: usize = 64;
 /// Version of the entry layout; 4 added the pair terms of common words
-/// (decision `fulltext-common-pairs`).
-const LAYOUT_VERSION: u32 = 4;
+/// (decision `fulltext-common-pairs`), 5 unit numbers that stay (decision
+/// `unit-numbers`).
+const LAYOUT_VERSION: u32 = 5;
 const VERSION_KEY: &[u8] = b"version";
 
 /// What `is_current` compares: the fold, analyzer and layout versions.
@@ -118,18 +120,16 @@ pub(crate) fn varint(b: &[u8], at: &mut usize) -> Result<usize> {
 pub(crate) fn decode_own(
     v: &[u8],
     ps: &mut Vec<u32>,
-    mut want: impl FnMut(u32) -> bool,
-    mut f: impl FnMut(u32, u32, &[u32]),
+    mut want: impl FnMut(u64) -> bool,
+    mut f: impl FnMut(u64, u32, &[u32]),
 ) -> Result<()> {
-    let mut unit = 0usize;
+    let mut unit = 0u64;
     let mut at = 0;
     while at < v.len() {
-        // The first piece has the unit number, later ones the gap.
-        unit += varint(v, &mut at)?;
+        unit = number::read(v, &mut at, unit)?;
         let words =
             u32::try_from(varint(v, &mut at)?).map_err(|_| corrupt("bad full-text unit length"))?;
         let n = varint(v, &mut at)?;
-        let unit = u32::try_from(unit).map_err(|_| corrupt("bad unit number"))?;
         if !want(unit) {
             skip_varints(v, &mut at, n)?;
             continue;
@@ -279,45 +279,88 @@ pub(crate) fn doc_key(id: u64, doc: u64) -> [u8; 16] {
     k
 }
 
-/// Records whose values are lists of pieces, each starting with a label
-/// written against the previous one (the first in full). A new record
-/// starts when the next piece would pass the size limit. The first record
-/// of a list has the shortest key, the list's prefix; later ones add
-/// what keeps them apart.
-struct Records {
-    out: Vec<(Vec<u8>, Vec<u8>)>,
-    prev: Vec<u8>,
+/// Reads one unit of a units record: its label becomes `label` and its
+/// number `number`, which were those of the unit before it (nothing and 0
+/// at the start of a record). Returns its number of words.
+pub(crate) fn read_unit_row(
+    b: &[u8],
+    at: &mut usize,
+    label: &mut Vec<u8>,
+    number: &mut u64,
+) -> Result<u32> {
+    read_label(b, at, label)?;
+    let words = varint(b, at)?;
+    *number = if words & 1 == 0 {
+        number::next_main(*number)
+    } else {
+        number::read(b, at, *number)?
+    };
+    u32::try_from(words >> 1).map_err(|_| corrupt("bad full-text unit length"))
 }
 
-impl Records {
-    fn new() -> Self {
+/// Units records: lists of units, each with its label written against the
+/// previous one (the first in full), its number of words, and its number
+/// unless that is the next one. A new record starts when the next unit
+/// would pass the size limit. The first record of a document has the
+/// shortest key, the index and document; later ones add their first
+/// unit's label.
+pub(crate) struct UnitRows {
+    pub(crate) out: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The key of the document's first record.
+    head: Vec<u8>,
+    /// Whether the first record made is the document's first.
+    first: bool,
+    /// Most bytes of a record.
+    size: usize,
+    label: Vec<u8>,
+    number: u64,
+}
+
+impl UnitRows {
+    pub(crate) fn new(head: Vec<u8>, first: bool, size: usize) -> Self {
         Self {
             out: Vec::new(),
-            prev: Vec::new(),
+            head,
+            first,
+            size,
+            label: Vec::new(),
+            number: 0,
         }
     }
 
-    /// Adds a piece for `label`: `body` follows the label. `key` gives the
-    /// key of a new record, told whether it is the first.
-    fn add(&mut self, label: &[u8], body: &[u8], key: impl FnOnce(bool) -> Vec<u8>) {
-        let mut piece = Vec::with_capacity(body.len() + 8);
-        if let Some((k, v)) = self.out.last_mut() {
-            put_label(&self.prev, label, &mut piece);
-            piece.extend_from_slice(body);
-            let limit = RECORD_BYTES.min(VTree::max_value(k.len()));
-            if v.len() + piece.len() <= limit {
-                v.extend_from_slice(&piece);
-                self.prev.clear();
-                self.prev.extend_from_slice(label);
-                return;
+    pub(crate) fn add(&mut self, label: &[u8], number: u64, words: u32) {
+        let piece = |prev: &[u8], prev_number: u64| {
+            let mut out = Vec::with_capacity(label.len() + 8);
+            put_label(prev, label, &mut out);
+            let next = number::next_main(prev_number) == number;
+            put_varint((words as usize) << 1 | usize::from(!next), &mut out);
+            if !next {
+                number::put(prev_number, number, &mut out);
             }
-            piece.clear();
+            out
+        };
+        let full = match self.out.last_mut() {
+            Some((k, v)) => {
+                let piece = piece(&self.label, self.number);
+                let limit = self.size.min(VTree::max_value(k.len()));
+                let fits = v.len() + piece.len() <= limit;
+                if fits {
+                    v.extend_from_slice(&piece);
+                }
+                !fits
+            }
+            None => true,
+        };
+        if full {
+            let mut k = self.head.clone();
+            if !(self.first && self.out.is_empty()) {
+                k.extend_from_slice(label);
+            }
+            self.out.push((k, piece(&[], 0)));
         }
-        put_label(&[], label, &mut piece);
-        piece.extend_from_slice(body);
-        self.out.push((key(self.out.is_empty()), piece));
-        self.prev.clear();
-        self.prev.extend_from_slice(label);
+        self.label.clear();
+        self.label.extend_from_slice(label);
+        self.number = number;
     }
 }
 
@@ -442,9 +485,9 @@ pub(crate) trait Terms {
 /// with its word positions, units in document order; and each unit's
 /// number of words.
 #[derive(Default)]
-struct DocTerms {
-    terms: HashMap<String, Vec<(usize, Vec<u32>)>, foldhash::fast::RandomState>,
-    words: Vec<u32>,
+pub(crate) struct DocTerms {
+    pub(crate) terms: HashMap<String, Vec<(usize, Vec<u32>)>, foldhash::fast::RandomState>,
+    pub(crate) words: Vec<u32>,
 }
 
 impl Terms for DocTerms {
@@ -516,12 +559,44 @@ pub(crate) fn read_units(
     Ok(u.finish())
 }
 
+/// Reads units `labels` of `doc` for `index`: their words go to `terms`,
+/// numbered from 0 in `labels`, and each unit's number of words to `done`.
+pub(crate) fn read_words(
+    index: &FullTextHandle,
+    doc: &StoredDocument,
+    labels: &[OrdPath],
+    terms: &mut impl Terms,
+    mut done: impl FnMut(usize, usize),
+) -> Result<()> {
+    // Inherited languages, by node of `doc`.
+    let mut langs = Langs::default();
+    let mut out = Out::new(UnitWords {
+        terms,
+        config: index.analysis(),
+        pairs: Pairs::default(),
+        unit: 0,
+        count: 0,
+    });
+    for (i, label) in labels.iter().enumerate() {
+        let node = doc
+            .find(label)
+            .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
+        out.words.unit = i;
+        out.words.count = 0;
+        out.words.pairs.clear();
+        index.text().read_into(doc, node, &mut langs, &mut out);
+        let count = out.words.count;
+        out.words.terms.unit_done(i, count);
+        done(i, count);
+    }
+    Ok(())
+}
+
 /// The units and stats records of one document, made as its units are
 /// read, all at once ([`read_units`]) or a part at a time
 /// ([`FullTextParts`]).
 struct UnitRecords {
-    units: Records,
-    prefix: Vec<u8>,
+    units: UnitRows,
     /// Units read so far.
     count: usize,
     /// Their words.
@@ -530,11 +605,8 @@ struct UnitRecords {
 
 impl UnitRecords {
     fn new(index: u64, doc: u64) -> Self {
-        let mut prefix = index.to_be_bytes().to_vec();
-        prefix.extend_from_slice(&doc.to_be_bytes());
         Self {
-            units: Records::new(),
-            prefix,
+            units: UnitRows::new(doc_key(index, doc).to_vec(), true, RECORD_BYTES),
             count: 0,
             total: 0,
         }
@@ -550,38 +622,12 @@ impl UnitRecords {
         labels: &[OrdPath],
         terms: &mut impl Terms,
     ) -> Result<()> {
-        // Inherited languages, by node of `doc`.
-        let mut langs = Langs::default();
-        let mut out = Out::new(UnitWords {
-            terms,
-            config: index.analysis(),
-            pairs: Pairs::default(),
-            unit: 0,
-            count: 0,
-        });
-        let mut body = Vec::new();
-        for (i, label) in labels.iter().enumerate() {
-            let node = doc
-                .find(label)
-                .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
-            out.words.unit = i;
-            out.words.count = 0;
-            out.words.pairs.clear();
-            index.text().read_into(doc, node, &mut langs, &mut out);
-            let count = out.words.count;
-            out.words.terms.unit_done(i, count);
-            self.total += count as u64;
-            body.clear();
-            put_varint(count, &mut body);
-            let prefix = &self.prefix;
-            self.units.add(label.as_bytes(), &body, |first| {
-                let mut k = prefix.clone();
-                if !first {
-                    k.extend_from_slice(label.as_bytes());
-                }
-                k
-            });
-        }
+        read_words(index, doc, labels, terms, |i, words| {
+            self.total += words as u64;
+            let number = number::fresh(self.count + i);
+            let words = u32::try_from(words).unwrap_or(u32::MAX);
+            self.units.add(labels[i].as_bytes(), number, words);
+        })?;
         self.count += labels.len();
         Ok(())
     }
@@ -599,9 +645,9 @@ impl UnitRecords {
 
 /// One piece of a postings record: a unit's number of words and up to
 /// [`PIECE_POSITIONS`] of a term's positions in it, as gaps.
-fn piece_body(unit_words: usize, piece: &[u32]) -> Vec<u8> {
+pub(crate) fn piece_body(unit_words: u32, piece: &[u32]) -> Vec<u8> {
     let mut body = Vec::with_capacity(piece.len() + 4);
-    put_varint(unit_words, &mut body);
+    put_varint(unit_words as usize, &mut body);
     put_varint(piece.len(), &mut body);
     let mut prev = 0u32;
     for &p in piece {
@@ -613,55 +659,70 @@ fn piece_body(unit_words: usize, piece: &[u32]) -> Vec<u8> {
 
 /// Packs the pieces of one term in one document, in unit order, into
 /// postings records of about [`RECORD_BYTES`].
-struct PostPacker {
+pub(crate) struct PostPacker {
     /// The first record's key: index, term, document.
     prefix: Vec<u8>,
+    /// Whether the next record made is the term's first in the document.
+    first: bool,
+    /// Most bytes of a record.
+    size: usize,
     open: Option<(Vec<u8>, Vec<u8>)>,
-    prev_unit: usize,
+    prev_unit: u64,
 }
 
 impl PostPacker {
     fn new(prefix: Vec<u8>) -> Self {
+        Self::with(prefix, true, RECORD_BYTES)
+    }
+
+    pub(crate) fn with(prefix: Vec<u8>, first: bool, size: usize) -> Self {
         Self {
             prefix,
+            first,
+            size,
             open: None,
             prev_unit: 0,
         }
     }
 
-    /// Adds the piece `body` of unit `i`, whose first position is
-    /// `first`; returns the record it closes, if any.
-    fn piece(&mut self, i: usize, first: u32, body: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-        // A piece starts with its unit number: the gap from the previous
-        // piece's, or the number itself in a record's first piece.
+    /// Adds the piece `body` of the unit numbered `unit`, whose first
+    /// position is `position`; returns the record it closes, if any.
+    pub(crate) fn piece(
+        &mut self,
+        unit: u64,
+        position: u32,
+        body: &[u8],
+    ) -> Option<(Vec<u8>, Vec<u8>)> {
+        // A piece starts with its unit number, written against the
+        // previous piece's, or against 0 in a record's first piece.
         if let Some((k, v)) = &mut self.open {
             let mut gap = Vec::with_capacity(2);
-            put_varint(i - self.prev_unit, &mut gap);
-            let limit = RECORD_BYTES.min(VTree::max_value(k.len()));
+            number::put(self.prev_unit, unit, &mut gap);
+            let limit = self.size.min(VTree::max_value(k.len()));
             if v.len() + gap.len() + body.len() <= limit {
                 v.extend_from_slice(&gap);
                 v.extend_from_slice(body);
-                self.prev_unit = i;
+                self.prev_unit = unit;
                 return None;
             }
         }
         let closed = self.open.take();
         let mut k = self.prefix.clone();
-        if closed.is_some() {
+        if !std::mem::take(&mut self.first) {
             // The unit and first position: unique, and in order.
-            put_doc(&mut k, i as u64);
-            put_doc(&mut k, u64::from(first));
+            number::put_key(&mut k, unit);
+            put_doc(&mut k, u64::from(position));
         }
         let mut v = Vec::with_capacity(body.len() + 2);
-        put_varint(i, &mut v);
+        number::put(0, unit, &mut v);
         v.extend_from_slice(body);
         self.open = Some((k, v));
-        self.prev_unit = i;
+        self.prev_unit = unit;
         closed
     }
 
     /// The last record.
-    fn finish(self) -> Option<(Vec<u8>, Vec<u8>)> {
+    pub(crate) fn finish(self) -> Option<(Vec<u8>, Vec<u8>)> {
         self.open
     }
 }
@@ -723,7 +784,7 @@ impl<F: Fs + Clone> FullTextParts<F> {
                 k
             };
             for (i, positions) in list {
-                let unit_words = terms.words.get(*i).copied().unwrap_or(0) as usize;
+                let unit_words = terms.words.get(*i).copied().unwrap_or(0);
                 for (n, piece) in positions.chunks(PIECE_POSITIONS).enumerate() {
                     key.clear();
                     key.extend_from_slice(&prefix);
@@ -765,6 +826,7 @@ impl<F: Fs + Clone> FullTextParts<F> {
                 }
                 packer = Some(PostPacker::new(prefix.to_vec()));
             }
+            let unit = number::fresh(unit);
             if let Some(rec) = packer.as_mut().and_then(|p| p.piece(unit, first, body)) {
                 f(rec.0, rec.1).await?;
             }
@@ -823,31 +885,23 @@ impl<F: Fs + Clone> FullTextParts<F> {
             self.each(async |_, _| Ok(())).await?;
             return Ok(());
         }
-        let mut doc_enc = Vec::new();
-        put_doc(&mut doc_enc, doc);
         let mut batch: Vec<Vec<u8>> = Vec::new();
-        let delete = async |batch: &mut Vec<Vec<u8>>| -> Result<()> {
-            let keys: Vec<&[u8]> = batch.iter().map(Vec::as_slice).collect();
-            ft.post.prefetch(txn.database(), &keys).await?;
-            for k in batch.drain(..) {
-                ft.delete_post(txn, &k, doc, &doc_enc).await?;
+        self.each(async |k, _| {
+            // A term's first record has the shortest key: the term and
+            // document. The others add to it.
+            if batch.last().is_some_and(|b| k.starts_with(b)) {
+                return Ok(());
             }
+            if batch.len() >= WRITE_BATCH {
+                ft.remove_postings(txn, doc, &batch).await?;
+                batch.clear();
+            }
+            batch.push(k);
             Ok(())
-        };
-        let records = self
-            .each(async |k, _| {
-                batch.push(k);
-                if batch.len() >= WRITE_BATCH {
-                    delete(&mut batch).await?;
-                }
-                Ok(())
-            })
-            .await?;
-        delete(&mut batch).await?;
-        for (k, _) in &records.units {
-            ft.units.delete(txn, k).await?;
-        }
-        Ok(())
+        })
+        .await?;
+        ft.remove_postings(txn, doc, &batch).await?;
+        ft.remove_units(txn, index, doc).await
     }
 }
 
@@ -856,8 +910,8 @@ const WRITE_BATCH: usize = 4096;
 
 /// The full-text indexes of one database.
 pub struct FullTextIndex<F: Fs + Clone> {
-    db: Database<F>,
-    post: VTree,
+    pub(crate) db: Database<F>,
+    pub(crate) post: VTree,
     /// Postings of many documents per record, made by
     /// [`pack`](FullTextIndex::pack) and [`build`](FullTextIndex::build).
     pub(crate) shared: VTree,
@@ -934,9 +988,10 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             put_doc(&mut prefix, doc.doc_id());
             let mut packer = PostPacker::new(prefix);
             for (i, positions) in list {
-                let unit_words = words.get(i).copied().unwrap_or(0) as usize;
+                let unit_words = words.get(i).copied().unwrap_or(0);
                 for piece in positions.chunks(PIECE_POSITIONS) {
-                    post.extend(packer.piece(i, piece[0], &piece_body(unit_words, piece)));
+                    let body = piece_body(unit_words, piece);
+                    post.extend(packer.piece(number::fresh(i), piece[0], &body));
                 }
             }
             post.extend(packer.finish());
@@ -980,7 +1035,7 @@ impl<F: Fs + Clone> FullTextIndex<F> {
 
     /// Removes the units of `doc` from `index` in `txn`. Reading text is
     /// deterministic for one definition and one set of versions, so the
-    /// entries are computed again and their keys deleted.
+    /// document's terms are found by reading it again.
     pub async fn remove(
         &self,
         txn: &Txn<F>,
@@ -992,33 +1047,50 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         if !self.stats.delete(txn, &key).await? {
             return Ok(());
         }
-        let e = self.entries_of(index, paths, doc).await?;
-        let keys: Vec<&[u8]> = e.post.iter().map(|(k, _)| k.as_slice()).collect();
+        let id = doc.doc_id();
+        let mut terms = DocTerms::default();
+        self.text_of(index, paths, doc, &mut terms).await?;
+        let mut heads: Vec<Vec<u8>> = terms
+            .terms
+            .keys()
+            .map(|term| {
+                let mut k = term_key(index.id, term);
+                put_doc(&mut k, id);
+                k
+            })
+            .collect();
+        heads.sort_unstable();
+        self.remove_postings(txn, id, &heads).await?;
+        self.remove_units(txn, index.id, id).await
+    }
+
+    /// Removes the postings of document `doc` for the terms whose first
+    /// records there have the keys `heads`. A term's postings of one
+    /// document are either all its own records or all packed into shared
+    /// ones. Where its own are cut depends on the document's edits, so
+    /// they are found by their key's start.
+    async fn remove_postings(&self, txn: &Txn<F>, doc: u64, heads: &[Vec<u8>]) -> Result<()> {
+        let keys: Vec<&[u8]> = heads.iter().map(Vec::as_slice).collect();
         self.post.prefetch(txn.database(), &keys).await?;
         let mut doc_enc = Vec::new();
-        put_doc(&mut doc_enc, doc.doc_id());
-        for (k, _) in &e.post {
-            self.delete_post(txn, k, doc.doc_id(), &doc_enc).await?;
-        }
-        for (k, _) in &e.units {
-            self.units.delete(txn, k).await?;
+        put_doc(&mut doc_enc, doc);
+        for head in heads {
+            let own = self.post.prefix(&self.db, txn.snapshot(), head).await?;
+            for (k, _) in &own {
+                self.post.delete(txn, k).await?;
+            }
+            if own.is_empty() {
+                let term = &head[..head.len() - doc_enc.len()];
+                self.remove_shared(txn, term, doc).await?;
+            }
         }
         Ok(())
     }
 
-    /// Deletes the postings record `k` of document `doc` (`doc_enc` as
-    /// [`put_doc`] writes it). A term's first record has the shortest
-    /// key; when it is not there, the document's postings of the term
-    /// were packed into shared records.
-    async fn delete_post(&self, txn: &Txn<F>, k: &[u8], doc: u64, doc_enc: &[u8]) -> Result<()> {
-        if self.post.delete(txn, k).await? {
-            return Ok(());
-        }
-        let (_, rest) = read_doc(k)?;
-        let (_, after) = split_term(rest)?;
-        if after == doc_enc {
-            let term = &k[..k.len() - after.len()];
-            self.remove_shared(txn, term, doc).await?;
+    /// Removes the units records of document `doc` in index `index`.
+    async fn remove_units(&self, txn: &Txn<F>, index: u64, doc: u64) -> Result<()> {
+        for (k, _) in self.units_of(txn.snapshot(), index, doc).await? {
+            self.units.delete(txn, &k).await?;
         }
         Ok(())
     }
@@ -1086,6 +1158,21 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             .await?)
     }
 
+    /// The units records of document `doc` in index `index`, as stored,
+    /// for a check ([`DocWords::tally`](crate::DocWords::tally)).
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn units_of(
+        &self,
+        snapshot: &Snapshot,
+        index: u64,
+        doc: u64,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let head = doc_key(index, doc);
+        Ok(self.units.prefix(&self.db, snapshot, &head).await?)
+    }
+
     /// Deletes every entry of index `id` in `txn`.
     pub async fn clear(&self, txn: &Txn<F>, id: u64) -> Result<()> {
         let short = post_id(id);
@@ -1133,7 +1220,7 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         snapshot: &Snapshot,
         index: &FullTextHandle,
         doc: u64,
-        wanted: &[u32],
+        wanted: &[u64],
     ) -> Result<Vec<OrdPath>> {
         let prefix = doc_key(index.id, doc);
         let end = prefix_end(&prefix);
@@ -1141,28 +1228,23 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         let mut batch = FIRST_UNIT_RECORDS;
         let mut out = Vec::with_capacity(wanted.len());
         let mut next = wanted.iter().copied().peekable();
-        let mut unit = 0u32;
         'records: while next.peek().is_some() {
             let records = self
                 .units
                 .range_limit(&self.db, snapshot, &from, end.as_deref(), batch)
                 .await?;
             for (_, v) in &records {
-                let mut prev = Vec::new();
+                let (mut label, mut unit) = (Vec::new(), 0);
                 let mut at = 0;
                 while at < v.len() {
                     let Some(&want) = next.peek() else {
                         break 'records;
                     };
-                    read_label(v, &mut at, &mut prev)?;
-                    varint(v, &mut at)?;
+                    read_unit_row(v, &mut at, &mut label, &mut unit)?;
                     if unit == want {
-                        out.push(label_of(&prev)?);
+                        out.push(label_of(&label)?);
                         next.next();
                     }
-                    unit = unit
-                        .checked_add(1)
-                        .ok_or_else(|| corrupt("too many units"))?;
                 }
             }
             match records.last() {
@@ -1568,7 +1650,7 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         let mut labels: HashMap<UnitKey, OrdPath> = HashMap::with_capacity(keys.len());
         for group in keys.chunk_by(|a, b| a.0 == b.0) {
             let doc = group[0].0;
-            let wanted: Vec<u32> = group.iter().map(|k| k.1).collect();
+            let wanted: Vec<u64> = group.iter().map(|k| k.1).collect();
             let got = self.labels_of(snapshot, index, doc, &wanted).await?;
             labels.extend(group.iter().copied().zip(got));
         }
@@ -1627,7 +1709,7 @@ impl Term {
         for (k, v) in &self.own {
             let (doc, _) = read_doc(k.get(self.head..).unwrap_or_default())?;
             if let Some(w) = &mut within
-                && !w.any_in((doc, 0), (doc, u32::MAX))
+                && !w.any_in((doc, 0), (doc, u64::MAX))
             {
                 continue;
             }
@@ -1644,8 +1726,7 @@ impl Term {
             if let Some(w) = &mut within {
                 // A shared key ends with its last document and unit.
                 let (last_doc, rest) = read_doc(k.get(self.head..).unwrap_or_default())?;
-                let (last_unit, _) = read_doc(rest)?;
-                let last_unit = u32::try_from(last_unit).map_err(|_| corrupt("bad unit number"))?;
+                let (last_unit, _) = number::read_key(rest)?;
                 if !w.any_in((shared::first_doc(v)?, 0), (last_doc, last_unit)) {
                     continue;
                 }
@@ -1729,10 +1810,9 @@ mod tests {
 
     #[test]
     fn records_split_at_the_size_limit() {
-        let mut r = Records::new();
-        for i in 0..200u32 {
-            let label = [1, (i / 256) as u8, i as u8];
-            r.add(&label, &[0; 20], |_| label.to_vec());
+        let mut r = UnitRows::new(b"head".to_vec(), true, RECORD_BYTES);
+        for i in 0..2000usize {
+            r.add(&(i as u32).to_be_bytes(), number::fresh(i), 9);
         }
         assert!(r.out.len() > 1);
         for (_, v) in &r.out {
