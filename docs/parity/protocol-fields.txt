@@ -369,21 +369,21 @@ BackupTransfer.upload                   shell=yes rust=yes ts=yes studio=yes htt
 BackupTransfer.backup                   shell=yes rust=yes ts=yes studio=yes http=n/a
 # Checking indexes (decision `index-check`): Studio's part is follow-up work
 # in urdr-db/studio.
-CheckIndexes.name                       shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexesChecked.documents                shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexesChecked.entries                  shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexesChecked.problems                 shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexesChecked.problem_count            shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexesChecked.waiting                  shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexesChecked.waiting_count            shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexesChecked.elapsed_micros           shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexProblem.kind                       shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexProblem.index                      shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexProblem.collection                 shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexProblem.document                   shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexProblem.expected                   shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexProblem.stored                     shell=yes rust=yes ts=yes studio=gap http=n/a
-IndexProblem.detail                     shell=yes rust=yes ts=yes studio=gap http=n/a
+CheckIndexes.name                       shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexesChecked.documents                shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexesChecked.entries                  shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexesChecked.problems                 shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexesChecked.problem_count            shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexesChecked.waiting                  shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexesChecked.waiting_count            shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexesChecked.elapsed_micros           shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexProblem.kind                       shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexProblem.index                      shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexProblem.collection                 shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexProblem.document                   shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexProblem.expected                   shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexProblem.stored                     shell=yes rust=yes ts=yes studio=yes http=n/a
+IndexProblem.detail                     shell=yes rust=yes ts=yes studio=yes http=n/a
 ReadServerLog.after                     audited
 ReadServerLog.limit                     audited
 ServerLogEntry.id                       audited

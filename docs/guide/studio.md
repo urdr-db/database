@@ -10,8 +10,8 @@ Studio is made and released on its own, in
 version numbers (from 0.6.0), so a new Studio can come out without a new
 server. Each Studio release says which server versions it works with.
 The Docker image with Studio carries one Studio release, chosen when the
-image is built: the images of database 0.6.0 and 0.7.0 carry Studio 0.7.0, which
-shows the server's health.
+image is built: the image of database 0.7.0 carries Studio 0.8.0, which
+checks the indexes of a database.
 
 The examples below use the made-up `library` database of
 [Your first database](first-database.md).
@@ -49,8 +49,8 @@ documents: projects, queries, stylesheets, XML and schemas. **Manage**
 adds the server's administration: **Logs**, the **Server** sections of
 Settings (Users, Roles, Backups, Schema sites, Folders and hosts,
 Limits, Indexes), the server's
-numbers on Home, and **New database**, **Back up** and **Compact** in
-Browse. A view never changes what you may do; the server decides that.
+numbers on Home, and **New database**, **Back up**, **Compact** and
+**Check indexes** in Browse. A view never changes what you may do; the server decides that.
 
 If you may manage something (the `admin` role, managing users, creating
 databases, or `manage` on a database or collection), the title bar has an
@@ -572,7 +572,7 @@ collection (New collection at the top of a database, which holds only
 collections), and **Query** and **Edit** for a document (**Open** for a
 stylesheet or a stored query, **Download** for a file Studio cannot
 open). Everything else, such as New document, Upload folder, Back up,
-Compact, Download, Delete and Drop, is in the **⋯** menu next to them,
+Compact, Check indexes, Download, Delete and Drop, is in the **⋯** menu next to them,
 which lists what the right-click menu does.
 
 Right-click a database, a collection or a document for everything you can
