@@ -1,1 +1,0 @@
-- `docs`: release notes for 0.7.0, what to know when moving to it, and 0.7 as the release line that gets security fixes.

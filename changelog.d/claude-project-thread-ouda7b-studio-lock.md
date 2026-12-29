@@ -1,1 +1,0 @@
-- `docker`: the image with Studio carries Urðr Studio 0.8.0, which can check the indexes of a database.

@@ -1,1 +1,0 @@
-- `docs`: the guide says where Studio 0.8.0 checks the indexes of a database.

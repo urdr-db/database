@@ -4,6 +4,100 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.7.0
+
+- `urdr-engine`, `urdr-xq-plan`: a query that looks at its context document
+  only through paths an index answers (`//entry[@id = "e5"]`) reads only
+  the parts it needs, for updates as well as searches (decision
+  `context-reads`). In a 20 MB document a small
+  edit takes 7 ms instead of 2 seconds, and the first search 26 ms instead
+  of 380.
+- `urdr-catalog`, `urdr-engine`, `urdr-nodestore`: a document an update
+  query edits keeps its ID and gets a new version number beside it, the
+  first step towards fast small edits to large documents (U-07, #633,
+  decision `document-versions`). Version tokens work as before.
+- `urdr-engine`: the data format is now version 2. Stop the server and run
+  `urdr upgrade` once, or start it with `urdr serve --upgrade`; each
+  database is backed up first. A backup made by an older build is brought
+  up to date when it is restored.
+- `urdr-engine`, `urdr-catalog`, `urdr-index`, `urdr-nodestore`: an update
+  query that finds its nodes by an index reads only those nodes, the
+  elements above them and their neighbours, not the whole document (U-10,
+  #633, decision `edit-reads`). Changing one entry of a 20 MB document
+  takes about 5 ms, where it took 2 s.
+- `urdr-catalog`, `urdr-engine`, `urdr-protocol`, `urdr-server`,
+  `urdr-client`, `urdr-shell`: `urdr check DB` and `\check DB` compare every
+  index of a database with its documents and list what does not match,
+  beside other work and without changing anything (protocol 1.21,
+  `CheckIndexes`; decision `index-check`, U-09, #633). The TypeScript client
+  has `checkIndexes`.
+- `urdr-catalog`: a full-text or range index declared just after a document
+  of more than 16 MB was stored no longer gets that document's entries
+  twice, and none stay behind when the document is deleted.
+- `urdr-engine`: an update query that would leave a stored document without
+  exactly one root element, or with text beside it, fails with
+  `urdr:DOC0001` and changes nothing (decision `one-root`). It used to save
+  a document that no XML parser reads.
+- `urdr-nodestore`, `urdr-index`, `urdr-catalog`: an update query writes
+  only the parts of a document it changed, and only the index entries the
+  change touches, instead of storing the document again (U-08, #633,
+  decision `partial-writes`).
+- `urdr-bufmgr`, `urdr-txn`: `BTree::before` and `VTree::before` find the
+  last record before a key.
+- `urdr-xq-update`: checking that a query changes no node twice no longer
+  takes time that grows with the square of the number of changes; a change
+  to all 133,000 entries of a document took 45 s, now 4 s (#633).
+- `urdr-engine`: fix wrong answers of a path from the root (`//k`) asked
+  inside an entry that an index found in another path, as in
+  `doc("d/c/x")//e[@id = "5"]/count(//k)`. It saw only that entry, not the
+  whole document (decision `partial-reads`). The same for `xpath:evaluate`
+  and the `validate:` functions given such an entry.
+- `urdr-bufmgr`: a write whose index page another task split first no
+  longer fails with "page is full with fewer than two entries", and
+  allocating or freeing a page no longer fails while another task loads
+  the page that had its number before. The server runs one job at a time
+  for each database, so it could not meet these (P0-18, P0-18b).
+- `urdr-nodestore`: new tests store every document of the W3C XML
+  conformance suite and read it back, and run several writers and readers
+  at once in the crash simulator (P1-12, #634).
+- `urdr-sim`: a task that keeps yielding no longer holds up timers, so
+  tasks waiting for the simulated disk go on beside it (P0-04).
+- `urdr-fulltext`, `urdr-catalog`: an update query changes only the
+  full-text entries of the units it touches, also when it adds or deletes
+  units (U-11, #633, decision `unit-numbers`). Adding an entry to a 20 MB
+  document with a full-text index takes about 5 ms, where it took 4 s.
+  Full-text indexes are rebuilt once when a database is first opened.
+- `urdr-xq-exec`, `urdr-engine`: a relative location hint of
+  `fn:load-xquery-module` resolves against the module that makes the call,
+  as in `import module`, and no longer against the query's context
+  document. In the query itself, `declare base-uri` now counts too (#646).
+- `urdr-xq-exec`: test and document that `invoke updating` may call a
+  function that is not updating, as XQuery Update 3.0 allows (#647).
+- `docs`: refresh the user guide to `main` at `4d16558`: what a crash during a compaction leaves
+  behind, also when the data directory is moved afterwards, and the late QT3 run of 28 Dec.
+- Docker: `docker-compose.yml` uses the image at its new address, `ghcr.io/urdr-db/urdr`. It still named the old address, where no release after 0.5.2 arrives, so `docker compose pull` found no updates. If you copied the file, change the address in your copy too.
+- `urdr-engine`: a query that can no longer read a document it holds, for
+  example because its database was dropped, no longer writes files with
+  `file:write` and its relatives before it ends with the error. Such a file
+  lacked the documents that could not be read, and replaced what was there.
+- `urdr-txn`: a database folder that is moved or copied after a crash in the
+  last moment of a compaction opens again. The compacted copy is now looked
+  for inside the folder; before, it was looked for at the folder's old path,
+  after the old log had been deleted. If the copy is missing, opening the
+  database fails and changes nothing.
+- `docs`: refresh the user guide to `main` at `875ec1c`: a query that lost a document it held
+  changes no more files, and the QT3 run of 28 Dec.
+- `docs`: refresh the user guide to `main` at `b12046f`: what to know when moving to 0.6.0, the
+  check that notices a login whose tie to the connection was removed, how much log a restart may
+  have to replay, the cost of opening a connection, faster streamed transformations, and the 25 Dec
+  benchmark (100 MB and 1 GB), comparison and QT3 runs.
+- `docs`: the guide says where Studio 0.8.0 checks the indexes of a database.
+- `docker`: the image with Studio carries Urðr Studio 0.8.0, which can check the indexes of a database.
+- `docs`: release notes for 0.7.0, what to know when moving to it, and 0.7 as the release line that gets security fixes.
+- `urdr-xml-parse`: streams, other encodings and entity text are cut by our own tokenizer in a sliding window instead of by `quick-xml`; reading the 100 MB XMark document as a stream into events takes 35% less time, and from memory with a `Handler` 12% less (decision `own-xml-tokenizer`).
+- `urdr-xslt`: a streamed transformation reads text and end tags without copying them, a third faster on a copy of XMark; a comment before the document type declaration no longer hides the declaration's element content and unparsed entities from it.
+
+
 ## 0.6.0
 
 - `release`: macOS releases build only the Apple silicon binary (`urdr-VERSION-aarch64-apple-darwin.tar.gz`); the Intel build is dropped (decision `macos-apple-silicon-only`).
