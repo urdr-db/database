@@ -69,6 +69,8 @@ struct Coll {
     id: u64,
     /// Its XML documents, by ID.
     docs: Vec<u64>,
+    /// The version of each: an edited document keeps its ID.
+    versions: Vec<u64>,
     /// Whether their value entries are built.
     values: bool,
     /// The full-text and range indexes built.
@@ -89,6 +91,7 @@ impl Coll {
         self.id == other.id
             && self.values == other.values
             && self.docs == other.docs
+            && self.versions == other.versions
             && self
                 .texts
                 .iter()
@@ -351,18 +354,20 @@ impl<F: Fs + Clone> Catalog<F> {
             }
             // In ID order: a full-text build takes them so, and its
             // postings then go straight into packed records.
-            let mut docs: Vec<u64> = self
+            let mut docs: Vec<(u64, u64)> = self
                 .documents(s, &c.name)
                 .await?
                 .into_iter()
                 .filter(|d| d.kind == DocumentKind::Xml)
-                .map(|d| d.id)
+                .map(|d| (d.id, d.version))
                 .collect();
             docs.sort_unstable();
+            let (docs, versions): (Vec<u64>, Vec<u64>) = docs.into_iter().unzip();
             if build {
                 work.built.push(Coll {
                     id: c.id,
                     docs,
+                    versions,
                     values,
                     texts,
                     ranges,

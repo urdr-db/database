@@ -14,13 +14,13 @@ a tree is counted as the document's stored size plus 64 bytes for each
 node.
 
 **What a kept tree is known by.** The database's incarnation and the
-document's content ID, as compiled schemas already know their documents
-(`schema_cache.rs`): the catalog never gives an ID to other content, a
-document stored again gets a new one, and a database dropped and created
-again has another incarnation. Nothing is told to the cache when a
-document changes; the new version is not found there and is read. A
-renamed document keeps its ID, so the tree's document URI is compared
-too. A compaction copies records as they are and leaves the kept trees
+document's version (decision `document-versions`), as compiled schemas
+already know their documents (`schema_cache.rs`): the catalog never gives a
+version to other content, a document stored again or edited gets a new one,
+and a database dropped and created again has another incarnation. Nothing is
+told to the cache when a document changes; the new version is not found
+there and is read. A renamed document keeps its version, so the tree's
+document URI is compared too. A compaction copies records as they are and leaves the kept trees
 right.
 
 **What stays as it was.**

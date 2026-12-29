@@ -529,6 +529,11 @@ impl Resources {
                         e.message
                     ))
                 })?;
+            // One made before an upgrade is brought up to date, as the
+            // upgrade would have done (decision `format-upgrade`).
+            crate::format::upgrade_restored(&self.fs, new, self.cache_pages, || {
+                self.disk.check(self.root(), size_of(new))
+            })?;
             // Opened once before it gets its name, so a copy that does not
             // open never becomes a database.
             self.start(new, Open::Existing).map(drop)

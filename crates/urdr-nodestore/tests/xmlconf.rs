@@ -247,7 +247,7 @@ fn the_conformance_suite_comes_back_as_it_was_stored() {
                     };
                     let kept: Vec<Option<OrdPath>> = labels(&doc).into_iter().map(Some).collect();
                     if let Err(e) = store
-                        .store_version(&txn, &doc, second(i), events, &kept)
+                        .store_version(&txn, &doc, second(i), second(i), events, &kept)
                         .await
                     {
                         failures.push(format!("{}: no second version: {e}", name(i)));

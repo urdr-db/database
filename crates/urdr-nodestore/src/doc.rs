@@ -310,6 +310,7 @@ impl Builder {
             .collect();
         Ok(StoredDocument {
             tree_id: TreeId::fresh(),
+            version: doc,
             read: Arc::new(Read {
                 doc,
                 data,
@@ -369,6 +370,8 @@ pub struct StoredDocument {
     /// given a place ([`Self::at`]).
     place: Option<Place>,
     read: Arc<Read>,
+    /// The version of the document this is ([`Self::version`]).
+    version: u64,
     document_uri: Option<Arc<str>>,
     partial: bool,
     /// What is kept until the tree is dropped
@@ -445,6 +448,23 @@ impl StoredDocument {
         self.partial
     }
 
+    /// The version of the document this is: the document's ID, unless
+    /// [`with_version`](Self::with_version) set another.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// This document as version `version`. An edited document keeps its
+    /// ID, so who stores documents that are edited keeps the number of
+    /// the version beside each ([`NodeStore::store_version`]).
+    ///
+    /// [`NodeStore::store_version`]: crate::NodeStore::store_version
+    #[must_use]
+    pub fn with_version(mut self, version: u64) -> Self {
+        self.version = version;
+        self
+    }
+
     /// Sets the document URI reported for the document node.
     #[must_use]
     pub fn with_document_uri(mut self, uri: impl Into<Arc<str>>) -> Self {
@@ -477,6 +497,7 @@ impl StoredDocument {
             tree_id: TreeId::fresh(),
             place: None,
             read: Arc::clone(&self.read),
+            version: self.version,
             document_uri: self.document_uri.clone(),
             partial: self.partial,
             held: OnceLock::new(),

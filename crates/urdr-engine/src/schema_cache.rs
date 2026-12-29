@@ -22,9 +22,9 @@
 //!   caller's own rights, which then report the refusal.
 //!
 //! A stored document's fingerprint is its stamp, the database's
-//! incarnation and the document's content ID ([`print_stamp`]), so the
+//! incarnation and the document's version ([`print_stamp`]), so the
 //! check reads only the catalog, not the document: storing it again, even
-//! unchanged, gives it a new ID. A web copy's fingerprint is a hash of its
+//! unchanged, gives it a new version. A web copy's fingerprint is a hash of its
 //! bytes, read from the server's store. Fingerprints are 64-bit SipHash
 //! values with keys chosen at random when the process starts, so nobody
 //! can make two collide on purpose. The cache holds at most [`CAPACITY`]
@@ -52,13 +52,13 @@ pub(crate) fn print_bytes(bytes: &[u8]) -> u64 {
 }
 
 /// The fingerprint of a stored document, from its stamp: the database's
-/// incarnation and the document's content ID, which the catalog never
+/// incarnation and the document's version, which the catalog never
 /// gives to other content in that database. Checking it reads nothing.
-pub(crate) fn print_stamp(incarnation: u64, id: u64) -> u64 {
+pub(crate) fn print_stamp(incarnation: u64, version: u64) -> u64 {
     let mut h = keys().build_hasher();
     h.write_u8(b's');
     h.write_u64(incarnation);
-    h.write_u64(id);
+    h.write_u64(version);
     h.finish()
 }
 

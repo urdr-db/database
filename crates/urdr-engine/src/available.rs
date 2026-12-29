@@ -622,7 +622,7 @@ pub(crate) struct Got {
     /// as the database's thread fetched them, until [`Got::decode`] makes
     /// `docs` of them.
     pub(crate) fetched: Option<(Vec<String>, crate::doc_reads::Batch)>,
-    /// For each path of `fetched`, the content ID and stored size of a
+    /// For each path of `fetched`, the version and stored size of a
     /// document that is kept for later requests once it is decoded
     /// (decision `document-cache`): one read whole, outside a
     /// transaction. `None` for the others.
@@ -693,9 +693,9 @@ impl Got {
             for (at, (path, doc)) in paths.into_iter().zip(docs).enumerate() {
                 let uri = join(db, &path);
                 let doc = Arc::new(doc.with_document_uri(uri.as_str()));
-                if let Some((id, stored)) = keep.get(at).copied().flatten() {
+                if let Some((version, stored)) = keep.get(at).copied().flatten() {
                     let bytes = crate::doc_cache::estimate(stored, &doc);
-                    kept.keep(worker.incarnation, id, &uri, &doc, bytes);
+                    kept.keep(worker.incarnation, version, &uri, &doc, bytes);
                 }
                 ready.insert(path, doc);
             }
@@ -1023,6 +1023,7 @@ async fn value_hits(
 #[derive(Debug, Clone, Copy)]
 struct Entry {
     id: u64,
+    version: u64,
     size: u64,
 }
 
@@ -1059,6 +1060,7 @@ impl Listing {
                 if d.kind == DocumentKind::Xml {
                     let entry = Entry {
                         id: d.id,
+                        version: d.version,
                         size: d.size,
                     };
                     docs.push((format!("{m}/{}", d.name), entry));
@@ -1340,6 +1342,7 @@ pub(crate) async fn read(
                     path,
                     Entry {
                         id: d.id,
+                        version: d.version,
                         size: d.size,
                     },
                 );
@@ -1367,6 +1370,7 @@ pub(crate) async fn read(
             path,
             Entry {
                 id: d.id,
+                version: d.version,
                 size: d.size,
             },
         );
@@ -1820,6 +1824,7 @@ pub(crate) async fn read(
                     Some(crate::pieces::Listed {
                         path: p.clone(),
                         id: e.id,
+                        version: e.version,
                         size: size(p, e),
                         part: parts.get(p).map(|labels| labels.iter().cloned().collect()),
                     })
@@ -1854,18 +1859,19 @@ pub(crate) async fn read(
         let part = parts.remove(&path);
         // A whole document an earlier request read is not read again. In
         // an open transaction every document is read: the transaction
-        // may hold content of its own under an ID nobody else sees.
+        // may hold content of its own under a version nobody else sees.
         let keep = shared && part.is_none();
-        if keep && let Some(doc) = kept.get(incarnation, e.id, &join(db, &path)) {
+        if keep && let Some(doc) = kept.get(incarnation, e.version, &join(db, &path)) {
             got.cached.push((path, doc));
             continue;
         }
         wants.push(crate::doc_reads::Want {
             id: e.id,
+            version: e.version,
             name: path.clone(),
             part: part.map(|labels| labels.into_iter().collect()),
         });
-        got.keep.push(keep.then_some((e.id, e.size)));
+        got.keep.push(keep.then_some((e.version, e.size)));
         paths.push(path);
     }
     let first = crate::doc_reads::start(ctx, snapshot.clone(), scope, wants).await?;
@@ -2653,6 +2659,14 @@ mod tests {
 
     type Hit = (ValueHit, Option<String>);
 
+    fn entry(id: u64) -> Entry {
+        Entry {
+            id,
+            version: id,
+            size: 1,
+        }
+    }
+
     /// A hit whose value the index holds only the start of is left out
     /// once that start sorts after the last of the first N, whether it
     /// comes before or after they are all found; the others are kept for
@@ -2661,7 +2675,7 @@ mod tests {
     fn long_values_whose_start_sorts_last_are_left_out() {
         use urdr_index::HitValue::{Start, Whole};
         let mut known = Known::default();
-        known.add("d.xml", Entry { id: 1, size: 1 });
+        known.add("d.xml", entry(1));
         let top = crate::topn::TopN {
             n: 2,
             collation: Some("http://www.w3.org/2013/collation/UCA?lang=cs".to_owned()),
@@ -2782,7 +2796,7 @@ mod tests {
         let paths: Vec<String> = (0..4).map(|i| format!("dict/w{i}.xml")).collect();
         let mut known = Known::default();
         for (p, id) in paths.iter().zip(10u64..) {
-            known.add(p, Entry { id, size: 1 });
+            known.add(p, entry(id));
         }
         let collations = [
             None,

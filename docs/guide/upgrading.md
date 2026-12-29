@@ -14,10 +14,12 @@ message tells you to run `urdr upgrade`; one written by a newer build is
 refused too, and the message says so. Refusing is safer than guessing:
 reading old data with new rules could return wrong answers or damage it.
 
-Today's builds use **data-format version 1**, the format of every
-database made so far, so no upgrade is needed yet. A database made
-before the version was recorded counts as version 1 and gets the record
-the next time it opens.
+| Data format | Written by | What changed |
+| --- | --- | --- |
+| 1 | Urdr 0.6.0 and older | |
+| 2 | newer builds | Each document has a version number of its own beside its ID, so that a small edit can leave the rest of a large document where it is |
+
+A database made before the version was recorded counts as version 1.
 
 ## How to upgrade
 
@@ -25,8 +27,8 @@ Stop the server, install the new build, then:
 
 ```
 $ urdr upgrade --check --data-dir urdr-data
-library: data format 1, current
-0 of 1 databases need an upgrade to data format 1
+library: data format 1, needs an upgrade to 2
+1 of 1 databases need an upgrade to data format 2
 $ urdr upgrade --data-dir urdr-data
 ```
 
@@ -50,9 +52,14 @@ It prints one line per upgraded database, with the backup's ID.
   never upgrades on its own: a surprise long start with no chance to back
   up first is worse than a clear error.
 
+**Backups made before the upgrade** still work: restoring one converts the
+restored copy the same way and leaves the backup as it is. That takes free
+disk space for a second copy while it runs. An older build cannot restore
+a backup made after the upgrade.
+
 ## What to know when you move to 0.6.0
 
-The data format stays the same, so `urdr upgrade` has nothing to do. A few
+The data format stays the same in 0.6.0, so `urdr upgrade` has nothing to do. A few
 things behave differently after an update from 0.5.3 or older:
 
 - **Free disk space.** Urdr now keeps 256 MiB of the disk free and refuses

@@ -592,8 +592,12 @@ impl<F: Fs + Clone> NodeStore<F> {
         self.write_records(txn, doc, built.records, names).await
     }
 
-    /// Stores an edited document as a new version, document `doc`, made
-    /// of `events` (U-03). Nodes that were in `old` keep their labels:
+    /// Stores an edited document, `old`, as version `version` of it, made
+    /// of `events` (U-03), under the ID `doc`. That is `old`'s own ID when
+    /// the new version takes its place (decision `document-versions`), and
+    /// anything stored under `doc` goes in the same transaction, so readers
+    /// see one version or the other. With another ID, `old` is left as it
+    /// is. Nodes that were in `old` keep their labels:
     /// `kept` has one entry per node of the new document after the
     /// document node, in document order, holding the node's label in
     /// `old` or `None` for a new node. The order counts an element, then
@@ -601,12 +605,11 @@ impl<F: Fs + Clone> NodeStore<F> {
     /// data inside an element, as the parser reports it.
     ///
     /// New nodes get labels between their kept neighbours, ending with the
-    /// stamp `doc` (see [`OrdPath::between`]), so no label of an earlier
-    /// version is ever reused, even one whose node was deleted since. `doc`
-    /// must therefore be greater than `old`'s ID, as the catalog's IDs
-    /// are, and greater than the IDs of all versions before it. `old` is
-    /// left in place; deleting it in the same transaction makes the swap
-    /// all or nothing.
+    /// stamp `version` (see [`OrdPath::between`]), so no label of an
+    /// earlier version is ever reused, even one whose node was deleted
+    /// since. `version` must therefore be greater than `old`'s
+    /// ([`StoredDocument::version`]) and those of all versions before it,
+    /// as the catalog's are.
     ///
     /// Unchanged kept nodes keep the markup they had in `old` (entity
     /// references, CDATA sections, written attribute values, tag forms),
@@ -621,19 +624,20 @@ impl<F: Fs + Clone> NodeStore<F> {
         txn: &Txn<F>,
         old: &StoredDocument,
         doc: u64,
+        version: u64,
         events: &[Event],
         kept: &[Option<OrdPath>],
     ) -> Result<(DocStats, StoredDocument)> {
-        if doc <= old.doc_id() {
+        if version <= old.version() {
             return Err(bad_events(format!(
-                "new version {doc} is not after version {}",
-                old.doc_id()
+                "new version {version} is not after version {}",
+                old.version()
             )));
         }
         let mut built = build(events)?;
         let names = self.intern(&mut built).await?;
         let mut records = built.records;
-        relabel(&mut records, kept, doc)?;
+        relabel(&mut records, kept, version)?;
         // A kept node must have been in `old`, as a node of the same kind.
         let nodes = records.iter().filter(|r| r.label.is_some()).skip(1);
         for (r, k) in nodes.zip(kept) {
@@ -649,7 +653,8 @@ impl<F: Fs + Clone> NodeStore<F> {
         }
         keep_markup(&mut records, old);
         self.delete(txn, doc).await?;
-        self.write_records(txn, doc, records, names).await
+        let (stats, new) = self.write_records(txn, doc, records, names).await?;
+        Ok((stats, new.with_version(version)))
     }
 
     /// Interns every name `built` uses and gives its records their

@@ -28,7 +28,7 @@ neighbours, and the odd `7` closes the step, so the node is one level below
 deeper in carets (`1.2.2.9`, ...) without renaming anyone.
 
 The odd ordinal that closes an inserted step is `2 * stamp + 1`, where the
-stamp is the ID of the document version that made it. So no version ever
+stamp is the number of the document version that made it. So no version ever
 makes a label an earlier version used, even for a node deleted since: two
 inserted steps with the same carets differ in their stamp, and an inserted
 step always has a caret, which a load-time step never has (Martin's choice
@@ -267,21 +267,22 @@ way, expire after five minutes, and make a compaction wait.
 
 ## New versions of a document (U-03)
 
-`NodeStore::store_version(txn, old, doc, events, kept)` stores an edited
-document as a new version under the new ID `doc`, which must be greater
-than `old`'s (catalog IDs only grow, decision `conditional-store`). `kept`
-gives, for each node of the new document in document order (an element,
+`NodeStore::store_version(txn, old, doc, version, events, kept)` stores an
+edited document as version `version` under the ID `doc`. An update query
+passes `old`'s own ID, so the document stays where it is (decision
+`document-versions`). `version` must be greater than `old`'s; the catalog
+keeps it beside the ID, and its numbers only grow. `kept` gives, for each node of the new document in document order (an element,
 then its attributes, then its content; the document node not counted), the
 label the node had in `old`, or `None` for a new node. Kept nodes keep
 their labels; new nodes get careted labels between their kept neighbours,
-stamped with `doc`; the children of a new node get fresh odd ordinals, as
+stamped with `version`; the children of a new node get fresh odd ordinals, as
 at load time.
 
 A kept label must be a node of `old` of the same kind, a child of its new
 parent's label and after its kept siblings, and a new node cannot hold a
 kept one; otherwise the store fails with `BadEvents` and writes nothing.
-The whole document is written again (decision U-D2); the caller deletes
-`old` in the same transaction, so readers see either version, never a mix.
+The whole document is written again (decision U-D2), in one transaction, so
+readers see either version, never a mix.
 
 The events of an edited document usually come from a tree, which knows
 nothing of entity references, CDATA sections, how attributes were written,

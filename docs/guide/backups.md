@@ -179,8 +179,8 @@ urdr shell -c '\restore dict 20261128T020000Z dict'
   stops leaves what it wrote; run it again into a new folder. An upload
   that stops leaves nothing the server lists, and the server removes the
   rest at its next start.
-- Like any backup, only an Urdr build that knows its data-format version
-  can restore it. For a copy any tool can read, also keep an
+- Like any backup, it can be restored by the build that made it or a
+  newer one, not by an older one. For a copy any tool can read, also keep an
   [export](#exporting-as-plain-files).
 
 | Where | How |

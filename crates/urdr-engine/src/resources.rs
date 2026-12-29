@@ -95,10 +95,11 @@ impl Version {
         Self(token.into())
     }
 
-    /// The version of a document with catalog ID `id`. The catalog gives
-    /// every stored content a new ID, never reused within the database.
-    pub(crate) fn of_id(id: u64) -> Self {
-        Self(format!("{id:x}"))
+    /// The version the catalog numbers `version`
+    /// ([`urdr_catalog::DocumentInfo::version`]): every stored content
+    /// gets a new number, never reused within the database.
+    pub(crate) fn of(version: u64) -> Self {
+        Self(format!("{version:x}"))
     }
 
     /// The token, as clients send it back.
@@ -123,7 +124,7 @@ fn check_version(
     let Some(expected) = expected else {
         return Ok(());
     };
-    match current.map(Version::of_id) {
+    match current.map(Version::of) {
         Some(v) if v == *expected => Ok(()),
         Some(v) => Err(EngineError::new(
             ErrorCode::RES0004,
@@ -376,18 +377,18 @@ pub(crate) fn exists(what: &str, name: &str) -> EngineError {
 }
 
 /// `urdr:STOR0001`: the storage below failed.
-/// Fetches the first chunks of the XML document with node store ID
-/// `id`, called `path`, as stored. Runs on the database's thread;
+/// Fetches the first chunks of the XML document `doc`, called `path`, as stored. Runs on the database's thread;
 /// [`decoded_xml`] makes the document of them on the caller's.
 pub(crate) async fn fetch_xml(
     ctx: &Ctx,
     snapshot: urdr_txn::Snapshot,
     scope: Scope,
-    id: u64,
+    doc: &urdr_catalog::DocumentInfo,
     path: String,
 ) -> Result<crate::doc_reads::Batch, EngineError> {
     let want = crate::doc_reads::Want {
-        id,
+        id: doc.id,
+        version: doc.version,
         name: path,
         part: None,
     };
@@ -1163,7 +1164,7 @@ impl Resources {
                     return Err(exists("collection", &path));
                 }
                 let present = ctx.catalog.document(snapshot, &collection, &name).await;
-                let current = present.map_err(catalog_error)?.map(|d| d.id);
+                let current = present.map_err(catalog_error)?.map(|d| d.version);
                 let present = current.is_some();
                 match mode {
                     StoreMode::Create if present => return Err(exists("document", &path)),
@@ -1192,7 +1193,7 @@ impl Resources {
                     }
                 }
                 .map_err(catalog_error)?;
-                Ok(Version::of_id(info.id))
+                Ok(Version::of(info.version))
             }))
         })
     }
@@ -1246,7 +1247,8 @@ impl Resources {
                 for (path, old) in &changes.unchanged {
                     let (collection, name) = split_document(path)?;
                     let now = ctx.catalog.document(snapshot, &collection, &name).await;
-                    if now.map_err(catalog_error)?.map(|d| d.id) != Some(old.doc_id()) {
+                    let now = now.map_err(catalog_error)?.map(|d| (d.id, d.version));
+                    if now != Some((old.doc_id(), old.version())) {
                         return Err(conflict(&format!("document {path}")));
                     }
                 }
@@ -1342,7 +1344,7 @@ impl Resources {
                 let info = ctx.catalog.document(&snapshot, &collection, &name).await;
                 match info.map_err(catalog_error)? {
                     Some(d) if d.kind == DocumentKind::Xml => {
-                        fetch_xml(ctx, snapshot, scope, d.id, path).await
+                        fetch_xml(ctx, snapshot, scope, &d, path).await
                     }
                     Some(_) => Err(EngineError::new(
                         ErrorCode::RES0001,
@@ -1356,8 +1358,8 @@ impl Resources {
     }
 
     /// What the stored document at `path` is now, without reading it: the
-    /// database's incarnation and the document's content ID, which
-    /// changes whenever its content is stored again. Needs `read`, like
+    /// database's incarnation and the document's version, which changes
+    /// whenever its content does. Needs `read`, like
     /// reading it.
     ///
     /// # Errors
@@ -1380,17 +1382,17 @@ impl Resources {
         let worker = self.worker(database)?;
         let path = path.to_owned();
         let user = user.to_owned();
-        let id = worker.call(move |ctx| {
+        let version = worker.call(move |ctx| {
             Box::pin(async move {
                 let snapshot = crate::txns::snapshot(ctx, Scope::Auto, &user)?;
                 let info = ctx.catalog.document(&snapshot, &collection, &name).await;
                 Ok(info
                     .map_err(catalog_error)?
                     .ok_or_else(|| not_found("document", &path))?
-                    .id)
+                    .version)
             })
         })?;
-        Ok((worker.incarnation, id))
+        Ok((worker.incarnation, version))
     }
 
     /// A stored XML document or binary resource, whichever `path` names,
@@ -1433,10 +1435,10 @@ impl Resources {
                 let info = info
                     .map_err(catalog_error)?
                     .ok_or_else(|| not_found("document", &path))?;
-                let version = Version::of_id(info.id);
+                let version = Version::of(info.version);
                 match info.kind {
                     DocumentKind::Xml => {
-                        let first = fetch_xml(ctx, snapshot, scope, info.id, path).await?;
+                        let first = fetch_xml(ctx, snapshot, scope, &info, path).await?;
                         Ok((Ok(first), version))
                     }
                     DocumentKind::Binary => {
@@ -1581,7 +1583,7 @@ impl Resources {
                     .map_err(catalog_error)?
                     .into_iter()
                     .map(|d| ResourceInfo {
-                        version: Version::of_id(d.id),
+                        version: Version::of(d.version),
                         name: d.name,
                         kind: match d.kind {
                             DocumentKind::Xml => ResourceKind::Xml,
@@ -2094,7 +2096,7 @@ impl Resources {
                         .catalog
                         .document(txn.snapshot(), &collection, &name)
                         .await;
-                    let current = doc.map_err(catalog_error)?.map(|d| d.id);
+                    let current = doc.map_err(catalog_error)?.map(|d| d.version);
                     check_version(&path, current, expected.as_ref())?;
                 }
                 let present = ctx

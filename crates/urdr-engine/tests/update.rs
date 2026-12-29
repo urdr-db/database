@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use urdr_engine::{
-    AccessControl, CancelToken, DocumentRef, Engine, EngineError, Grant, KeyField, KeyType,
-    Privilege, QueryRequest, ScramCredential, Session, StoreMode,
+    AccessControl, CancelToken, DocumentRef, Engine, EngineError, FullTextDef, Grant, KeyField,
+    KeyType, Privilege, QueryRequest, ScramCredential, Session, StoreMode,
 };
 
 const PASSWORD: &str = "a long enough password";
@@ -633,4 +633,111 @@ fn updates_through_bound_sources_keep_the_whole_document() {
         assert_eq!(changed, 1, "{query}");
         assert_eq!(text(&s, "c/t.xml"), want, "{query}");
     }
+}
+
+/// An edited document keeps its place among the others' index entries, and
+/// what is kept of it between requests (its tree, by its version) is never
+/// what it held before (decision `document-versions`).
+#[test]
+fn an_edited_document_is_read_and_found_as_it_is_now() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    let num = vec![KeyField {
+        expr: "@n".into(),
+        ty: KeyType::Double,
+    }];
+    s.create_index("d", "c", "num", "//e", num).unwrap();
+    s.create_fulltext_index("d", "c", "text", FullTextDef::elements("e"))
+        .unwrap();
+    for i in 1..=3 {
+        store(
+            &s,
+            &format!("c/{i}.xml"),
+            &format!(r#"<r><e n="{i}">common start{i}</e><f>keep</f></r>"#),
+        );
+    }
+    let all = |q: &str| run(&s, q, None).unwrap().0.join("");
+    let found = |word: &str| {
+        all(&format!(
+            "string-join(ft:search(collection('/d/c')//e, '{word}') \
+             ! substring-after(document-uri(root(.)), '/c/') => sort(), ' ')"
+        ))
+    };
+    let mut before = version(&s, "c/1.xml");
+    for round in 0..5 {
+        // Read whole, twice, so that its tree is kept.
+        for _ in 0..2 {
+            assert_eq!(all("string(doc('/d/c/1.xml')/r/f)"), "keep");
+        }
+        let (_, changed) = run(
+            &s,
+            &format!(
+                "replace value of node /r/e[1] with 'common edit{round}', \
+                 replace value of node /r/e[1]/@n with '{}', \
+                 insert node <e n='{}'>extra{round}</e> into /r",
+                10 + round,
+                20 + round
+            ),
+            Some("c/1.xml"),
+        )
+        .unwrap();
+        assert_eq!(changed, 1);
+        let now = version(&s, "c/1.xml");
+        assert_ne!(now, before);
+        before = now;
+        assert_eq!(
+            all("string(doc('/d/c/1.xml')/r/e[1])"),
+            format!("common edit{round}")
+        );
+        assert_eq!(found("common"), "1.xml 2.xml 3.xml");
+        assert_eq!(found(&format!("edit{round}")), "1.xml");
+        assert_eq!(found(&format!("extra{round}")), "1.xml");
+        assert_eq!(found("start1"), "");
+        if round > 0 {
+            assert_eq!(found(&format!("edit{}", round - 1)), "");
+        }
+        assert_eq!(
+            all("string-join(collection('/d/c')//e[@n >= 2 and @n < 15]/@n => sort(), ' ')"),
+            format!("{} 2 3", 10 + round)
+        );
+        assert_eq!(
+            all("count(collection('/d/c')//e)"),
+            format!("{}", 4 + round)
+        );
+    }
+}
+
+/// Who read a document before an update query changed it cannot store
+/// over the change, though the document kept its ID.
+#[test]
+fn a_store_over_an_update_is_refused() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    store(&s, "c/1.xml", "<r><e>a</e></r>");
+    let (_, read) = s.retrieve_document_versioned("d", "c/1.xml").unwrap();
+    run(&s, "replace value of node /r/e with 'b'", Some("c/1.xml")).unwrap();
+    let mine = b"<r><e>mine</e></r>".to_vec();
+    let refused = s.store_document_if("d", "c/1.xml", StoreMode::Replace, mine, Some(&read));
+    assert_eq!(code(refused), "urdr:RES0004");
+    let deleted = s.delete_document_if("d", "c/1.xml", Some(&read));
+    assert_eq!(code(deleted), "urdr:RES0004");
+    assert_eq!(text(&s, "c/1.xml"), "<r><e>b</e></r>");
+    // A transaction that began before an update sees the document as it
+    // was, and cannot change it.
+    let t = s.begin("d").unwrap();
+    assert_eq!(
+        t.retrieve_document("c/1.xml").unwrap().to_vec(),
+        b"<r><e>b</e></r>"
+    );
+    run(&s, "replace value of node /r/e with 'c'", Some("c/1.xml")).unwrap();
+    assert_eq!(
+        t.retrieve_document("c/1.xml").unwrap().to_vec(),
+        b"<r><e>b</e></r>"
+    );
+    let late = t.execute(
+        &request("replace value of node /r/e with 'late'", Some("c/1.xml")),
+        &CancelToken::new(),
+    );
+    assert_eq!(code(late.map(|_| ())), "urdr:TXN0001");
+    assert_eq!(text(&s, "c/1.xml"), "<r><e>c</e></r>");
 }
