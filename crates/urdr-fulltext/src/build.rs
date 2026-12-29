@@ -32,7 +32,7 @@ use crate::index::{
     DocRecords, FullTextHandle, FullTextIndex, Terms, doc_key, put_varint, read_units, term_key,
     varint,
 };
-use crate::shared;
+use crate::{number, shared};
 
 /// Bytes of memory a term's entry in a [`FullTextBuild`] takes besides its
 /// postings, roughly: the map's slot and the term's and buffer's headers.
@@ -47,7 +47,7 @@ const IN_FLIGHT: usize = 2 * pipeline::MAX_PIPELINE_THREADS;
 type TermMap = HashMap<String, Kept, foldhash::fast::RandomState>;
 
 /// One term's postings kept by a [`FullTextBuild`], as varints: for each
-/// unit its document and number, then its positions, each as the gap
+/// unit its document and place in it, then its positions, each as the gap
 /// from the one before (the first plus one), so none is 0, then a 0 and
 /// the unit's number of words. Words are added one at a time, so a unit
 /// is closed, with its number of words, only once it has ended: when the
@@ -100,14 +100,15 @@ impl Kept {
     }
 }
 
-/// The postings [`Kept`] wrote as `b`, in the order added.
+/// The postings [`Kept`] wrote as `b`, in the order added, each unit with
+/// its number in a document indexed whole.
 fn kept_postings(b: &[u8]) -> Result<Vec<shared::Posting>> {
     let bad = || corrupt("bad kept full-text postings");
     let mut out: Vec<shared::Posting> = Vec::new();
     let mut at = 0;
     while at < b.len() {
         let doc = varint(b, &mut at)? as u64;
-        let unit = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
+        let unit = number::fresh(varint(b, &mut at)?);
         let mut positions = Vec::new();
         let mut next = 0u32;
         loop {
@@ -592,10 +593,10 @@ mod tests {
         assert_eq!(
             kept.postings().unwrap(),
             [
-                (3, 0, 10, vec![0, 5, 300]),
-                (3, 2, 20, vec![1]),
-                (9, 0, 10, vec![0]),
-                (1 << 40, 7, u32::MAX, vec![u32::MAX - 1]),
+                (3, number::fresh(0), 10, vec![0, 5, 300]),
+                (3, number::fresh(2), 20, vec![1]),
+                (9, number::fresh(0), 10, vec![0]),
+                (1 << 40, number::fresh(7), u32::MAX, vec![u32::MAX - 1]),
             ]
         );
         assert!(Kept::default().postings().unwrap().is_empty());
@@ -628,10 +629,10 @@ mod tests {
         assert_eq!(
             appended.postings().unwrap(),
             [
-                (3, 0, 4, vec![1]),
-                (3, 1, 6, vec![4]),
-                (7, 0, 4, vec![2, 9]),
-                (7, 5, 2, vec![0]),
+                (3, number::fresh(0), 4, vec![1]),
+                (3, number::fresh(1), 6, vec![4]),
+                (7, number::fresh(0), 4, vec![2, 9]),
+                (7, number::fresh(5), 2, vec![0]),
             ]
         );
     }

@@ -79,8 +79,11 @@ pub struct IndexCheck {
     /// The collections whose documents are not listed yet: place among
     /// the checker's, and name.
     colls: VecDeque<(usize, String)>,
-    /// The documents listed and not read yet.
-    docs: VecDeque<u64>,
+    /// The full-text indexes of each collection, by its place.
+    texts: Vec<Vec<u64>>,
+    /// The documents listed and not read yet, and the places of their
+    /// collections.
+    docs: VecDeque<(u64, usize)>,
     /// Where the reading of the first of `docs` is, once it has begun.
     cursor: Option<ChunkCursor>,
     /// The next tree of index entries, and where to go on in it.
@@ -90,6 +93,9 @@ pub struct IndexCheck {
 
 /// Records of one tree: keys and values.
 type Stored = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// A document's units records in each full-text index of its collection.
+type StoredUnits = Vec<(u64, Stored)>;
 
 /// One document of a collection, for the report.
 #[derive(Debug)]
@@ -104,8 +110,12 @@ struct Listed {
 /// What was read of a document.
 #[derive(Debug)]
 enum Content {
-    /// Its next chunks; `last` when they are the last.
-    Chunks { chunks: EncodedDocument, last: bool },
+    /// Its next chunks; with the last ones, what its full-text units are
+    /// stored as.
+    Chunks {
+        chunks: EncodedDocument,
+        last: Option<StoredUnits>,
+    },
     /// It cannot be read.
     Bad(String),
 }
@@ -207,6 +217,7 @@ struct Job {
     plan: Arc<Plan>,
     /// Whether its full-text and range entries are checked.
     indexed: bool,
+    units: StoredUnits,
 }
 
 /// The entries one document should have.
@@ -270,7 +281,9 @@ fn tallies(helper: &mut Helper, job: Job) -> std::result::Result<Tallies, IndexE
     if job.indexed {
         for t in &plan.texts {
             let words = t.read(&mut helper.buffers, &doc, &postings);
-            let tally = words.and_then(|w| w.tally());
+            let stored = job.units.iter().find(|(index, _)| *index == t.index());
+            let stored = stored.map_or(&[][..], |(_, records)| records);
+            let tally = words.and_then(|w| w.tally(stored));
             texts.push((t.index(), tally.map_err(|e| e.to_string())));
         }
         if !plan.ranges.is_empty() {
@@ -329,9 +342,9 @@ impl IndexChecker {
             Some(c) => c.append(chunks)?,
             none => *none = Some(chunks),
         }
-        if !last {
+        let Some(units) = last else {
             return Ok(());
-        }
+        };
         self.documents += 1;
         let (Some(chunks), Some(listed)) = (self.chunks.take(), self.docs.get(&id)) else {
             return Err(corrupt("a document to check was not listed"));
@@ -345,6 +358,7 @@ impl IndexChecker {
             chunks,
             plan: Arc::clone(&coll.plan),
             indexed: !listed.waiting,
+            units,
         };
         if let Some(done) = self.jobs.push(job).map_err(helper_failed)? {
             self.expect(done);
@@ -593,6 +607,10 @@ impl<F: Fs + Clone> Catalog<F> {
                 .enumerate()
                 .map(|(at, c)| (at, c.name.clone()))
                 .collect(),
+            texts: colls
+                .iter()
+                .map(|c| c.plan.texts.iter().map(FullTextReader::index).collect())
+                .collect(),
             docs: VecDeque::new(),
             cursor: None,
             tree: 0,
@@ -662,7 +680,7 @@ impl<F: Fs + Clone> Catalog<F> {
             if d.kind != DocumentKind::Xml {
                 continue;
             }
-            check.docs.push_back(d.id);
+            check.docs.push_back((d.id, at));
             piece.bytes += d.name.len() + 32;
             piece.listed.push(Listed {
                 id: d.id,
@@ -676,7 +694,7 @@ impl<F: Fs + Clone> Catalog<F> {
 
     /// Reads the next chunks of the first document in line.
     async fn check_document(&self, check: &mut IndexCheck, piece: &mut CheckPiece) -> Result<()> {
-        let Some(&id) = check.docs.front() else {
+        let Some(&(id, coll)) = check.docs.front() else {
             return Ok(());
         };
         let read = async {
@@ -696,10 +714,19 @@ impl<F: Fs + Clone> Catalog<F> {
         let content = match read.await {
             Ok((cursor, chunks)) => {
                 piece.bytes += chunks.stored_bytes();
-                let last = cursor.is_done();
-                if !last {
+                let last = if cursor.is_done() {
+                    let mut units = StoredUnits::new();
+                    for index in check.texts.get(coll).into_iter().flatten() {
+                        let ft = &self.fulltext;
+                        let records = ft.units_of(&check.snapshot, *index, id).await?;
+                        piece.bytes += records.iter().map(|(_, v)| v.len()).sum::<usize>();
+                        units.push((*index, records));
+                    }
+                    Some(units)
+                } else {
                     check.cursor = Some(cursor);
-                }
+                    None
+                };
                 Content::Chunks { chunks, last }
             }
             Err(NodeStoreError::Corrupt(why)) => Content::Bad(why),

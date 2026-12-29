@@ -386,7 +386,7 @@ impl TextSearch {
         let mut words = 0u64;
         let mut pairs = Pairs::default();
         for (i, u) in units.iter().enumerate() {
-            let key = (0, u32::try_from(i).unwrap_or(u32::MAX));
+            let key = (0, i as u64);
             words += u.tokens.len() as u64;
             pairs.clear();
             for t in &u.tokens {
@@ -1414,7 +1414,7 @@ mod tests {
     fn flat(m: &SpanMap) -> Spans {
         let mut s = Spans::default();
         for (&u, spans) in m {
-            s.push(u, u.1 + 10, spans.iter().copied());
+            s.push(u, u.1 as u32 + 10, spans.iter().copied());
         }
         s
     }
@@ -1423,7 +1423,7 @@ mod tests {
         (0..s.len())
             .map(|i| {
                 let (u, words, spans) = s.get(i);
-                assert_eq!(words, u.1 + 10);
+                assert_eq!(words, u.1 as u32 + 10);
                 (u, spans.iter().copied().collect())
             })
             .collect()
@@ -1435,17 +1435,17 @@ mod tests {
         #[test]
         fn spans_join_and_seek_as_maps_do(
             a in proptest::collection::btree_map(
-                (0u64..6, 0u32..4),
+                (0u64..6, 0u64..4),
                 proptest::collection::btree_set((0u32..9, 0u32..9), 1..4),
                 0..12,
             ),
             b in proptest::collection::btree_map(
-                (0u64..6, 0u32..4),
+                (0u64..6, 0u64..4),
                 proptest::collection::btree_set((0u32..9, 0u32..9), 1..4),
                 0..12,
             ),
             from in 0usize..12,
-            unit in (0u64..7, 0u32..5),
+            unit in (0u64..7, 0u64..5),
         ) {
             let mut want = a.clone();
             for (u, s) in &b {
@@ -1466,7 +1466,7 @@ mod tests {
         /// every unit of a known document in that order would put first.
         #[test]
         fn best_by_another_order_matches_sorting_everything(
-            units in proptest::collection::btree_map((0u64..12, 0u32..5), 0u8..4, 0..40),
+            units in proptest::collection::btree_map((0u64..12, 0u64..5), 0u8..4, 0..40),
             n in 0usize..12,
         ) {
             // Documents 3, 6 and 9 are unknown; the others sort backwards.

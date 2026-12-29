@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use urdr_bufmgr::BufferConfig;
 use urdr_catalog::{Catalog, CatalogError, CollectionSettings, DocumentKind};
+use urdr_fulltext::FullTextDef;
 use urdr_index::{KeyForm, NameTest, NodeTest, Step, StepAxis};
 use urdr_sim::{FaultConfig, Runner, Sim, SimFs};
 use urdr_txn::{Database, DbConfig, Snapshot, TxnError, VTree, WallClock};
@@ -1356,6 +1357,13 @@ fn update_cut_off_by_a_crash(name: &str, n: usize, added: fn(usize) -> bool) {
                 cat.create_collection(&t, c, CollectionSettings::default())
                     .await
                     .unwrap();
+                // The words of 4,000 units would take most of the time.
+                if n < 1000 {
+                    let def = FullTextDef::elements("k");
+                    cat.create_fulltext_index(&t, c, "words", def)
+                        .await
+                        .unwrap();
+                }
             }
             cat.store_xml(&t, "c", "big", v1.as_bytes()).await.unwrap();
             for n in ["moved", "deleted", "kept"] {

@@ -8,7 +8,7 @@
 //! finds the nodes whose entries may differ, so that each index works out
 //! only those, for both versions, and writes only what is not the same.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -17,7 +17,7 @@ use urdr_nodestore::{Changes, OrdPath, StoredDocument};
 use urdr_txn::Snapshot;
 use urdr_xdm::{NodeKey, NodeKind, TreeSource};
 
-use crate::path::{NodeTest, PathId, PathIndex, PathStep, Result, corrupt};
+use crate::path::{NodeTest, PathId, PathIndex, PathStep, Result, Step, corrupt};
 use crate::range::{KeyEvaluator, RangeIndexHandle};
 use crate::value::ValueIndex;
 
@@ -48,6 +48,9 @@ pub struct DocEdit {
     pub(crate) namespaces: bool,
     /// Whether the text an index of units reads may differ.
     text: bool,
+    /// The elements whose own `xml:lang` changed: it holds for all text
+    /// inside them that has none of its own.
+    langs: BTreeSet<OrdPath>,
 }
 
 /// The kind of node `label` of `doc`, if it is there.
@@ -81,14 +84,19 @@ fn add_subtree(doc: &StoredDocument, top: NodeKey, to: &mut BTreeSet<OrdPath>) {
     }
 }
 
+/// Whether attribute `k` gives the language of the text in its element.
+fn is_lang(doc: &StoredDocument, k: NodeKey) -> bool {
+    doc.name(k)
+        .is_none_or(|q| q.namespace() == Some(XML_NS) && q.local_name() == "lang")
+}
+
 /// Whether attribute `k` can change how text is cut into words: `xml:lang`
 /// and the `break` of milestones.
 fn shapes_text(doc: &StoredDocument, k: NodeKey) -> bool {
-    doc.name(k).is_none_or(|q| match q.namespace() {
-        Some(XML_NS) => q.local_name() == "lang",
-        None | Some("") => q.local_name() == "break",
-        _ => false,
-    })
+    is_lang(doc, k)
+        || doc.name(k).is_none_or(|q| {
+            q.namespace().unwrap_or_default().is_empty() && q.local_name() == "break"
+        })
 }
 
 impl DocEdit {
@@ -103,6 +111,7 @@ impl DocEdit {
             around: BTreeSet::new(),
             namespaces: false,
             text: false,
+            langs: BTreeSet::new(),
         };
         // The elements around a change, each found once.
         let mut above: BTreeSet<OrdPath> = BTreeSet::new();
@@ -135,6 +144,11 @@ impl DocEdit {
             if attribute {
                 out.text |= a.is_some_and(|(k, _)| shapes_text(&out.old, k))
                     || b.is_some_and(|(k, _)| shapes_text(&out.new, k));
+                if a.is_some_and(|(k, _)| is_lang(&out.old, k))
+                    || b.is_some_and(|(k, _)| is_lang(&out.new, k))
+                {
+                    out.langs.extend(label.parent());
+                }
             } else if !quiet {
                 out.text = true;
             }
@@ -161,6 +175,41 @@ impl DocEdit {
     /// are the same in both versions, for certain.
     pub fn same_text(&self) -> bool {
         !self.text
+    }
+
+    /// The nodes with a path that matches any of `targets` whose content
+    /// may differ between the versions, for an index that reads their
+    /// text: those before and those after, each in document order.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn matching<F: Fs + Clone>(
+        &self,
+        paths: &PathIndex<F>,
+        targets: &[Vec<Step>],
+    ) -> Result<(Vec<OrdPath>, Vec<OrdPath>)> {
+        let mut out = Vec::with_capacity(2);
+        for doc in [&self.old, &self.new] {
+            let mut below = BTreeSet::new();
+            for label in &self.langs {
+                if let Some(k) = doc.find(label) {
+                    add_subtree(doc, k, &mut below);
+                }
+            }
+            let mut at = Paths::new(paths, doc);
+            let mut found = Vec::new();
+            for label in self.around.union(&below) {
+                if let Some(path) = at.of(label).await? {
+                    found.push((path, label));
+                }
+            }
+            // Once every path is in the summary.
+            let ids: HashSet<PathId> = targets.iter().flat_map(|t| paths.match_paths(t)).collect();
+            let found = found.into_iter().filter(|(p, _)| ids.contains(p));
+            out.push(found.map(|(_, l)| l.clone()).collect());
+        }
+        let after = out.pop().unwrap_or_default();
+        Ok((out.pop().unwrap_or_default(), after))
     }
 
     /// The version before.
@@ -201,11 +250,12 @@ impl DocEdit {
         out
     }
 
-    /// How much of the document the path index, `values` and `ranges`
-    /// need for this edit. `values` is `None` for a collection without a
-    /// value index, or one that is built later. What an index says of an
-    /// element may depend on all of its content: its value, or the key of
-    /// a range index on it.
+    /// How much of the document the path index, `values`, `ranges` and
+    /// the full-text indexes of the units with paths `units` need for
+    /// this edit. `values` is `None` for a collection without a value
+    /// index, or one that is built later. What an index says of an
+    /// element may depend on all of its content: its value, the key of a
+    /// range index on it, or its words.
     ///
     /// # Errors
     /// Storage errors.
@@ -215,6 +265,7 @@ impl DocEdit {
         paths: &PathIndex<F>,
         values: Option<&ValueIndex<F>>,
         ranges: &[Rc<RangeIndexHandle>],
+        units: &[Vec<Step>],
         eval: &dyn KeyEvaluator,
     ) -> Result<Reach> {
         if !self.old.is_partial() {
@@ -229,7 +280,9 @@ impl DocEdit {
         }
         let targets: Vec<PathId> = ranges
             .iter()
-            .flat_map(|i| paths.match_paths(&i.def().target))
+            .map(|i| &i.def().target)
+            .chain(units)
+            .flat_map(|target| paths.match_paths(target))
             .collect();
         let mut at = Paths::new(paths, &self.old);
         let mut parts: Vec<OrdPath> = Vec::new();
@@ -246,6 +299,7 @@ impl DocEdit {
                 .await?
                 .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
             let whole = targets.contains(&path)
+                || (!units.is_empty() && self.langs.contains(&label))
                 || match values {
                     Some(v) => !v.wraps(snapshot, path, self, &label).await?,
                     None => false,

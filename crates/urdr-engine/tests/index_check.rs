@@ -22,6 +22,12 @@ fn engine() -> (tempfile::TempDir, Engine) {
     a.create_collection("d", "c").unwrap();
     a.create_fulltext_index("d", "c", "words", FullTextDef::elements("e"))
         .unwrap();
+    // Units of several names, which stand in one another.
+    let mut parts = FullTextDef::elements("w");
+    for name in ["e", "i", "k"] {
+        parts.units.extend(FullTextDef::elements(name).units);
+    }
+    a.create_fulltext_index("d", "c", "parts", parts).unwrap();
     let key = |expr: &str| KeyField {
         expr: expr.into(),
         ty: KeyType::String { collation: None },
@@ -173,6 +179,10 @@ fn random_updates_leave_every_index_right() {
             changed += u32::from(update(&s, &query, path));
             if rng.below(12) == 0 {
                 store(&s, path, rng.document());
+            }
+            if rng.below(25) == 0 {
+                // Packs the full-text entries of many documents together.
+                s.compact_database("d").unwrap();
             }
             if step % 10 == 9 {
                 let r = s.check_indexes("d", &CancelToken::new()).unwrap();

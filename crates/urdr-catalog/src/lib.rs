@@ -1946,6 +1946,7 @@ impl<F: Fs + Clone> Catalog<F> {
     ) -> Result<Reach> {
         let mark = self.deferral(coll.id).await?;
         let mut ranges = Vec::new();
+        let mut units = Vec::new();
         // Deferred indexes are built from the documents later.
         if mark != Some(true) {
             let waiting = self
@@ -1953,9 +1954,21 @@ impl<F: Fs + Clone> Catalog<F> {
                 .await?
                 .is_some();
             for i in &self.fulltexts_of(snapshot, coll.id).await? {
-                if waiting || !keeps_units(&*self.fulltext_handle(i)?, edit) {
+                let h = self.fulltext_handle(i)?;
+                if waiting {
                     return Ok(Reach::Whole);
                 }
+                if keeps_units(&h, edit) {
+                    continue;
+                }
+                if !self
+                    .fulltext
+                    .can_edit(snapshot, &h, &self.paths, edit)
+                    .await?
+                {
+                    return Ok(Reach::Whole);
+                }
+                units.extend(h.def().units.iter().cloned());
             }
             for i in &self.indexes_of(snapshot, coll.id).await? {
                 if waiting {
@@ -1967,7 +1980,7 @@ impl<F: Fs + Clone> Catalog<F> {
         let values = (coll.has_value_index() && mark.is_none()).then_some(&self.values);
         let eval = self.evaluator.borrow().clone();
         let reach = edit
-            .reach(snapshot, &self.paths, values, &ranges, &*eval)
+            .reach(snapshot, &self.paths, values, &ranges, &units, &*eval)
             .await?;
         Ok(reach)
     }
@@ -2000,8 +2013,12 @@ impl<F: Fs + Clone> Catalog<F> {
                 self.fulltext.add(txn, &h, &self.paths, new).await?;
                 continue;
             }
-            if keeps_units(&h, edit) {
+            if keeps_units(&h, edit) || self.fulltext.edit(txn, &h, &self.paths, edit).await? {
                 continue;
+            }
+            // `edit_of` read the whole document for this.
+            if old.is_partial() {
+                return Err(corrupt("a full-text index needs the whole document"));
             }
             self.fulltext.remove(txn, &h, &self.paths, old).await?;
             self.fulltext.add(txn, &h, &self.paths, new).await?;

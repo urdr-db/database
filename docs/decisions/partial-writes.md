@@ -12,6 +12,6 @@ Taken on 29 Dec 2026, for faster small edits to large documents (issue #633, wor
 
 **When much changes, everything is written.** If more than half of a document's chunks hold a change, the document is stored whole, which also cuts its chunks evenly again.
 
-**Full-text entries** are left alone when the change cannot alter the words of a unit: attributes other than `xml:lang` and `break`, comments, processing instructions. Any other change still redoes the document's entries whole, because they number the document's units in order. U-11 changes that numbering.
+**Full-text entries** are left alone when the change cannot alter the words of a unit: attributes other than `xml:lang` and `break`, comments, processing instructions. Any other change redid the document's entries whole, because they numbered the document's units in order; since U-11 it changes only the entries of the units it touches (decision `unit-numbers`).
 
 **Not a new format.** What is stored has the same layout as before; only where lists and chunks begin is freer. But a build from before this work would not find every list of an edited document when it removes it. Such a build cannot open the database: data format 2 (decision `document-versions`) comes in the same release.
