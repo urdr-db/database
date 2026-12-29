@@ -1,0 +1,1 @@
+- `docs`: the Docker image `ghcr.io/urdr-db/urdr` is public, so it can be pulled without a login.
