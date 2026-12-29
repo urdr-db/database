@@ -128,10 +128,11 @@ fn update(s: &Session, query: &str, path: &str) -> bool {
             done.items.for_each(|i| drop(i.unwrap()));
             done.documents_changed > 0
         }
-        // What XQuery Update forbids, such as a second root element.
+        // What XQuery Update forbids, and a second root element.
         Err(e) => {
             let code = e.code.to_string();
-            assert!(code.contains("XU"), "{query}: {e:?}");
+            let refused = code.contains("XU") || code == "urdr:DOC0001";
+            assert!(refused, "{query}: {e:?}");
             false
         }
     }

@@ -49,6 +49,10 @@ knowing:
 - **One fate per document.** Naming the same document in two of
   `fn:put`, `urdr:delete-document` and `urdr:rename-document` fails with
   `urdr:UPD0001`.
+- **One root element.** Every stored document keeps exactly one, with
+  nothing but comments and processing instructions beside it. An update
+  that would leave none or two fails with `urdr:DOC0001` and changes
+  nothing. To remove a document, use `urdr:delete-document`.
 - **Permissions.** It needs `write` on each collection it changes.
 - **Write conflicts.** If someone else changed one of its documents
   after the query read it, it fails with `urdr:TXN0001` and changes

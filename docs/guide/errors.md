@@ -80,7 +80,7 @@ and the [functions specification](https://www.w3.org/TR/xpath-functions-31/#erro
 | `urdr:RES0002` | Already exists. | Pick another name, or drop the old one first. |
 | `urdr:RES0003` | A name is not allowed, for example a document path that names no collection, or a change to the built-in `admin`. | See the message for the rule. |
 | `urdr:RES0004` | Someone changed the document since you read it, so your save was refused and nothing changed. | Read it again, reapply your change and save. |
-| `urdr:DOC0001` | The text is not well-formed XML. | The message gives the byte where the parser stopped. |
+| `urdr:DOC0001` | The text is not well-formed XML, or an update query would leave a stored document without exactly one root element. | The message gives the byte where the parser stopped, or the document. To remove a document, use `urdr:delete-document`. |
 
 **Changing data and transactions** ([Changing documents](updates.md))
 
