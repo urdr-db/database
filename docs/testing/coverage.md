@@ -30,7 +30,8 @@ breaks; a low or falling number never fails it.
 ## Charts
 
 `scripts/chartbook.sh coverage` sends two charts to the chart notebook
-when the `CHARTBOOK_TOKEN` secret is set:
+when the `CHARTBOOK_TOKEN` secret is set. Only runs on `main` send; a run on a
+branch does not add to the trend:
 
 | Chart | Lines |
 | --- | --- |
