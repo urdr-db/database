@@ -122,6 +122,7 @@ Explained in [Users, security and limits](../security.md). All need
 | Call | What it does | Needs |
 | --- | --- | --- |
 | `db.compactDatabase(name)` | Shrinks a database's files. [Compaction](../compaction.md) | `manage` |
+| `db.checkIndexes(name, { signal }?)` | Compares every index with the documents: an `IndexCheck` with `problems` and `problemCount` (protocol 1.21). [Checking the indexes](../indexes.md#checking-the-indexes) | `manage` |
 | `db.backupDatabase(name)` | Backs a database up into the server's backups folder. [Backups](../backups.md) | `manage` |
 | `db.listBackups(database?)` | The backups you may see. | |
 | `db.restoreDatabase(database, id, name)` | Makes a new database `name` from a backup. | `admin` role |

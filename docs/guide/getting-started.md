@@ -50,6 +50,7 @@ Urdr is one program, `urdr`, with these commands:
 | `urdr import` | Loads an XML file or a folder tree into a running server. |
 | `urdr export` | Writes a database or a collection of a running server into a folder as plain files (see [Exporting as plain files](backups.md#exporting-as-plain-files)). |
 | `urdr compact` | Shrinks a database's files on a running server (see [Compaction](compaction.md)). |
+| `urdr check` | Checks that the indexes of a database on a running server match its documents (see [Indexes](indexes.md#checking-the-indexes)). |
 | `urdr backup`, `urdr upload-backup` | Copy a backup from a running server to this machine, and back (see [Backups](backups.md#copying-a-backup-to-another-machine)). |
 | `urdr verify-backups` | Checks, on the server's machine, that the backups are undamaged (see [Backups](backups.md#checking-that-backups-are-still-good)). |
 | `urdr upgrade` | Brings databases to a new data format (see [Upgrading Urdr](upgrading.md)). |

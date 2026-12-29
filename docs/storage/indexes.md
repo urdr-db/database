@@ -537,6 +537,31 @@ uses an evaluator whose answers change between store and delete, and
 checks that the document's entries still go. Unit tests
 check that number and date keys sort like their values.
 
+## Checking the indexes (U-09)
+
+`Catalog::check_indexes` compares every index with the documents (decision
+`index-check`). For each document and index it adds up the entries the
+document should have and those stored, each entry as a 64-bit hash, in a
+`check::Tally`: a count and a sum, so the order in which entries come does
+not matter, and a document's entries may lie anywhere in the index. The
+entries of a list count one by one (`path_tally`, `DocValues::tally`,
+`RangeEntries::tally`, and `DocWords::tally` for full text), so it does not
+matter where a list was cut. `PathIndex::stored`, `ValueIndex::stored`,
+`RangeIndex::stored` and `stored_summaries`, and `FullTextIndex::stored`
+read the records in key order, some at a time.
+
+It comes in two halves, because a server's database thread must not be held
+up. `Catalog::begin_index_check` takes a snapshot and gives an `IndexCheck`,
+which stays with the database and reads a piece at a time
+(`Catalog::check_next`), and an `IndexChecker`, which needs no storage: it
+decodes the documents, works out their entries on helper threads, and
+compares. In the engine the database's thread reads and the thread of the
+request compares (`urdr-engine`'s `check.rs`).
+
+Entries that are missing or left over on purpose are not compared: those of
+collections whose indexes wait to be built, and the full-text and range
+entries of a document of more than 16 MB that were not added yet.
+
 ## Still to come
 
 - Online builds for existing collections, and `EXPLAIN` showing an index

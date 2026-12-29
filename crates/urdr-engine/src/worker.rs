@@ -204,7 +204,9 @@ pub(crate) struct Ctx {
     /// Copies of the database being read for backups (decision
     /// `copy-in-pieces`) and compactions.
     pub(crate) copies: crate::copies::OpenCopies,
-    /// How long the jobs of those copies may take.
+    /// Checks of the indexes being read (decision `index-check`).
+    pub(crate) checks: crate::check::OpenChecks,
+    /// How long the jobs of copies and checks may take.
     pub(crate) turns: crate::turns::Turns,
     /// Collects old versions between jobs.
     cleaning: Cleaning,
@@ -721,6 +723,8 @@ fn not_quiet(ctx: &Ctx) -> Option<EngineError> {
         "the result of a query is still being read"
     } else if !ctx.doc_reads.is_empty() {
         "a query reads documents"
+    } else if !ctx.checks.is_empty() {
+        "its indexes are checked"
     } else if ctx.copies.len() > 1 {
         "a backup copies it"
     } else {
@@ -787,6 +791,7 @@ async fn open_database(
         doc_reads: crate::doc_reads::OpenDocReads::default(),
         pins: crate::late::Pins::default(),
         copies: crate::copies::OpenCopies::default(),
+        checks: crate::check::OpenChecks::default(),
         turns: crate::turns::Turns::default(),
         cleaning: Cleaning::new(),
         checkpoints: Checkpoints::default(),

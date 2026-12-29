@@ -355,6 +355,15 @@ enum Command {
     /// while it is made. Refused while a transaction is open. Needs
     /// `manage` on the database.
     Compact(urdr_shell::CompactArgs),
+    /// Check that every index of a database of a running server holds what
+    /// its documents say.
+    ///
+    /// Reads every document, works out the entries it should have in each
+    /// index, and compares them with those stored. Changes nothing, and
+    /// reads and writes go on meanwhile. Needs `manage` on the database.
+    /// Exits with 0 if everything matches, 1 if something does not, 2 if
+    /// the check failed.
+    Check(urdr_shell::CheckArgs),
     /// Copy a backup of a database of a running server into a local
     /// folder, so it is kept off the server's machine.
     ///
@@ -386,6 +395,9 @@ fn main() -> ExitCode {
     }
     if let Command::Compact(args) = &cli.command {
         return ExitCode::from(u8::try_from(urdr_shell::compact_main(args)).unwrap_or(2));
+    }
+    if let Command::Check(args) = &cli.command {
+        return ExitCode::from(u8::try_from(urdr_shell::check_main(args)).unwrap_or(2));
     }
     if let Command::Backup(args) = &cli.command {
         return ExitCode::from(u8::try_from(urdr_shell::backup_main(args)).unwrap_or(2));
@@ -840,6 +852,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         | Command::Import(_)
         | Command::Export(_)
         | Command::Compact(_)
+        | Command::Check(_)
         | Command::Backup(_)
         | Command::UploadBackup(_) => Ok(()),
     }

@@ -17,6 +17,7 @@ import {
   SCHEMAS_MINOR,
   LIMITS_MINOR,
   BACKUP_TRANSFER_MINOR,
+  CHECK_INDEXES_MINOR,
   LIST_IN_TRANSACTION_MINOR,
   SANDBOX_MINOR,
   TOKENS_MINOR,
@@ -845,6 +846,72 @@ export interface SandboxState {
   addedHosts: string[];
 }
 
+/** A document whose entries in one index are not those it should have. */
+export interface IndexProblem {
+  /** Which index; `document` when the document itself cannot be read, and
+   * unset for a kind this client does not know. */
+  kind?: "document" | "paths" | "values" | "range" | "fulltext";
+  /** The name of a range or full-text index, else empty. */
+  index: string;
+  /** The collection's path; empty when neither the document nor the index
+   * is known. */
+  collection: string;
+  /** The document's name; empty when no document has these entries. */
+  document: string;
+  /** How many entries it should have, and how many are stored. The same
+   * number twice means that some say something else. */
+  expected: number;
+  stored: number;
+  /** What else is known, for people to read; often empty. */
+  detail: string;
+}
+
+/** What {@link Client.checkIndexes} found. */
+export interface IndexCheck {
+  /** XML documents read. */
+  documents: number;
+  /** Stored index entries read. */
+  entries: number;
+  /** The problems the server listed: at most 1,000. */
+  problems: IndexProblem[];
+  /** How many problems there are in all; 0 in a sound database. */
+  problemCount: number;
+  /** Collections with indexes that wait to be built, which were not
+   * checked: at most 1,000 names. */
+  waiting: string[];
+  /** How many such collections there are in all. */
+  waitingCount: number;
+  elapsedMicros: number;
+}
+
+const CHECKED_KINDS: Partial<Record<v1.CheckedIndex, IndexProblem["kind"]>> = {
+  [v1.CheckedIndex.DOCUMENT]: "document",
+  [v1.CheckedIndex.PATHS]: "paths",
+  [v1.CheckedIndex.VALUES]: "values",
+  [v1.CheckedIndex.RANGE]: "range",
+  [v1.CheckedIndex.FULL_TEXT]: "fulltext",
+};
+
+function indexCheckFromWire(c: v1.IndexesChecked): IndexCheck {
+  return {
+    documents: Number(c.documents),
+    entries: Number(c.entries),
+    problems: c.problems.map((p) => ({
+      kind: CHECKED_KINDS[p.kind],
+      index: p.index,
+      collection: p.collection,
+      document: p.document,
+      expected: Number(p.expected),
+      stored: Number(p.stored),
+      detail: p.detail,
+    })),
+    problemCount: Number(c.problemCount),
+    waiting: c.waiting,
+    waitingCount: Number(c.waitingCount),
+    elapsedMicros: Number(c.elapsedMicros),
+  };
+}
+
 /** One database's files and state. */
 export interface DatabaseMetrics {
   /** Its folder name, which is its name unless that needs escaping. */
@@ -1185,6 +1252,51 @@ export class Client {
           onError: reject,
         },
       );
+    });
+  }
+
+  /**
+   * Checks every index of a database: the server reads every document,
+   * works out the entries it should have in each index, and compares them
+   * with those stored. Changes nothing, and reads and writes go on
+   * meanwhile. In a sound database `problemCount` is 0. A `signal` stops a
+   * long check, which then fails with `urdr:CANC0001`. Needs `manage` on
+   * the database and protocol 1.21 (decision `index-check`).
+   */
+  checkIndexes(name: string, options: { signal?: AbortSignal } = {}): Promise<IndexCheck> {
+    const v = this.welcome?.version;
+    if (v && v.major === 1 && v.minor < CHECK_INDEXES_MINOR) {
+      return Promise.reject(
+        new Error(
+          `the server speaks protocol ${v.major}.${v.minor}, which cannot check indexes; that needs 1.${CHECK_INDEXES_MINOR}`,
+        ),
+      );
+    }
+    const { signal } = options;
+    return new Promise((resolve, reject) => {
+      let onAbort = () => {};
+      const cleanup = () => signal?.removeEventListener("abort", onAbort);
+      const id = this.request(
+        v1.FrameType.CHECK_INDEXES,
+        { name },
+        {
+          onFrame: (f) => {
+            if (f.type !== v1.FrameType.INDEXES_CHECKED) return false;
+            cleanup();
+            resolve(indexCheckFromWire(f.message as v1.IndexesChecked));
+            return true;
+          },
+          onError: (e) => {
+            cleanup();
+            reject(e);
+          },
+        },
+      );
+      onAbort = () => {
+        if (this.handlers.has(id) && !this.closedWith) this.send(id, v1.FrameType.CANCEL, {});
+      };
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
 

@@ -75,6 +75,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...] [--OPTION ...]` | run the XSLT stylesheet stored at STYLESHEET over the document SOURCE of the same database and print the result; `NAME=VALUE` words set stylesheet parameters as strings. Options: `--source DB PATH` takes the source from another database, `--source-file FILE` sends a local file as the source, `--stylesheet-file FILE` sends a local file as the stylesheet, read as if stored at STYLESHEET so its imports resolve there, `--template NAME` and `--mode NAME` set the initial named template and mode, and `--bound` also sends the values of `\bind` as parameters, with their types (a `NAME=VALUE` word wins over a bound value of the same name). Result documents of `xsl:result-document` are listed, not printed. Messages of `xsl:message` print first, one `message:` line each, also when the run fails; so do the warnings a mode asks for, as `message: warning: ...`. Uses `\timeout` and `\assertions` (decision `transform-request`, guide page [Running XSLT stylesheets](guide/xslt.md)) |
 | `\transform-save FOLDER DB STYLESHEET [SOURCE] [NAME=VALUE ...] [--OPTION ...]` | like `\transform`, and save each result document in FOLDER under its `href`, creating sub-folders; an `href` outside the folder (absolute, `..`, another scheme) is refused |
 | `\compact DB` | compact a database (see below) |
+| `\check DB` | compare every index of a database with its documents (see below) |
 | `\indexes DB [COLLECTION]` | list each collection you may read, or COLLECTION, with its value index (on, off, or deferred until `\reindex`), its full-text indexes as they were declared (unit paths, then what differs from the defaults) and its range indexes (`range dates: //entry by date:@date`) (decisions `list-indexes`, `index-admin`) |
 | `\create-range-index DB COLLECTION NAME TARGET TYPE:EXPR ...` | declare a range index on the nodes of TARGET (`//entry`), keyed by each field in order; see [Indexes from the shell](#indexes-from-the-shell). Needs `manage` on the collection |
 | `\drop-range-index DB COLLECTION NAME` | drop a range index; needs `manage` on the collection |
@@ -212,6 +213,17 @@ URDR_PASSWORD=... urdr compact --ca server.crt dict
 ```
 
 It prints one line with the records copied and the data file's size before and after, and exits with 0, or with 2 and the error on standard error. It needs `manage` on the database, and free disk space for the copy while it is made. Queries and changes go on meanwhile (decision `online-compaction`; see the [guide](guide/compaction.md) for when it is refused). `\compact DB` in the shell does the same, and embedding programs call `Session::compact_database`.
+
+## Checking a database's indexes
+
+An index is a lookup table beside the documents. Were it to say something the documents do not, queries would give wrong answers without an error. `urdr check` reads every document, works out the entries it should have in each index, and compares them with those stored (decision `index-check`):
+
+```sh
+URDR_PASSWORD=... urdr check --ca server.crt dict
+# checked dict: 5 documents, 17868805 index entries in 4.9 s: no problems
+```
+
+It changes nothing, and queries and changes go on meanwhile. Each mismatch gets a line that names the index and the document, and the exit code is then 1; it is 0 when everything matches, and 2 with the error on standard error when the check could not run. Indexes that wait to be built after an import are listed, not checked. It needs `manage` on the database. `\check DB` in the shell does the same, and embedding programs call `Session::check_indexes`. What to do about a mismatch: [the guide](guide/indexes.md#checking-the-indexes).
 
 ## Copying a backup to another machine
 

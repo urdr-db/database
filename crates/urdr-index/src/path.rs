@@ -10,6 +10,7 @@ use urdr_io::Fs;
 use urdr_nodestore::record::{Body, Record};
 use urdr_nodestore::{Name, OrdPath, StoredDocument};
 
+use crate::check::{Compared, Ordered, Records, Tally};
 use crate::sort::Sorter;
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, prefix_end};
 
@@ -597,7 +598,70 @@ impl PathTable {
     }
 }
 
+/// The entries one document should have in the path index, given the path
+/// of each of its nodes ([`PathTable::postings_of`]), for a check
+/// ([`crate::check`]).
+pub fn path_tally(postings: &[(PathId, OrdPath)]) -> Tally {
+    let mut t = Tally::default();
+    for (path, label) in postings {
+        t.add(&[&path.to_be_bytes(), label.as_bytes()]);
+    }
+    t
+}
+
+/// Tallies the stored records of the path index ([`PathIndex::stored`])
+/// for a check ([`crate::check`]): every record once, in key order.
+#[derive(Debug, Default)]
+pub struct StoredPaths(Ordered);
+
+impl StoredPaths {
+    /// Tallies the next records.
+    pub fn take(&mut self, records: &Records, into: &mut Compared) {
+        for (k, v) in records {
+            let doc = k
+                .get(4..12)
+                .and_then(|b| <[u8; 8]>::try_from(b).ok())
+                .map(u64::from_be_bytes);
+            match (doc, k.get(..12), k.get(12..)) {
+                (Some(doc), Some(list), Some(first)) => match self.record(list, first, v) {
+                    Ok(t) => into.found(0, doc, t),
+                    Err(e) => into.damage(0, Some(doc), e.to_string()),
+                },
+                _ => into.damage(0, None, "short path index key".into()),
+            }
+        }
+    }
+
+    fn record(&mut self, list: &[u8], first: &[u8], v: &[u8]) -> Result<Tally> {
+        let mut t = Tally::default();
+        for label in labels_of(first, v)? {
+            if !self.0.goes_on(list, label.as_bytes()) {
+                return Err(corrupt(format!("node {label} is out of order in a list")));
+            }
+            t.add(&[&list[..4], label.as_bytes()]);
+        }
+        Ok(t)
+    }
+}
+
 impl<F: Fs + Clone> PathIndex<F> {
+    /// The first `limit` records of the index with a key at or after
+    /// `from`, as stored, for a check ([`StoredPaths`]).
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn stored(
+        &self,
+        snapshot: &Snapshot,
+        from: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        Ok(self
+            .postings
+            .range_limit(&self.db, snapshot, from, None, limit)
+            .await?)
+    }
+
     /// The path index of `db`, creating its trees on first use. The whole
     /// summary is loaded into memory: it holds one entry per distinct path,
     /// which is small for real collections.

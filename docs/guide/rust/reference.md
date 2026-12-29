@@ -119,6 +119,7 @@ Types named `v1::...` are the protocol's own messages, re-exported as
 | Call | What it does | Needs |
 | --- | --- | --- |
 | `db.compact_database(name)` | Shrinks a database's files: `v1::DatabaseCompacted`. [Compaction](../compaction.md) | `manage` |
+| `db.check_indexes(name)` | Compares every index with the documents: `v1::IndexesChecked` (protocol 1.21). [Checking the indexes](../indexes.md#checking-the-indexes) | `manage` |
 | `db.backup_database(name)` | Backs a database up: `v1::BackupInfo`. [Backups](documents.md#backups) | `manage` |
 | `db.list_backups(database)` | The backups you may see; `""` for every database. | `manage` |
 | `db.restore_database(database, id, name)` | A new database `name` from a backup. | `admin` role |

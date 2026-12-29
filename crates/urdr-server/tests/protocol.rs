@@ -14,8 +14,8 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
     BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, Executed,
-    FullTextSpec, Grant, ItemKind, KeyField, QueryRequest, Resource, ResourceInfo, SerializedItem,
-    StoreMode, TransformOutput, TransformRequest, UserInfo, Version,
+    FullTextSpec, Grant, IndexReport, ItemKind, KeyField, QueryRequest, Resource, ResourceInfo,
+    SerializedItem, StoreMode, TransformOutput, TransformRequest, UserInfo, Version,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -128,6 +128,14 @@ impl Backend for TestBackend {
         expected: Option<&Version>,
     ) -> Result<(), EngineError> {
         self.0.delete_document(u, d, p, expected)
+    }
+    fn check_indexes(
+        &self,
+        u: &str,
+        n: &str,
+        cancel: &CancelToken,
+    ) -> Result<IndexReport, EngineError> {
+        self.0.check_indexes(u, n, cancel)
     }
     fn compact_database(&self, u: &str, n: &str) -> Result<CompactReport, EngineError> {
         self.0.compact_database(u, n)
@@ -672,6 +680,22 @@ async fn store_and_retrieve_the_haller_fixture_in_pieces() {
         c.recv().await.unwrap().message,
         Message::ResourceDone(_)
     ));
+
+    // Its indexes hold what it says.
+    let checked = c
+        .request(
+            7,
+            Message::CheckIndexes(v1::CheckIndexes {
+                name: "dict".into(),
+            }),
+        )
+        .await;
+    let Message::IndexesChecked(report) = checked else {
+        panic!("expected IndexesChecked, got {checked:?}");
+    };
+    assert_eq!(report.documents, 1);
+    assert!(report.entries > 0, "{report:?}");
+    assert_eq!((report.problem_count, report.waiting_count), (0, 0));
 
     // Compacting keeps the document.
     let compacted = c
@@ -2842,7 +2866,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
         w.version,
         Some(v1::ProtocolVersion {
             major: 1,
-            minor: 20
+            minor: 21
         })
     );
     assert!(

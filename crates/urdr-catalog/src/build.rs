@@ -147,9 +147,9 @@ struct Plan {
 
 /// What a helper thread keeps between documents.
 #[derive(Default)]
-struct Helper {
-    buffers: ReadBuffers,
-    evaluator: Option<Box<dyn KeyEvaluator + Send>>,
+pub(crate) struct Helper {
+    pub(crate) buffers: ReadBuffers,
+    pub(crate) evaluator: Option<Box<dyn KeyEvaluator + Send>>,
 }
 
 /// One document's entries in every index the build fills.
@@ -212,7 +212,7 @@ fn find(
     })
 }
 
-fn helper_failed(e: pipeline::PipelineFailed) -> CatalogError {
+pub(crate) fn helper_failed(e: pipeline::PipelineFailed) -> CatalogError {
     corrupt(e.to_string())
 }
 
@@ -422,6 +422,9 @@ impl<F: Fs + Clone> Catalog<F> {
             // transactions held off, so it asks that nothing else is under
             // way, and checks what it built before the swap.
             self.db.check_idle().await?;
+            // The build gives every document its entries, so none may be
+            // left to get them again.
+            self.index_pending().await?;
             values = self.values.rebuild_later(memory).await?;
             self.db.snapshot()
         } else {

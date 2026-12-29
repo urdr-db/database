@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod check;
 mod index;
 mod shared;
 
@@ -27,4 +28,5 @@ pub use urdr_fulltext_core::{
 };
 
 pub use build::{DocWords, FullTextBuild, FullTextReader, ReadBuffers};
+pub use check::{FullTextTree, StoredWords};
 pub use index::{BUILD_MEMORY, FtHit, FullTextHandle, FullTextIndex, FullTextParts};

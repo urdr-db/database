@@ -357,6 +357,20 @@ fn urdr_import_loads_a_folder() {
     let o = compact(&["compact", "dict"]);
     assert_eq!(o.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&o.stdout).starts_with("compacted dict: "));
+    // Checking its indexes, from the command line and in the shell.
+    let o = compact(&["check", "dict"]);
+    assert_eq!(o.status.code(), Some(0));
+    let checked = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(
+        checked.starts_with("checked dict: 1 document, "),
+        "{checked}"
+    );
+    assert!(checked.ends_with(": no problems\n"), "{checked}");
+    let out = stdout(&shell(&data, live.port, &["-c", r"\check dict"], None));
+    assert!(out.ends_with(": no problems\n"), "{out}");
+    let o = compact(&["check", "missing"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("urdr:RES0001"));
     let o = compact(&["compact", "missing"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("urdr:RES0001"));

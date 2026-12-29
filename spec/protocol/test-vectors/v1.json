@@ -1745,6 +1745,47 @@
         }
       },
       "frame": "000000387e000000002522300a0c64696374696f6e617269657312103230323631313231543032303030305a1880ead3de9f3420f6ab0728b0808001"
+    },
+    {
+      "name": "check-indexes",
+      "requestId": 39,
+      "type": "FRAME_TYPE_CHECK_INDEXES",
+      "message": {
+        "name": "dictionaries"
+      },
+      "frame": "000000148000000000270a0c64696374696f6e6172696573"
+    },
+    {
+      "name": "indexes-checked",
+      "requestId": 39,
+      "type": "FRAME_TYPE_INDEXES_CHECKED",
+      "message": {
+        "documents": "1200",
+        "entries": "5120310",
+        "problems": [
+          {
+            "kind": "CHECKED_INDEX_FULL_TEXT",
+            "index": "entries",
+            "collection": "dict/haller",
+            "document": "0001.xml",
+            "expected": "312",
+            "stored": "311"
+          },
+          {
+            "kind": "CHECKED_INDEX_VALUES",
+            "collection": "dict/haller",
+            "stored": "2",
+            "detail": "no document has these entries"
+          }
+        ],
+        "problemCount": "2",
+        "waiting": [
+          "dict/new"
+        ],
+        "waitingCount": "1",
+        "elapsedMicros": "2500000"
+      },
+      "frame": "0000007d81000000002708b00910b6c2b8021a2808051207656e74726965731a0b646963742f68616c6c65722208303030312e786d6c28b80230b7021a3008031a0b646963742f68616c6c657230023a1d6e6f20646f63756d656e742068617320746865736520656e747269657320022a08646963742f6e6577300138a0cb9801"
     }
   ]
 }

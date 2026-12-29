@@ -11,7 +11,7 @@ in layer 7 with the protocol, the HTTP API and the clients
 
 | Module | What it does |
 | --- | --- |
-| `main.rs` | The command line: `init`, `serve`, `upgrade`, `shell`, `import`, `compact`; builds the Tokio runtime |
+| `main.rs` | The command line: `init`, `serve`, `upgrade`, `shell`, `import`, `compact`, `check`; builds the Tokio runtime |
 | `config.rs` | Reads `urdr.toml` and merges it with the flags (decision 72) |
 | `datadir.rs` | Creates and checks the data directory: `security/`, `tls/`, `databases/` |
 | `tls.rs` | The TLS 1.3 configuration and self-signed certificates |

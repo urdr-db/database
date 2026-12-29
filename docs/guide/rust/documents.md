@@ -444,7 +444,10 @@ database; restoring and deleting need the `admin` role. See
 ## Running the server
 
 `compact_database(name)` shrinks a database's files and needs `manage`
-on it ([Compaction and disk space](../compaction.md)). For users with
+on it ([Compaction and disk space](../compaction.md)).
+`check_indexes(name)` compares every index with the documents and
+returns what does not match, `problem_count` 0 when all is well; it needs
+`manage` too ([Checking the indexes](../indexes.md#checking-the-indexes)). For users with
 the `admin` role, `read_server_log(after, limit)` reads the request log,
 and `read_metrics()` the server's counters
 ([Monitoring a server](../monitoring.md)).

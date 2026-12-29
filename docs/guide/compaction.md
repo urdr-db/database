@@ -47,8 +47,8 @@ URDR_PASSWORD=... urdr compact --ca server.crt library
   when the new files take the place of the old ones, requests wait for a
   moment: about a tenth of a second for 1 GB of XML in our test (decision
   `online-compaction`).
-- That moment has to be **quiet**: no open transaction, no backup under
-  way, no query that is still going through a collection, no result that
+- That moment has to be **quiet**: no open transaction, no backup and no
+  [index check](indexes.md#checking-the-indexes) under way, no query that is still going through a collection, no result that
   still reads documents. (A result nobody has read from for five minutes
   no longer counts.) The compaction waits for it. If none comes for
   **10 minutes**, it stops with an error, throws the copy away, and leaves

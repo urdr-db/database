@@ -96,29 +96,33 @@ impl Kept {
 
     /// The postings, in the order added. Every unit must be closed.
     fn postings(&self) -> Result<Vec<shared::Posting>> {
-        let b = &self.bytes;
-        let bad = || corrupt("bad kept full-text postings");
-        let mut out: Vec<shared::Posting> = Vec::new();
-        let mut at = 0;
-        while at < b.len() {
-            let doc = varint(b, &mut at)? as u64;
-            let unit = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
-            let mut positions = Vec::new();
-            let mut next = 0u32;
-            loop {
-                let gap = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
-                if gap == 0 {
-                    break;
-                }
-                let p = next.checked_add(gap - 1).ok_or_else(bad)?;
-                positions.push(p);
-                next = p.checked_add(1).ok_or_else(bad)?;
-            }
-            let words = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
-            out.push((doc, unit, words, positions));
-        }
-        Ok(out)
+        kept_postings(&self.bytes)
     }
+}
+
+/// The postings [`Kept`] wrote as `b`, in the order added.
+fn kept_postings(b: &[u8]) -> Result<Vec<shared::Posting>> {
+    let bad = || corrupt("bad kept full-text postings");
+    let mut out: Vec<shared::Posting> = Vec::new();
+    let mut at = 0;
+    while at < b.len() {
+        let doc = varint(b, &mut at)? as u64;
+        let unit = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
+        let mut positions = Vec::new();
+        let mut next = 0u32;
+        loop {
+            let gap = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
+            if gap == 0 {
+                break;
+            }
+            let p = next.checked_add(gap - 1).ok_or_else(bad)?;
+            positions.push(p);
+            next = p.checked_add(1).ok_or_else(bad)?;
+        }
+        let words = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
+        out.push((doc, unit, words, positions));
+    }
+    Ok(out)
 }
 
 /// One document's words in one full-text index, grouped by term, as
@@ -127,13 +131,41 @@ impl Kept {
 /// their kept postings end to end in one buffer, so a document's result
 /// is a few allocations, not a few per term.
 pub struct DocWords {
-    index: u64,
+    pub(crate) index: u64,
     doc: u64,
-    records: DocRecords,
+    pub(crate) records: DocRecords,
     text: String,
     bytes: Vec<u8>,
     /// Per term: where its text and its postings end.
     terms: Vec<(usize, usize)>,
+}
+
+impl DocWords {
+    /// Each term with its kept postings.
+    fn parts(&self) -> impl Iterator<Item = Result<(&str, &[u8])>> {
+        let (mut text_at, mut bytes_at) = (0, 0);
+        self.terms.iter().map(move |&(text_end, bytes_end)| {
+            let part = self
+                .text
+                .get(text_at..text_end)
+                .zip(self.bytes.get(bytes_at..bytes_end))
+                .ok_or_else(|| corrupt("bad full-text build words"));
+            (text_at, bytes_at) = (text_end, bytes_end);
+            part
+        })
+    }
+
+    /// Calls `f` with each term and its postings.
+    pub(crate) fn each_term(
+        &self,
+        mut f: impl FnMut(&str, Vec<shared::Posting>) -> Result<()>,
+    ) -> Result<()> {
+        for part in self.parts() {
+            let (term, bytes) = part?;
+            f(term, kept_postings(bytes)?)?;
+        }
+        Ok(())
+    }
 }
 
 /// Groups the words of one document at a time by term, keeping its
@@ -474,15 +506,8 @@ impl<'a, F: Fs + Clone> FullTextBuild<'a, F> {
                 &words.records.stats,
             )
             .await?;
-        let (mut text_at, mut bytes_at) = (0, 0);
-        for &(text_end, bytes_end) in &words.terms {
-            let (Some(term), Some(bytes)) = (
-                words.text.get(text_at..text_end),
-                words.bytes.get(bytes_at..bytes_end),
-            ) else {
-                return Err(corrupt("bad full-text build words"));
-            };
-            (text_at, bytes_at) = (text_end, bytes_end);
+        for part in words.parts() {
+            let (term, bytes) = part?;
             // The document's units are closed: its postings follow the
             // term's earlier ones as they are.
             match self.terms.get_mut(term) {
