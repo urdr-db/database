@@ -1346,6 +1346,26 @@ impl<F: Fs + Clone> ValueIndex<F> {
         Ok(())
     }
 
+    /// Whether element `label`, on path `path`, only wraps other elements
+    /// before and after `edit`, so that its entry is a marker that says
+    /// nothing of what is inside. Before it, the index says so; after it,
+    /// so does what `edit` has of it, which holds every child it added
+    /// and, when it took one away, the nearest ones left.
+    pub(crate) async fn wraps(
+        &self,
+        snapshot: &Snapshot,
+        path: PathId,
+        edit: &DocEdit,
+        label: &OrdPath,
+    ) -> Result<bool> {
+        let head = marker_head(path, edit.old.doc_id());
+        if single_entry(&edit.new, path, label)?.0 != head {
+            return Ok(false);
+        }
+        let ends = lists::labels_only;
+        lists::has(&self.entries, &self.db, snapshot, &head, label, ends).await
+    }
+
     /// Starts building the whole index again from the documents
     /// (decision `bulk-import`), much faster than [`add`](Self::add) in a
     /// transaction: the entries are sorted, with what does not fit in

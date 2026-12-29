@@ -447,10 +447,11 @@ fn concurrent_transfers_keep_the_total() {
 
 /// Sessions raise counters far apart in one large document, each with
 /// single updates retried on a write conflict. An update writes only the
-/// parts of the document it changes (decision `partial-writes`), so two of
-/// them touch different parts; still, only one at a time may win, or the
-/// loser would build on a version that is gone. Every raise must be there
-/// at the end, and every index right.
+/// parts of the document it changes (decision `partial-writes`), and one
+/// that finds its entry by an index reads only those (decision
+/// `edit-reads`), so two of them touch different parts; still, only one at
+/// a time may win, or the loser would build on a version that is gone.
+/// Every raise must be there at the end, and every index right.
 #[test]
 fn updates_of_parts_of_one_document_lose_nothing() {
     const WRITERS: usize = 4;
@@ -478,8 +479,13 @@ fn updates_of_parts_of_one_document_lose_nothing() {
             std::thread::spawn(move || {
                 let s = engine.session("admin");
                 let at = w * 1000 + 500;
+                let entry = if w % 2 == 0 {
+                    format!("doc('d/c/big.xml')//e[@id = '{at}']")
+                } else {
+                    format!("/r/e[{at}]")
+                };
                 let q = format!(
-                    "let $e := /r/e[{at}] return (replace value of node $e/@n with $e/@n + 1, \
+                    "let $e := {entry} return (replace value of node $e/@n with $e/@n + 1, \
                      insert node <x w='{w}'/> after $e)"
                 );
                 let mut done = 0;
@@ -512,6 +518,50 @@ fn updates_of_parts_of_one_document_lose_nothing() {
     assert_eq!(count("count(doc('d/c/big.xml')//x)"), [all.as_str()]);
     let changed = format!("count(doc('d/c/big.xml')//e[@n = '{RAISES}'])");
     assert_eq!(count(&changed), [WRITERS.to_string().as_str()]);
+    let r = s.check_indexes("d", &CancelToken::new()).unwrap();
+    assert!(r.problems.is_empty(), "{:#?}", r.problems);
+}
+
+/// Updates in an open transaction that find their nodes by an index read
+/// what the transaction wrote before, and leave with it.
+#[test]
+fn updates_in_a_transaction_see_the_ones_before() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    let entries: String = (0..2000)
+        .map(|i| format!("<e id='{i}'>text of entry {i}</e>"))
+        .collect();
+    store(&s, "c/big.xml", &format!("<r>{entries}</r>"));
+    let raise = |t: &Transaction| {
+        for q in [
+            "insert node <e id='new'>one</e> after doc('d/c/big.xml')//e[@id = '700']",
+            "insert node <k>two</k> into doc('d/c/big.xml')//e[@id = 'new']",
+            "replace value of node doc('d/c/big.xml')//e[@id = 'new']/k with 'three'",
+            "delete node doc('d/c/big.xml')//e[@id = '700']",
+        ] {
+            t.execute(&request(q, None), &CancelToken::new())
+                .unwrap()
+                .items
+                .for_each(|i| drop(i.unwrap()));
+        }
+        assert_eq!(
+            t_query(t, "doc('d/c/big.xml')//e[@id = 'new']/string()").unwrap(),
+            ["onethree"]
+        );
+    };
+    let count = "count(doc('d/c/big.xml')//e[@id = ('700', 'new')])";
+    let t = s.begin("d").unwrap();
+    raise(&t);
+    t.rollback().unwrap();
+    let t = s.begin("d").unwrap();
+    assert_eq!(t_query(&t, count).unwrap(), ["1"]);
+    raise(&t);
+    t.commit().unwrap();
+    let t = s.begin("d").unwrap();
+    assert_eq!(t_query(&t, count).unwrap(), ["1"]);
+    t.rollback().unwrap();
+    let now = text(&s, "c/big.xml").unwrap();
+    assert!(now.contains("text of entry 699</e><e id=\"new\">one<k>three</k></e>"));
     let r = s.check_indexes("d", &CancelToken::new()).unwrap();
     assert!(r.problems.is_empty(), "{:#?}", r.problems);
 }

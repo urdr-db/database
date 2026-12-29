@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use urdr_io::Fs;
 use urdr_txn::Txn;
 
+use crate::doc::StoredDocument;
 use crate::error::{Result, corrupt};
 use crate::ordpath::{AFTER_ALL, OrdPath};
 use crate::record::{Record, encode};
@@ -123,7 +124,7 @@ impl Changes {
     /// `records`, a run of whole chunks of the old version, as the new one
     /// has them. `changed` are the changes of the nodes that belong in the
     /// run; `last` says whether it reaches the document's end.
-    fn apply(
+    pub(crate) fn apply(
         records: Vec<Record>,
         changed: &[(&OrdPath, &Option<Vec<Record>>)],
         end: Option<&Vec<Record>>,
@@ -213,13 +214,15 @@ fn cut(records: &[Record], bytes: usize) -> Vec<(Vec<u8>, Option<&OrdPath>)> {
 
 impl<F: Fs + Clone> NodeStore<F> {
     /// Writes `changes` to document `doc`: only the chunks holding what
-    /// changed, or the whole document again when that is more than half of
-    /// them (`None`: nothing was written then).
+    /// changed. When that is more than half of them, nothing is written and
+    /// `None` returned, for the caller to write the document whole, unless
+    /// the changes were found from only a `part` of it.
     pub(crate) async fn write_changes(
         &self,
         txn: &Txn<F>,
         doc: u64,
         changes: &Changes,
+        part: Option<&StoredDocument>,
     ) -> Result<Option<DocStats>> {
         let mut dir = self.directory(txn.snapshot(), doc).await?;
         let Some(end) = dir.len().checked_sub(1) else {
@@ -238,12 +241,10 @@ impl<F: Fs + Clone> NodeStore<F> {
         if changes.end.is_some() && touched.last().is_none_or(|(i, _)| *i != end) {
             touched.push((end, changed.len()..changed.len()));
         }
-        if dir.len() > 2 && touched.len() > dir.len() / 2 {
+        if part.is_none() && dir.len() > 2 && touched.len() > dir.len() / 2 {
             return Ok(None);
         }
-        let runs = self
-            .runs(txn, doc, &dir, &changed, touched, changes)
-            .await?;
+        let runs = self.runs(txn, doc, &dir, touched, changes, part).await?;
 
         let mut next_id = dir
             .iter()
@@ -304,22 +305,38 @@ impl<F: Fs + Clone> NodeStore<F> {
     }
 
     /// The runs of chunks to write again, in order, given for each chunk
-    /// with changes which of `changed` are in it: runs that would be small
+    /// with changes which of `changes` are in it: runs that would be small
     /// take in the chunk after them, or before them at the document's end.
     async fn runs(
         &self,
         txn: &Txn<F>,
         doc: u64,
         dir: &[DirEntry],
-        changed: &[(&OrdPath, &Option<Vec<Record>>)],
         touched: Vec<(usize, std::ops::Range<usize>)>,
         changes: &Changes,
+        part: Option<&StoredDocument>,
     ) -> Result<Vec<Run>> {
+        let changed: Vec<(&OrdPath, &Option<Vec<Record>>)> = changes.nodes.iter().collect();
         let read = async |i: usize, range: std::ops::Range<usize>| -> Result<Vec<Record>> {
             let mut records = Vec::new();
             self.fetch_chunk(txn.snapshot(), doc, &dir[i])
                 .await?
                 .decode_into(doc, &mut records)?;
+            // A node that is there but was not in what the edit read is
+            // one it knows nothing of, and must never replace.
+            if let Some(part) = part {
+                let unknown = records.iter().filter_map(|r| r.label.as_ref()).find(|l| {
+                    changed[range.clone()]
+                        .binary_search_by(|(c, _)| (*c).cmp(l))
+                        .is_ok()
+                        && part.find(l).is_none()
+                });
+                if let Some(l) = unknown {
+                    return Err(corrupt(format!(
+                        "an edit of document {doc} would replace node {l}, which it did not read"
+                    )));
+                }
+            }
             let end = changes.end.as_ref().filter(|_| i + 1 == dir.len());
             if range.is_empty() && end.is_none() {
                 return Ok(records);
@@ -526,7 +543,7 @@ mod tests {
             let earlier = db.snapshot();
             let (_, before) = checked(&db, &store, &earlier).await;
             let txn = db.begin().await.unwrap();
-            let stats = store.write_changes(&txn, 1, &changes).await.unwrap();
+            let stats = store.write_changes(&txn, 1, &changes, None).await.unwrap();
             let now = txn.snapshot().clone();
             if stats.is_none() {
                 assert_eq!(checked(&db, &store, &now).await.0, old);
@@ -647,7 +664,7 @@ mod tests {
                 }
             }
             let txn = db.begin().await.unwrap();
-            let done = store.write_changes(&txn, 1, &changes).await.unwrap();
+            let done = store.write_changes(&txn, 1, &changes, None).await.unwrap();
             assert!(done.is_some());
             txn.commit().await.unwrap();
             // As the server does beside the requests.

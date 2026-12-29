@@ -325,6 +325,7 @@ impl Builder {
             place: None,
             document_uri: None,
             partial: false,
+            whole_parts: Arc::new([]),
             held: OnceLock::new(),
         })
     }
@@ -374,6 +375,9 @@ pub struct StoredDocument {
     version: u64,
     document_uri: Option<Arc<str>>,
     partial: bool,
+    /// The nodes a document read for an edit has whole
+    /// ([`Self::whole_parts`]).
+    whole_parts: Arc<[OrdPath]>,
     /// What is kept until the tree is dropped
     /// ([`TreeSource::keep_until_dropped`]).
     held: OnceLock<Box<dyn Any + Send + Sync>>,
@@ -448,6 +452,22 @@ impl StoredDocument {
         self.partial
     }
 
+    /// This document as one read in part for an edit, which has the
+    /// subtrees of the nodes `tops` whole.
+    pub(crate) fn with_whole_parts(mut self, tops: Vec<OrdPath>) -> Self {
+        self.partial = true;
+        self.whole_parts = tops.into();
+        self
+    }
+
+    /// The nodes whose subtrees a document read by
+    /// [`NodeStore::read_around`](crate::NodeStore::read_around) has
+    /// whole, in document order; none is in another. Empty for a document
+    /// read whole, and for one read in part only to look at.
+    pub fn whole_parts(&self) -> &[OrdPath] {
+        &self.whole_parts
+    }
+
     /// The version of the document this is: the document's ID, unless
     /// [`with_version`](Self::with_version) set another.
     pub fn version(&self) -> u64 {
@@ -500,8 +520,14 @@ impl StoredDocument {
             version: self.version,
             document_uri: self.document_uri.clone(),
             partial: self.partial,
+            whole_parts: Arc::clone(&self.whole_parts),
             held: OnceLock::new(),
         }
+    }
+
+    /// The names the document uses, and maybe others, by dictionary ID.
+    pub(crate) fn names(&self) -> &HashMap<u32, Arc<Name>> {
+        &self.read.names
     }
 
     /// The document ID in the node store.

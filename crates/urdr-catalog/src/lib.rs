@@ -32,11 +32,12 @@ use urdr_fulltext::{BUILD_MEMORY, FullTextDef, FullTextHandle, FullTextIndex, Fu
 use urdr_index::pipeline::BuildDoc;
 use urdr_index::{
     DocEdit, IndexError, KeyEvaluator, NodeTest, PathIndex, REBUILD_MEMORY, RangeIndex,
-    RangeIndexDef, RangeIndexHandle, SimpleKeyEvaluator, ValueIndex,
+    RangeIndexDef, RangeIndexHandle, Reach, SimpleKeyEvaluator, ValueIndex,
 };
 use urdr_io::Fs;
 use urdr_nodestore::{
-    ChunkCursor, NodeStore, NodeStoreError, OrdPath, ParsedDocument, StoredDocument, StreamParser,
+    ChunkCursor, NewVersion, NodeStore, NodeStoreError, OrdPath, ParsedDocument, StoredDocument,
+    StreamParser,
 };
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, WallClock};
 use urdr_xml_parse::Event;
@@ -131,6 +132,13 @@ pub type Result<T> = std::result::Result<T, CatalogError>;
 
 fn corrupt(what: impl Into<String>) -> CatalogError {
     CatalogError::Corrupt(what.into())
+}
+
+/// Whether `edit` leaves the units of full-text index `h`, and their
+/// words, as they are for certain.
+fn keeps_units(h: &FullTextHandle, edit: &DocEdit) -> bool {
+    let mut units = h.def().units.iter();
+    edit.same_text() && units.all(|u| u.last().is_some_and(|s| s.kind == NodeTest::Element))
 }
 
 /// Longest collection or document name, in bytes.
@@ -1847,6 +1855,10 @@ impl<F: Fs + Clone> Catalog<F> {
     /// the index entries of nodes the change touches (decision
     /// `partial-writes`).
     ///
+    /// `old` may have been read around the nodes the update changes
+    /// ([`NodeStore::read_around`], decision `edit-reads`). Where an index
+    /// needs more of the document than that, it is read here.
+    ///
     /// # Errors
     /// [`CatalogError::Changed`] if the document is not `old` any more,
     /// [`CatalogError::NotFound`] if it is gone, or what storing fails
@@ -1870,24 +1882,17 @@ impl<F: Fs + Clone> Catalog<F> {
                 "document {collection}/{name}"
             )));
         }
-        // What an edit changes is found by comparing the versions, so
-        // `old` must be all of it.
-        if old.is_partial() {
-            return Err(corrupt(format!(
-                "document {collection}/{name} was read in part"
-            )));
-        }
         let mut info = DocumentInfo {
             version: self.new_id().await?,
             changed: self.clock.now_micros(),
             ..d
         };
-        let (stats, doc, changes) = self
+        let new = self
             .nodes
-            .store_version(txn, old, info.id, info.version, events, kept)
+            .prepare_version(old, info.version, events, kept)
             .await?;
-        let changes = changes.ok_or_else(|| corrupt("an edit without its changes"))?;
-        let edit = DocEdit::new(Arc::new(old.again()), Arc::new(doc), &changes);
+        let edit = self.edit_of(txn, &coll, old, &new).await?;
+        let stats = self.nodes.write_version(txn, old, &new).await?;
         self.edit_entries(txn, &coll, &edit).await?;
         info.size = stats.bytes as u64;
         self.meta
@@ -1896,8 +1901,79 @@ impl<F: Fs + Clone> Catalog<F> {
         Ok(info)
     }
 
+    /// The edit that makes `old` into `new`, with as much of both versions
+    /// as the indexes of collection `coll` need. The document must still
+    /// be stored as `old`.
+    async fn edit_of(
+        &self,
+        txn: &Txn<F>,
+        coll: &CollectionInfo,
+        old: &StoredDocument,
+        new: &NewVersion,
+    ) -> Result<DocEdit> {
+        let edit = |old: StoredDocument, doc: StoredDocument| {
+            DocEdit::new(Arc::new(old), Arc::new(doc), &new.changes)
+        };
+        let first = edit(old.again(), new.doc.again());
+        if !old.is_partial() {
+            return Ok(first);
+        }
+        let snapshot = txn.snapshot();
+        let doc = old.doc_id();
+        let before = match self.reach(snapshot, coll, &first).await? {
+            Reach::Enough => return Ok(first),
+            Reach::Parts(parts) => self.nodes.read_around(snapshot, doc, &parts).await?,
+            Reach::Whole => None,
+        };
+        let before = match before {
+            Some(d) => d,
+            None => self
+                .nodes
+                .read(snapshot, doc)
+                .await?
+                .ok_or_else(|| corrupt(format!("document {doc} has no content")))?,
+        };
+        let after = self.nodes.with_changes(&before, new)?;
+        Ok(edit(before, after))
+    }
+
+    /// How much of the document the indexes of `coll` need for `edit`.
+    async fn reach(
+        &self,
+        snapshot: &Snapshot,
+        coll: &CollectionInfo,
+        edit: &DocEdit,
+    ) -> Result<Reach> {
+        let mark = self.deferral(coll.id).await?;
+        let mut ranges = Vec::new();
+        // Deferred indexes are built from the documents later.
+        if mark != Some(true) {
+            let waiting = self
+                .waits(snapshot, coll.id, edit.old().doc_id())
+                .await?
+                .is_some();
+            for i in &self.fulltexts_of(snapshot, coll.id).await? {
+                if waiting || !keeps_units(&*self.fulltext_handle(i)?, edit) {
+                    return Ok(Reach::Whole);
+                }
+            }
+            for i in &self.indexes_of(snapshot, coll.id).await? {
+                if waiting {
+                    return Ok(Reach::Whole);
+                }
+                ranges.push(self.range_handle(i)?);
+            }
+        }
+        let values = (coll.has_value_index() && mark.is_none()).then_some(&self.values);
+        let eval = self.evaluator.borrow().clone();
+        let reach = edit
+            .reach(snapshot, &self.paths, values, &ranges, &*eval)
+            .await?;
+        Ok(reach)
+    }
+
     /// Changes the index entries of a document of collection `coll` to
-    /// those of its new version.
+    /// those of its new version, which must be stored already.
     async fn edit_entries(
         &self,
         txn: &Txn<F>,
@@ -1924,12 +2000,7 @@ impl<F: Fs + Clone> Catalog<F> {
                 self.fulltext.add(txn, &h, &self.paths, new).await?;
                 continue;
             }
-            let elements = h
-                .def()
-                .units
-                .iter()
-                .all(|u| u.last().is_some_and(|s| s.kind == NodeTest::Element));
-            if elements && edit.same_text() {
+            if keeps_units(&h, edit) {
                 continue;
             }
             self.fulltext.remove(txn, &h, &self.paths, old).await?;
@@ -1941,9 +2012,17 @@ impl<F: Fs + Clone> Catalog<F> {
             let h = self.range_handle(i)?;
             if waiting {
                 self.ranges.add(txn, &h, &*eval, &self.paths, new).await?;
-            } else {
-                self.ranges.edit(txn, &h, &*eval, &self.paths, edit).await?;
+                continue;
             }
+            if self.ranges.edit(txn, &h, &*eval, &self.paths, edit).await? {
+                continue;
+            }
+            let doc = new.doc_id();
+            let all = self.nodes.read(txn.snapshot(), doc).await?;
+            let all = all.ok_or_else(|| corrupt(format!("document {doc} has no content")))?;
+            self.ranges
+                .redo(txn, &h, &*eval, &self.paths, &Arc::new(all))
+                .await?;
         }
         Ok(())
     }
@@ -1951,19 +2030,23 @@ impl<F: Fs + Clone> Catalog<F> {
     /// Whether document `doc` of collection `coll`, stored in batches,
     /// still waits for its full-text and range entries; it waits no more.
     async fn stop_waiting(&self, txn: &Txn<F>, coll: u64, doc: u64) -> Result<bool> {
+        let pending = self.waits(txn.snapshot(), coll, doc).await?;
+        if let Some(key) = &pending {
+            self.meta.delete(txn, key).await?;
+        }
+        Ok(pending.is_some())
+    }
+
+    /// The key of the record that says so, when document `doc` of
+    /// collection `coll`, stored in batches, still waits for its full-text
+    /// and range entries.
+    async fn waits(&self, snapshot: &Snapshot, coll: u64, doc: u64) -> Result<Option<Vec<u8>>> {
         if !self.maybe_pending.get() {
-            return Ok(false);
+            return Ok(None);
         }
-        let pending = pending_key(coll, doc);
-        let waiting = self
-            .meta
-            .get(&self.db, txn.snapshot(), &pending)
-            .await?
-            .is_some();
-        if waiting {
-            self.meta.delete(txn, &pending).await?;
-        }
-        Ok(waiting)
+        let key = pending_key(coll, doc);
+        let found = self.meta.get(&self.db, snapshot, &key).await?;
+        Ok(found.map(|_| key))
     }
 
     /// Adds the index entries of a stored document.

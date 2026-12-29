@@ -12,6 +12,7 @@
 //! `docs/storage/nodestore.md` describes the layout.
 #![forbid(unsafe_code)]
 
+mod around;
 mod build;
 mod doc;
 mod edit;
@@ -29,5 +30,5 @@ pub use names::Name;
 pub use ordpath::{OrdPath, OrdPathError};
 pub use store::{
     CHUNK_TARGET, ChunkCursor, DocStats, DocWriter, EncodedDocument, EncodedPartial, NameTable,
-    NodeStore, PART_SIZE, ParsedDocument, RecordBatch, StreamParser,
+    NewVersion, NodeStore, PART_SIZE, ParsedDocument, RecordBatch, StreamParser,
 };

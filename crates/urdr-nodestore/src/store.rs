@@ -305,6 +305,16 @@ impl ChunkCursor {
     }
 }
 
+/// A new version of a stored document that is not written yet
+/// ([`NodeStore::prepare_version`]).
+#[derive(Debug)]
+pub struct NewVersion {
+    /// The version, or as much of it as was read of the one before.
+    pub doc: StoredDocument,
+    /// How it differs from the one before.
+    pub changes: Changes,
+}
+
 /// The names of a database by ID, from [`NodeStore::name_table`], for
 /// [`EncodedDocument::decode`]. Cloning it is cheap.
 #[derive(Debug, Clone, Default)]
@@ -618,9 +628,9 @@ impl<F: Fs + Clone> NodeStore<F> {
     /// nothing there: see `docs/storage/nodestore.md`.
     ///
     /// When `doc` is `old`'s own ID, what is stored under it must be
-    /// `old`, read whole. Only the chunks holding records that changed are
-    /// then written, unless that is most of them (decision
-    /// `partial-writes`), and the changes are returned, for the indexes.
+    /// `old`. Only the chunks holding records that changed are then
+    /// written, unless that is most of them (decision `partial-writes`),
+    /// and the changes are returned, for the indexes.
     ///
     /// A kept label that is not a node of `old`, belongs to a node of
     /// another kind, or is not where its new parent and siblings allow
@@ -634,11 +644,51 @@ impl<F: Fs + Clone> NodeStore<F> {
         events: &[Event],
         kept: &[Option<OrdPath>],
     ) -> Result<(DocStats, StoredDocument, Option<Changes>)> {
+        let new = self.prepare_version(old, version, events, kept).await?;
+        if doc == old.doc_id() {
+            let stats = self.write_version(txn, old, &new).await?;
+            return Ok((stats, new.doc, Some(new.changes)));
+        }
+        if old.is_partial() {
+            return Err(bad_events(
+                "a document read in part cannot be copied".into(),
+            ));
+        }
+        let NewVersion { doc: new, .. } = new;
+        self.delete(txn, doc).await?;
+        let stats = self.write_all(txn, doc, new.records()).await?;
+        let new = StoredDocument::new(doc, new.records().to_vec(), new.names().clone())?;
+        Ok((stats, new.with_version(version), None))
+    }
+
+    /// Makes the next version of the document `old` is a version of, as
+    /// [`store_version`](Self::store_version) does under the same ID, but
+    /// writes nothing of it yet (only names the database did not know):
+    /// [`write_version`](Self::write_version) does.
+    ///
+    /// `old` may be read in part, for an edit of the nodes it was read
+    /// around ([`read_around`](Self::read_around)); the version is then
+    /// the same part of the new one.
+    ///
+    /// # Errors
+    /// As for [`store_version`](Self::store_version).
+    pub async fn prepare_version(
+        &self,
+        old: &StoredDocument,
+        version: u64,
+        events: &[Event],
+        kept: &[Option<OrdPath>],
+    ) -> Result<NewVersion> {
         if version <= old.version() {
             return Err(bad_events(format!(
                 "new version {version} is not after version {}",
                 old.version()
             )));
+        }
+        if old.is_partial() && old.whole_parts().is_empty() {
+            return Err(bad_events(
+                "a document read in part cannot be changed".into(),
+            ));
         }
         let mut built = build(events)?;
         let names = self.intern(&mut built).await?;
@@ -658,19 +708,63 @@ impl<F: Fs + Clone> NodeStore<F> {
             }
         }
         keep_markup(&mut records, old);
-        let changes = (doc == old.doc_id() && !old.is_partial())
-            .then(|| Changes::between(old.records(), &records));
-        if let Some(c) = &changes
-            && let Some(stats) = self.write_changes(txn, doc, c).await?
-        {
-            let nodes = records.iter().filter(|r| r.label.is_some()).count();
-            let new = StoredDocument::new(doc, records, names)?;
-            let stats = DocStats { nodes, ..stats };
-            return Ok((stats, new.with_version(version), changes));
+        let changes = Changes::between(old.records(), &records);
+        let doc = StoredDocument::new(old.doc_id(), records, names)?.with_version(version);
+        let doc = if old.is_partial() {
+            doc.with_whole_parts(old.whole_parts().to_vec())
+        } else {
+            doc
+        };
+        Ok(NewVersion { doc, changes })
+    }
+
+    /// Writes `new`, made from `old`, which must be what is stored under
+    /// its ID: only the chunks holding records that changed, unless that
+    /// is most of them and `new` has all of the document.
+    ///
+    /// # Errors
+    /// Storage errors, and a node to add that is there already.
+    pub async fn write_version(
+        &self,
+        txn: &Txn<F>,
+        old: &StoredDocument,
+        new: &NewVersion,
+    ) -> Result<DocStats> {
+        let doc = old.doc_id();
+        let part = old.is_partial().then_some(old);
+        let nodes = new.doc.node_count();
+        if let Some(stats) = self.write_changes(txn, doc, &new.changes, part).await? {
+            return Ok(DocStats { nodes, ..stats });
         }
         self.delete(txn, doc).await?;
-        let (stats, new) = self.write_records(txn, doc, records, names).await?;
-        Ok((stats, new.with_version(version), changes))
+        self.write_all(txn, doc, new.doc.records()).await
+    }
+
+    /// `before`, a version of a document, whole or in part, with what
+    /// `new` changes of it.
+    ///
+    /// # Errors
+    /// Changes that do not fit `before`.
+    pub fn with_changes(
+        &self,
+        before: &StoredDocument,
+        new: &NewVersion,
+    ) -> Result<StoredDocument> {
+        let changed: Vec<_> = new.changes.nodes.iter().collect();
+        let records = Changes::apply(
+            before.records().to_vec(),
+            &changed,
+            new.changes.end.as_ref(),
+        );
+        let mut names = before.names().clone();
+        names.extend(new.doc.names().iter().map(|(id, n)| (*id, Arc::clone(n))));
+        let doc = StoredDocument::new(before.doc_id(), records, names)?;
+        let doc = doc.with_version(new.doc.version());
+        Ok(if before.is_partial() {
+            doc.with_whole_parts(before.whole_parts().to_vec())
+        } else {
+            doc
+        })
     }
 
     /// Interns every name `built` uses and gives its records their
@@ -695,12 +789,21 @@ impl<F: Fs + Clone> NodeStore<F> {
         records: Vec<Record>,
         names: HashMap<u32, Arc<Name>>,
     ) -> Result<(DocStats, StoredDocument)> {
+        let stats = self.write_all(txn, doc, &records).await?;
+        Ok((stats, StoredDocument::new(doc, records, names)?))
+    }
+
+    async fn write_all(&self, txn: &Txn<F>, doc: u64, records: &[Record]) -> Result<DocStats> {
         let mut w = ChunkWriter::default();
-        for r in &records {
+        for r in records {
             w.push(self, txn, doc, r).await?;
         }
-        let stats = w.finish(self, txn, doc).await?;
-        Ok((stats, StoredDocument::new(doc, records, names)?))
+        w.finish(self, txn, doc).await
+    }
+
+    /// The name with dictionary ID `id`.
+    pub(crate) async fn name(&self, id: u32) -> Result<Arc<Name>> {
+        self.names.get(id).await
     }
 
     /// Starts storing document `doc` a batch of records at a time,

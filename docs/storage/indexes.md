@@ -56,6 +56,13 @@ list it is in (`lists.rs`): the last one that starts at or before its label.
 A list that grows past 864 bytes is cut into even pieces, one that shrinks
 below 192 takes in the next, and an empty one is deleted.
 
+An edit made from only parts of the document (U-10, decision `edit-reads`)
+first asks `DocEdit::reach` whether those are enough for the indexes. For
+each element above the changes, which it has without all of its content, the
+value index must hold a wrapper marker, before and after, and no range
+index may have an entry for it. Otherwise the catalog reads that element
+whole and works the edit out on that.
+
 **A document in batches.** A large document is stored a batch of
 records at a time (`NodeStore::write_doc`), so its records are never in
 memory together. `PathIndex::entries` collects its entries meanwhile:

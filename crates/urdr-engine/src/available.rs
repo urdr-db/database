@@ -23,10 +23,10 @@
 //!
 //! 4. A document read only for scan hits is read in part (decision
 //!    `partial-reads`): each hit's subtree and its ancestors, when
-//!    [`stays_inside_hits`] shows the query never looks elsewhere and
-//!    the query changes no stored node in place
-//!    ([`changes_nodes_in_place`]): the new version of a changed document
-//!    is built from the tree the query read.
+//!    [`stays_inside_hits`] shows the query never looks elsewhere. For
+//!    one that changes stored nodes in place ([`changes_nodes_in_place`])
+//!    the nodes next to the hits are read too (decision `edit-reads`),
+//!    since the new version is built from the tree the query read.
 //!
 //! 5. A scan the query only counts (`count(collection("db/c")//entry)`,
 //!    `exists(...)`, `empty(...)`) is counted in the path index, and a
@@ -62,7 +62,7 @@ use urdr_xq_exec::{AvailableDocuments, DynamicError, FileEntry, IndexResults, La
 use urdr_xq_plan::{
     Axis, DocumentCall, IndexPath, KeyKind, Op, OpKind, ScanRef, UserFunction, ValueTest, VarName,
     VarSource, any_operator, changes_nodes_in_place, document_calls, fulltext_scans, index_scans,
-    operand_fits, range_scans, use_range_indexes,
+    operand_fits, range_scans, revalidates, use_range_indexes,
 };
 
 use crate::counted::Use;
@@ -121,9 +121,12 @@ pub(crate) struct Wanted {
     /// The collections the user may read, from [`crate::resources::Resources::collections`].
     pub(crate) readable: BTreeSet<String>,
     /// Whether documents read only for scan hits may be read in part:
-    /// [`stays_inside_hits`] holds for the query and it changes no node
-    /// in place ([`changes_nodes_in_place`]).
+    /// [`stays_inside_hits`] holds for the query.
     pub(crate) partial: bool,
+    /// Whether the query may change nodes in place
+    /// ([`changes_nodes_in_place`]), so that a document read in part needs
+    /// what is around the hits as well (decision `edit-reads`).
+    pub(crate) edits: bool,
     /// Whether the snapshot is kept for documents the query reads late,
     /// because it names some with addresses it computes (decision
     /// `late-reads`).
@@ -511,14 +514,16 @@ impl Plan {
                 counted: counted.contains(&s.id),
             });
         }
-        // A document an update changes in place is rebuilt from the tree
-        // the query saw, so it must be read whole. A document the query
-        // reads late may be one read for scan hits: it is then the same
-        // node, so that one is read whole too (decision `late-reads`).
-        let partial = !out.computed && stays_inside_hits(plan) && !changes_nodes_in_place(plan);
+        // A document the query reads late may be one read for scan hits:
+        // it is then the same node, so that one is read whole too
+        // (decision `late-reads`). So is a document that is validated
+        // once it is changed.
+        let edits = changes_nodes_in_place(plan);
+        let partial = !out.computed && stays_inside_hits(plan) && !(edits && revalidates(plan));
         let pieces = !changes_stored(plan);
         for w in out.databases.values_mut() {
             w.partial = partial;
+            w.edits = edits;
             w.pin = out.computed;
             w.pieces = pieces;
         }
@@ -628,7 +633,8 @@ pub(crate) struct Got {
     /// transaction. `None` for the others.
     pub(crate) keep: Vec<Option<(u64, u64)>>,
     /// The documents an earlier request read and kept, by path, as the
-    /// cache holds them, until [`Got::decode`] puts a tree of each in
+    /// cache holds them, and those read around the nodes an update may
+    /// change, until [`Got::decode`] puts a tree of each in
     /// `docs`.
     pub(crate) cached: Vec<(String, Arc<StoredDocument>)>,
     /// The documents `fn:doc` asked for: their paths, or why not.
@@ -1764,6 +1770,33 @@ pub(crate) async fn read(
             whole.insert(path.clone());
         }
     }
+    // A document an update may change is read around its hits, here, or
+    // whole when that is no less work (decision `edit-reads`).
+    let mut around: BTreeMap<String, Arc<StoredDocument>> = BTreeMap::new();
+    if wanted.edits {
+        for (path, labels) in &parts {
+            let Some(e) = known.entry(path) else {
+                continue;
+            };
+            let labels: Vec<OrdPath> = labels.iter().cloned().collect();
+            let read = catalog
+                .nodes()
+                .read_around(&snapshot, e.id, &labels)
+                .await
+                .map_err(|e| storage_error(e.to_string()))?;
+            match read {
+                Some(doc) => {
+                    let doc = doc.with_version(e.version);
+                    let doc = doc.with_document_uri(join(db, path));
+                    around.insert(path.clone(), Arc::new(doc));
+                }
+                None => {
+                    whole.insert(path.clone());
+                }
+            }
+        }
+        parts.retain(|path, _| around.contains_key(path));
+    }
     let mut needed: BTreeSet<String> = whole.clone();
     needed.extend(parts.keys().cloned());
     // The context document is not counted, as before this read existed
@@ -1857,6 +1890,12 @@ pub(crate) async fn read(
             continue;
         };
         let part = parts.remove(&path);
+        // Read already, and like a kept document only given a tree of
+        // the query's own.
+        if let Some(doc) = around.remove(&path) {
+            got.cached.push((path, doc));
+            continue;
+        }
         // A whole document an earlier request read is not read again. In
         // an open transaction every document is read: the transaction
         // may hold content of its own under a version nobody else sees.
@@ -2746,11 +2785,11 @@ mod tests {
         )));
     }
 
-    /// Queries that change stored nodes in place read their documents
-    /// whole, since the changed document is built from the tree the
-    /// query read; changes to copies keep partial reads on.
+    /// Queries that change stored nodes in place read what is around
+    /// those nodes too, since the changed document is built from the tree
+    /// the query read; changes to copies need no more than other queries.
     #[test]
-    fn updates_in_place_turn_partial_reads_off() {
+    fn updates_in_place_are_told_from_changes_to_copies() {
         let changes = |q: &str| {
             let mut context = urdr_xq_analyze::StaticContext::new(
                 urdr_xq_syntax::Language::XQuery,

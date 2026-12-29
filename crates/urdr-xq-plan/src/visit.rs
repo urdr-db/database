@@ -727,14 +727,25 @@ pub fn any_operator(op: &Op, pred: &impl Fn(&Op) -> bool) -> bool {
     pred(op) || children(op).into_iter().any(|c| any_operator(c, pred))
 }
 
+/// Whether a module of the query has `declare revalidation strict` or
+/// `lax` (XQuery Update 3.0, section 3.1): the documents it changes are
+/// then validated whole.
+pub fn revalidates(op: &Op) -> bool {
+    any_operator(op, &|op| {
+        matches!(&op.kind, OpKind::Program { scope, .. } | OpKind::Scope { scope, .. }
+            if scope.revalidation.is_some())
+    })
+}
+
 /// Whether the query may change existing nodes in place (XQuery Update):
 /// an `insert`, `delete`, `replace`, `rename` or `invoke updating`
 /// anywhere but in the `modify` clause of a `copy … modify` or
 /// `transform with`, whose targets can only be the fresh copies
 /// (`XUDY0014`). The bodies of declared functions count wherever they
 /// are called from. A host that gives the query only part of a stored
-/// document must give it the whole document when this holds, since the
-/// changed document is built from the tree the query saw.
+/// document must then give it what the change needs around the changed
+/// nodes too, or the whole document, since the changed document is built
+/// from the tree the query saw.
 pub fn changes_nodes_in_place(op: &Op) -> bool {
     match &op.kind {
         OpKind::Insert { .. }

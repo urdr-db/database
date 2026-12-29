@@ -1279,6 +1279,9 @@ impl<F: Fs + Clone> RangeIndex<F> {
     /// [`remove`](Self::remove) finds them. The path index must have the
     /// new version's paths already ([`PathIndex::edit`]).
     ///
+    /// Returns `false` when that takes all of the new version and `edit`
+    /// has only parts of it: [`redo`](Self::redo) then has to follow.
+    ///
     /// # Errors
     /// A key expression that fails on a node of the new version; storage
     /// errors.
@@ -1289,7 +1292,7 @@ impl<F: Fs + Clone> RangeIndex<F> {
         eval: &dyn KeyEvaluator,
         paths: &PathIndex<F>,
         edit: &DocEdit,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let key = Self::by_doc_key(index.id, edit.new.doc_id());
         let recorded = self.by_doc.get(&self.db, txn.snapshot(), &key).await?;
         let recorded = match &recorded {
@@ -1340,16 +1343,34 @@ impl<F: Fs + Clone> RangeIndex<F> {
                 } else if Some(s) != recorded {
                     self.by_doc.put(txn, &key, &s.bytes()).await?;
                 }
-                Ok(())
+                Ok(true)
             }
             // The entries are not what the keys say now.
+            _ if edit.new.is_partial() => Ok(false),
             _ => {
-                self.remove_by_reading(txn, index.id, edit.new.doc_id())
-                    .await?;
-                self.by_doc.delete(txn, &key).await?;
-                self.add(txn, index, eval, paths, &edit.new).await
+                self.redo(txn, index, eval, paths, &edit.new).await?;
+                Ok(true)
             }
         }
+    }
+
+    /// Removes every entry of `doc` in `index`, whatever it says, and adds
+    /// those of `doc` as it is now, which must be all of it.
+    ///
+    /// # Errors
+    /// As for [`add`](Self::add).
+    pub async fn redo(
+        &self,
+        txn: &Txn<F>,
+        index: &RangeIndexHandle,
+        eval: &dyn KeyEvaluator,
+        paths: &PathIndex<F>,
+        doc: &Arc<StoredDocument>,
+    ) -> Result<()> {
+        self.remove_by_reading(txn, index.id, doc.doc_id()).await?;
+        let key = Self::by_doc_key(index.id, doc.doc_id());
+        self.by_doc.delete(txn, &key).await?;
+        self.add(txn, index, eval, paths, doc).await
     }
 
     /// The entries of the nodes of `doc`, a version of `edit`'s document,
