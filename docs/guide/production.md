@@ -456,8 +456,8 @@ if you find a hole yourself. The rules are in
 [`SECURITY.md`](../../SECURITY.md) (decision `security-policy`); in short:
 
 - **Which versions get fixes.** Only the latest 0.x minor line, such as
-  0.6, gets security fixes, as a patch release without new features
-  (0.6.1, 0.6.2 and so on). Earlier lines and pre-releases (`-rc`,
+  0.7, gets security fixes, as a patch release without new features
+  (0.7.1, 0.7.2 and so on). Earlier lines and pre-releases (`-rc`,
   `-alpha`) do not: update to the latest release. 1.0 will say how long
   each line is supported.
 - **Where fixes are announced.** Every fixed flaw that reached a release
