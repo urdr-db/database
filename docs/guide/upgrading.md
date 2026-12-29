@@ -17,7 +17,7 @@ reading old data with new rules could return wrong answers or damage it.
 | Data format | Written by | What changed |
 | --- | --- | --- |
 | 1 | Urdr 0.6.0 and older | |
-| 2 | newer builds | Each document has a version number of its own beside its ID, so that a small edit can leave the rest of a large document where it is |
+| 2 | Urdr 0.7.0 and newer | Each document has a version number of its own beside its ID, so that a small edit can leave the rest of a large document where it is |
 
 A database made before the version was recorded counts as version 1.
 
@@ -57,10 +57,27 @@ restored copy the same way and leaves the backup as it is. That takes free
 disk space for a second copy while it runs. An older build cannot restore
 a backup made after the upgrade.
 
+## What to know when you move to 0.7.0
+
+- **The data format is new.** Run `urdr upgrade` once, as above. Until
+  then the server does not start. With the compose file from the
+  repository: `docker compose pull`, `docker compose stop`,
+  `docker compose run --rm --no-deps urdr upgrade --data-dir /data`, then
+  `docker compose up -d`.
+- **The first start takes longer** with large full-text indexes, because
+  they are built again.
+- **Some queries take longer, and are right now.** A query that looked at
+  the whole document from inside an entry an index had found
+  (`//e[@id = "5"]/count(//k)`) could give a wrong answer, because it saw
+  only that entry. It now reads the whole document.
+
+Everything that is new is in the
+[release notes](../releases/0.7.0.md).
+
 ## What to know when you move to 0.6.0
 
-The data format stays the same in 0.6.0, so `urdr upgrade` has nothing to do. A few
-things behave differently after an update from 0.5.3 or older:
+The data format stays the same in 0.6.0. A few things behave differently
+after an update from 0.5.3 or older:
 
 - **Free disk space.** Urdr now keeps 256 MiB of the disk free and refuses
   to store anything new while less is free. On a very small disk, lower
