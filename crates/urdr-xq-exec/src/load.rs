@@ -10,6 +10,10 @@
 //! its own within the query: its functions keep their own prolog, global
 //! variables and context item, and its function items may be called from
 //! the query like any other.
+//!
+//! The host is told the static base URI of the code that makes the call,
+//! so a relative location hint means what the `at` location of an `import
+//! module` there would: in a library module, a place next to that module.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -68,7 +72,8 @@ pub(crate) fn load_xquery_module(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) ->
         ));
     };
     let resolver = Resolver(&*source);
-    match resolver.library(&uri, &options.hints, None) {
+    let base = cx.base_uri().map(|b| &**b);
+    match resolver.library(&uri, &options.hints, base) {
         Ok(found) if !found.is_empty() => {}
         Ok(_) => {
             return Err(error(
@@ -87,8 +92,10 @@ pub(crate) fn load_xquery_module(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) ->
     }
     // First the module's public names, then a main module that reads its
     // variables: `[$m:a, $m:b, ...]`. The hints go in the import, so the
-    // host finds the module where the caller said.
-    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    // host finds the module where the caller said, and the import has the
+    // caller's base URI, so a relative hint finds the same module.
+    let mut ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    ctx.base_uri = base.map(str::to_owned);
     let at = if options.hints.is_empty() {
         String::new()
     } else {

@@ -13,7 +13,7 @@ The XQuery Update Facility 3.0 lets a query change documents instead of only rea
 | `rename node T as N` | Gives `T` the name `N`. |
 | `copy $c := E, … modify U return R` | Changes copies of `E` with `U`, in memory, and returns `R`. Stored documents are never touched. |
 | `E transform with { U }` | Short form: each item of `E` copied and changed by `U`, with the copy as context item. |
-| `invoke updating F(args)` | Calls an updating function item. |
+| `invoke updating F(args)` | Calls a function item, updating or not (section 5.5). |
 | `declare updating function`, `%updating`, `%simple` | Marks a function as updating (or, explicitly, not). `declare updating function` is the 1.0 spelling of `declare %updating function`. |
 | `declare revalidation skip\|strict\|lax` | How changed trees are validated again once the updates are applied (see [Revalidation](#revalidation)). `skip` is the default. |
 
@@ -43,7 +43,7 @@ An updating query changes nothing while it runs. Each updating expression checks
 - `fn:put($node, $uri)` (and the 3.0 form with a third, unused parameters argument) records that `$node` is to be stored under `$uri`, resolved against the static base URI; the host stores it when it applies the list, after the other updates, so the stored node includes them. Urdr stores document and element nodes only (`FOUP0001` otherwise); an invalid URI raises `FOUP0002`, two puts to one URI `XUDY0031`. `fn:put` exists only with the Update feature.
 - Copies made by `copy … modify` and `transform with`, and the copies of inserted and replacing content, follow the prolog's `copy-namespaces` mode: under `no-preserve` a copied element keeps only the namespaces its own names use.
 - Under `inherit` (the default), inserted and replacing nodes also get the namespaces of their new parent, and a binding an update adds to an element (by a new name or attribute) reaches its descendants (`upd:propagateNamespace`). Under `no-inherit`, every element keeps only the namespaces it had and those its own names need; the parent's others are undeclared. A list made partly under `no-inherit` applies wholly so (`PendingUpdates::set_no_inherit`). A new version of a stored document always inherits, because XML 1.0 cannot undeclare a prefix.
-- Updating functions (`declare %updating function`, `%updating function () { … }`) add to the list of whoever called them. Calling an updating function item needs `invoke updating $f(…)`; a plain dynamic call `$f(…)` raises `XUDY0038`.
+- Updating functions (`declare %updating function`, `%updating function () { … }`) add to the list of whoever called them. Calling an updating function item needs `invoke updating $f(…)`; a plain dynamic call `$f(…)` raises `XUDY0038`. `invoke updating` also accepts a function that is not updating, as section 5.5 of XQuery Update 3.0 allows, and returns its result.
 
 ### Types after an update
 
@@ -110,4 +110,3 @@ A document is named as `fn:doc` names it (decision `collection-uris`): `database
 ## Not yet
 
 - The HTTP API and the wire protocol do not report how many documents a query changed, nor map `urdr:TXN0001` to its own status (U-06).
-- `invoke updating` of a function item that is not updating is accepted.

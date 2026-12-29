@@ -39,5 +39,4 @@ Applications built on eXist-db and BaseX keep their shared code in XQuery librar
 ## Known gaps
 
 - A query in an open transaction imports its modules as last committed, not as the transaction sees them (kept by decision; documented in the guide).
-- `fn:load-xquery-module` resolves relative location hints against the query's context document, not against the module that calls it.
 - A module is found only by its `at` locations, never by namespace alone.
