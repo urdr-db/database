@@ -1,0 +1,130 @@
+{
+  "cache_mb": 1024,
+  "checkpoint_mb": 256,
+  "checkpoints": 0,
+  "commit": "46cefad553c81847881ede7547ba3d995ffb51c8",
+  "compact_seconds": 1.485663593,
+  "corpus_bytes": 100000941,
+  "database_bytes": 323678208,
+  "database_bytes_loaded": 363040768,
+  "files": 584,
+  "load_seconds": 10.198363021,
+  "log_written_bytes": 210011488,
+  "machine": {
+    "cores": 4,
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "memory_mb": 15983
+  },
+  "parts": [
+    {
+      "bytes": 65098836,
+      "name": "documents"
+    },
+    {
+      "bytes": 12645413,
+      "name": "path index"
+    },
+    {
+      "bytes": 119307600,
+      "name": "value index"
+    },
+    {
+      "bytes": 61377794,
+      "name": "range index"
+    },
+    {
+      "bytes": 33006967,
+      "name": "full-text index"
+    },
+    {
+      "bytes": 46143,
+      "name": "catalog"
+    },
+    {
+      "bytes": 15414143,
+      "name": "page slack and old versions"
+    },
+    {
+      "bytes": 16781312,
+      "name": "log file"
+    }
+  ],
+  "peak_resident_mb": 524.01953125,
+  "queries": [
+    {
+      "hits_per_query": 0.54,
+      "index_p50_ms": 0.0035870000000000003,
+      "index_p99_ms": 0.005129000000000001,
+      "name": "exact lemma, accent- and case-insensitive",
+      "p50_ms": 0.030257,
+      "p95_ms": 0.049653,
+      "p99_ms": 0.057498,
+      "samples": 1000,
+      "target_ms": 5.0
+    },
+    {
+      "hits_per_query": 46.053,
+      "index_p50_ms": 0.034193999999999995,
+      "index_p99_ms": 0.049784,
+      "name": "lemma prefix, first 50 in Czech order",
+      "p50_ms": 2.119974,
+      "p95_ms": 2.258123,
+      "p99_ms": 2.343243,
+      "samples": 1000,
+      "target_ms": 20.0
+    },
+    {
+      "hits_per_query": 1.0,
+      "index_p50_ms": 0.003777,
+      "index_p99_ms": 0.006031000000000001,
+      "name": "undeclared path: //subEntry/@search = value",
+      "p50_ms": 0.036026999999999997,
+      "p95_ms": 0.048931999999999996,
+      "p99_ms": 0.057317,
+      "samples": 1000,
+      "target_ms": 50.0
+    },
+    {
+      "hits_per_query": 2.025,
+      "index_p50_ms": 0.169437,
+      "index_p99_ms": 1.803291,
+      "name": "phrase in lemmas and examples, top 20 with snippets",
+      "p50_ms": 0.220454,
+      "p95_ms": 1.3065900000000001,
+      "p99_ms": 2.76871,
+      "samples": 1000,
+      "target_ms": 50.0
+    },
+    {
+      "hits_per_query": 4.969,
+      "index_p50_ms": 0.227066,
+      "index_p99_ms": 3.447032,
+      "name": "two words within 5 words (NEAR/5), top 20 with snippets",
+      "p50_ms": 0.31585199999999997,
+      "p95_ms": 2.478225,
+      "p99_ms": 4.453779,
+      "samples": 1000,
+      "target_ms": 50.0
+    },
+    {
+      "hits_per_query": 18.418,
+      "index_p50_ms": 8.150868000000001,
+      "index_p99_ms": 20.775886,
+      "name": "word with one letter wrong (fuzzy~), top 20 with snippets",
+      "p50_ms": 9.067146999999999,
+      "p95_ms": 19.361623,
+      "p99_ms": 21.782982,
+      "samples": 1000,
+      "target_ms": 100.0
+    }
+  ],
+  "resident_mb": 445.66015625,
+  "runner": "Linux",
+  "size": "100MB",
+  "store_one": {
+    "bytes": 171484,
+    "max_ms": 75.867677,
+    "p50_ms": 53.684233,
+    "samples": 8
+  }
+}
