@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use urdr_engine::{
-    AccessControl, CancelToken, Engine, EngineError, FullTextDef, KeyField, KeyType, QueryLimits,
-    QueryRequest, ScramCredential, Session, StoreMode,
+    AccessControl, CancelToken, DocumentRef, Engine, EngineError, FullTextDef, KeyField, KeyType,
+    QueryLimits, QueryRequest, ScramCredential, Session, StoreMode,
 };
 
 const PASSWORD: &str = "a long enough password";
@@ -46,8 +46,17 @@ fn text(s: &Session, path: &str) -> String {
 
 /// Runs an updating query: how many documents changed, or its error.
 fn update(s: &Session, query: &str) -> Result<u64, String> {
+    update_in(s, None, query)
+}
+
+/// [`update`] with a document of database `d` as context item.
+fn update_in(s: &Session, context: Option<&str>, query: &str) -> Result<u64, String> {
     let request = QueryRequest {
         query: query.into(),
+        context: context.map(|path| DocumentRef {
+            database: "d".into(),
+            path: path.into(),
+        }),
         ..QueryRequest::default()
     };
     let done = s.execute_update(&request, &CancelToken::new());
@@ -198,7 +207,13 @@ fn an_update_that_reads_little_leaves_what_one_that_reads_all_does() {
         store(&s, "c/whole", &first);
         for step in 0..80 {
             let query = rng.update();
-            let part = update(&s, &query.replace("$doc", "part"));
+            // Found from the document's name, or from the context item.
+            let part = if step % 2 == 0 {
+                update(&s, &query.replace("$doc", "part"))
+            } else {
+                let query = query.replace("doc('d/c/$doc')", "");
+                update_in(&s, Some("c/part"), &query)
+            };
             let all = update(&s, &whole(&query.replace("$doc", "whole")));
             let at = format!("seed {seed}, step {step}: {query}");
             assert_eq!(part, all, "{at}");
@@ -311,4 +326,98 @@ fn an_update_whose_condition_looks_from_the_root_sees_the_whole_document() {
     let now = text(&s, "c/big");
     assert!(!now.contains("<k>v5</k>"));
     assert!(now.contains("<k>1999</k>"), "the entries it counted");
+}
+
+/// The answer of a query with document `c/x` as context item.
+fn ask(s: &Session, query: &str) -> Result<Vec<String>, String> {
+    let request = QueryRequest {
+        query: query.into(),
+        context: Some(DocumentRef {
+            database: "d".into(),
+            path: "c/x".into(),
+        }),
+        ..QueryRequest::default()
+    };
+    let items = s
+        .execute(&request, &CancelToken::new())
+        .map_err(|e| e.code.to_string())?;
+    items
+        .map(|i| i.map(|i| String::from_utf8(i.data).unwrap()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.code.to_string())
+}
+
+/// Queries of a big context document, which is read in part when only
+/// index scans look at it, answer as when it is read whole. The document
+/// is changed before each pair, so that no whole one is kept.
+#[test]
+fn a_context_document_read_in_part_answers_as_a_whole_one() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    index(&s, "keys", "//e", &["@id"]);
+    let mut rng = Rng { state: 7, id: 0 };
+    let mut entries = String::new();
+    while entries.len() < 1_500_000 {
+        entries.push_str(&rng.entry());
+    }
+    store(
+        &s,
+        "c/x",
+        &format!("<r xmlns:p='urn:p'>{entries}<e id='touch' n=''/></r>"),
+    );
+    store(&s, "c/y", "<r><e id='7'><k>v1</k></e></r>");
+    let mut version = 0;
+    let mut touch = || {
+        version += 1;
+        let n = "doc('d/c/x')//e[@id = 'touch']/@n";
+        let changed = update(&s, &format!("replace value of node {n} with {version}"));
+        assert_eq!(changed, Ok(1));
+    };
+    for query in [
+        "//e[@id = '$1']",
+        "//e[@id = '$1']/k/string()",
+        "//e[@id = '$1']/(k, w, @*)[last()]/string()",
+        "//e[@id = '$1'][//e[@id = '$2']/k]/@id/string()",
+        "//e[@id = '$1'][empty(//e[@id = 'none'])]/@id/string()",
+        "for $e in (//e[@id = '$1'], //e[@id = '$2']) order by $e/k return name($e/..)",
+        "//e[@id = '$1'] << //e[@id = '$2']",
+        "(//e[@id = '$1'] | //e[@id = '$2'] | //e[@id = '$1'])/k",
+        "//e[@id = 'none']/k",
+        "exists(//e[@id = 'none']), exists(//e[@id = '$1'])",
+        "count(//k), //e[@id = '$1']/k",
+        "(//e)[3]/@id/string()",
+        "(//k)[last()]",
+        "//e[@id = '$1']/ancestor::r/@*",
+        "//e[@id = '$1']/../e[1]",
+        "doc('d/c/y')//e[@id = '7'] ! (k, //e[@id = '7']/k)",
+        "//e[@id = '7']/k, doc('d/c/y')//e[@id = '7']/k",
+        "doc('d/c/x')//e[@id = '$1']/k, //e[@id = '$2']/k",
+        "declare variable $e := //e[@id = '$1']; doc('d/c/y')//e/$e/k",
+        "declare function local:f($n) { $n/k }; local:f(//e[@id = '$1'])",
+        "//e[@id = '$1']/k transform with { rename node . as 'q' }",
+        "base-uri(//e[@id = '$1']), path(//e[@id = '$1'])",
+        "in-scope-prefixes(//e[@id = '$1'])",
+        "xpath:evaluate('count(../e)', map { 'context-item': //e[@id = '$1'] })",
+        "collection()//e[@id = '7']/k",
+        "//e[@id = '$1']/string(), document-uri(.)",
+    ] {
+        let (a, b) = (1 + rng.below(rng.id), 1 + rng.below(rng.id));
+        let query = query
+            .replace("$1", &a.to_string())
+            .replace("$2", &b.to_string())
+            .replace("xpath:", "Q{urn:urdr:xpath}");
+        // Asked with `.` as well, which has the document read whole.
+        let (head, body) = query
+            .rfind("; ")
+            .map_or(("", &*query), |at| query.split_at(at + 2));
+        touch();
+        let part = ask(&s, &query);
+        touch();
+        let whole = ask(
+            &s,
+            &format!("{head}let $dot := . return ({body})[count($dot) = 1]"),
+        );
+        assert_eq!(part, whole, "{query}");
+        assert!(part.is_ok(), "{query}: {part:?}");
+    }
 }

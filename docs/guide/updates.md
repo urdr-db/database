@@ -35,8 +35,9 @@ header `Urdr-Documents-Changed` (`0` for a query that changes nothing).
 **Large documents.** An update that finds its nodes by a value an
 [index](indexes.md) knows, like the one above, reads and writes only those
 places in the document. Changing one entry of a 20 MB file takes a few
-milliseconds. Name the document with `doc()`, as above, and look only
-inside the nodes you found. An update that finds them by position
+milliseconds. Name the document with `doc()`, as above, or start the path
+with `//` in the query's context document, and look only inside the nodes
+you found. An update that finds them by position
 (`//book[500]`), or steps to their parents or neighbours, reads the whole
 document first, which takes a second or two for 20 MB.
 

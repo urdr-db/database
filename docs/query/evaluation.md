@@ -178,8 +178,11 @@ decision `partial-reads`). The bodies of the functions the query
 declares are part of its plan, so the same check covers them. A query
 that changes stored nodes in place (`insert`, `delete`, `replace`,
 `rename`, `invoke updating`, outside the `modify` clause of a copy)
-reads its documents whole, since the changed document is built from
-the tree the query read (`changes_nodes_in_place`). A call that is not the start of such a scan, such as
+reads the nodes beside the hits as well, since the changed document is
+built from the tree the query read (`changes_nodes_in_place`, decision
+`edit-reads`). The context document is read in part in the same way when
+the query looks at it only through index scans (`context_use`, decision
+`context-reads`). A call that is not the start of such a scan, such as
 `collection("dictdb/dict")[contains(., "x")]`, needs its documents whole.
 `document_calls` lists those calls for the host. How names map to stored documents is in
 [`../guide/collections.md`](../guide/collections.md) (decision

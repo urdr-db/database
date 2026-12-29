@@ -1781,8 +1781,10 @@ impl Resources {
     /// the query runs past them.
     ///
     /// Relative URIs of document functions resolve against `base`, the
-    /// static base URI, when there is one (a stylesheet's).
-    #[allow(clippy::too_many_arguments)] // Two call sites, each with its own settings.
+    /// static base URI, when there is one (a stylesheet's). The context
+    /// document is then read whole: it is the stylesheet's source, which
+    /// is transformed whatever its plan says.
+    #[allow(clippy::too_many_arguments)] // Three call sites, each with its own settings.
     pub(crate) fn prepare(
         self: &Arc<Self>,
         user: &str,
@@ -1830,6 +1832,7 @@ impl Resources {
         let values = Arc::new(values);
         for (db, mut w) in wanted.databases {
             let is_context = w.context.is_some();
+            w.context_partial &= base.is_none();
             // The collections the user may read, then the read, in one
             // job of the database's thread: each job is two thread
             // switches, a good part of a short lookup's time.
@@ -2204,6 +2207,90 @@ mod tests {
         r.create_collection(A, "d", "c/sub").unwrap();
         assert_eq!(code(r.create_collection(A, "d", "c/sub")), "RES0002");
         assert_eq!(code(r.create_collection(A, "nope", "c")), "RES0001");
+    }
+
+    /// How much of the context document `d/c/big` query `q` reads: the
+    /// number of elements in the tree it gets, and whether that is all.
+    fn context_read(r: &Arc<Resources>, q: &str) -> (usize, bool) {
+        let mut context = urdr_xq_analyze::StaticContext::new(
+            urdr_xq_syntax::Language::XQuery,
+            urdr_xq_syntax::Version::V3_1,
+        );
+        context.update = true;
+        let module =
+            urdr_xq_analyze::analyze_query(q, &context, &urdr_xq_analyze::NoModules).unwrap();
+        let plan = urdr_xq_plan::use_path_index(urdr_xq_plan::lower(&module).unwrap());
+        let doc = crate::DocumentRef {
+            database: "d".into(),
+            path: "c/big".into(),
+        };
+        let values = HashMap::new();
+        let (_, got) = r
+            .prepare(A, Some(&doc), plan, values, None, false, None, None)
+            .unwrap();
+        let doc = &got.databases["d"].docs["c/big"];
+        let elements = doc
+            .events()
+            .iter()
+            .filter(|e| matches!(e, urdr_xml_parse::Event::StartElement(_)))
+            .count();
+        (elements, !doc.is_partial())
+    }
+
+    /// Decision `context-reads`: a query that looks at its context
+    /// document only through index scans gets their hits and what is
+    /// above them.
+    #[test]
+    fn a_context_document_is_read_for_the_scans_over_it() {
+        let (_dir, r) = setup();
+        let r = Arc::new(r);
+        // Random digits, so that it is big in storage too.
+        let mut x = 1u64;
+        let mut entry = |i: usize| {
+            let text: String = (0..12)
+                .map(|_| {
+                    x = x.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+                    format!("{x:x}")
+                })
+                .collect();
+            format!("<e id='{i}' n='{}'><k>{text}</k></e>", i % 100)
+        };
+        let entries: String = (0..4000).map(&mut entry).collect();
+        let xml = format!("<r>{entries}</r>");
+        let all = (8001, true);
+        r.store_document(A, "d", "c/big", StoreMode::Create, xml.into_bytes(), None)
+            .unwrap();
+        for (q, read) in [
+            ("//e[@id = '5']", (3, false)),
+            ("//e[@id = '5'][empty(//e[@id = '9'])]", (5, false)),
+            ("//e[@id = 'none']/k", (0, false)),
+            ("1 + 1", (0, false)),
+            ("collection('d/none')//e", (0, false)),
+        ] {
+            assert_eq!(context_read(&r, q), read, "{q}");
+        }
+        // An edit also gets the neighbours, but for nothing needs nothing.
+        let (n, whole) = context_read(&r, "delete node //e[@id = '5']");
+        assert!(n < 10 && !whole, "{n}");
+        assert_eq!(
+            context_read(&r, "delete node //e[@id = 'none']"),
+            (0, false)
+        );
+        // Those that look elsewhere, or find more than 24 nodes.
+        for q in [
+            "delete node //e[@n = '5']",
+            "//e[@n = '5']",
+            "//e[@id = '5'], count(/r/node())",
+            "//e[@id = '5']/following-sibling::e[1]",
+            "//e[@id = '5'], .",
+            "r/e[1]",
+            "//e[@id = '5'], doc('d/c/big')/r/e[2]",
+        ] {
+            assert_eq!(context_read(&r, q), all, "{q}");
+        }
+        // It is kept now, and a query that changes nothing uses that.
+        assert_eq!(context_read(&r, "//e[@id = '5']"), all);
+        assert!(!context_read(&r, "delete node //e[@id = '5']").1);
     }
 
     #[test]

@@ -46,6 +46,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod context;
 mod explain;
 mod fulltext;
 mod index;
@@ -63,6 +64,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+pub use context::{ContextUse, context_scans, context_use};
 pub use explain::explain;
 pub use fulltext::{
     FullTextCandidate, FullTextScanRef, fulltext_candidates, fulltext_scans, options_may_boost,

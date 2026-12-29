@@ -77,4 +77,6 @@ missed those the plan makes an index scan of, which is most of them:
 the entry found. Such a query now reads the document whole, and so does
 one that hands a found node to `xpath:evaluate`, which may run any path,
 or to a `validate:` function, since Schematron rules and the paths in a
-report see the whole document.
+report see the whole document. Only a path asked of the context document
+does not count: that is another document, or the index answers for it
+(decision `context-reads`).

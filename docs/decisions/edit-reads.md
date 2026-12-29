@@ -22,4 +22,4 @@ The neighbours are there because an edit beside a node looks at them. A new node
 
 **Chosen over** loading parts of a document while the query walks it (every step of a query could then wait for the disk, which decision 61 ruled out), and over working out the new index entries from the query's instructions (decision `partial-writes` says why not).
 
-**Not done.** A query whose nodes are found in its context document (`//entry[@id = 'e5']` with the document as context) still reads that document whole, as queries that only read do.
+**The context document** was still read whole at first. Since the same day, a query that finds its nodes in it (`//entry[@id = 'e5']` with the document as context) reads it in part too (decision `context-reads`).
