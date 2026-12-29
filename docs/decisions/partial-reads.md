@@ -68,3 +68,13 @@ few kilobytes of each.
 **Updates read in part too (2026-12-29).** Decision `edit-reads`
 replaces the rule of 23 Nov: a query that changes stored nodes in place
 reads its documents around the nodes it changes, under the same check.
+
+**Paths from the root (2026-12-29, bug fix, no change to the decision).**
+A path that starts with `/` or `//` looks at the whole document it is
+asked in, so it turns partial reads off, as the decision says. The check
+missed those the plan makes an index scan of, which is most of them:
+`doc("d/c/x")//e[@id = "5"]/count(//k)` counted only the `k` elements in
+the entry found. Such a query now reads the document whole, and so does
+one that hands a found node to `xpath:evaluate`, which may run any path,
+or to a `validate:` function, since Schematron rules and the paths in a
+report see the whole document.
