@@ -212,8 +212,15 @@ pub struct DocumentInfo {
     pub collection: u64,
     /// Its name within the collection.
     pub name: String,
-    /// Its ID: the document ID in the node store for XML.
+    /// Its ID, never given to another document: the document ID in the
+    /// node store for XML. An update query keeps it
+    /// ([`Catalog::update_xml`]); storing the document whole gives it a
+    /// new one.
     pub id: u64,
+    /// The number of its content (decision `document-versions`): another
+    /// one whenever the content changes, never given to any content of
+    /// the database before. A rename or a move keeps it.
+    pub version: u64,
     /// XML or binary.
     pub kind: DocumentKind,
     /// Size in bytes: the stored encoding for XML, the content for binary.
@@ -455,7 +462,7 @@ impl CollectionInfo {
 
 impl DocumentInfo {
     fn encode(&self) -> Vec<u8> {
-        let mut v = Vec::with_capacity(33);
+        let mut v = Vec::with_capacity(41);
         v.extend_from_slice(&self.id.to_le_bytes());
         v.push(match self.kind {
             DocumentKind::Xml => 0,
@@ -464,15 +471,17 @@ impl DocumentInfo {
         v.extend_from_slice(&self.size.to_le_bytes());
         v.extend_from_slice(&self.created.to_le_bytes());
         v.extend_from_slice(&self.changed.to_le_bytes());
+        v.extend_from_slice(&self.version.to_le_bytes());
         v
     }
 
     fn decode(collection: u64, name: String, b: &[u8]) -> Result<Self> {
         let mut r = Bytes { b, at: 0 };
+        let id = r.u64()?;
         Ok(Self {
             collection,
             name,
-            id: r.u64()?,
+            id,
             kind: match r.u8()? {
                 0 => DocumentKind::Xml,
                 1 => DocumentKind::Binary,
@@ -481,6 +490,7 @@ impl DocumentInfo {
             size: r.u64()?,
             created: r.i64()?,
             changed: r.i64()?,
+            version: r.u64()?,
         })
     }
 }
@@ -1607,10 +1617,12 @@ impl<F: Fs + Clone> Catalog<F> {
             }
             None => now,
         };
+        let id = self.new_id().await?;
         Ok(DocumentInfo {
             collection: coll.id,
             name: name.to_owned(),
-            id: self.new_id().await?,
+            id,
+            version: id,
             kind,
             size: 0,
             created,
@@ -1818,9 +1830,10 @@ impl<F: Fs + Clone> Catalog<F> {
     /// Stores a new version of the XML document `collection/name`, which
     /// must still be `old` (U-04): `events` are its content, and `kept`
     /// gives for each node the label it keeps from `old`, or `None` for a
-    /// new node, as [`NodeStore::store_version`] takes them. The version
-    /// gets a new ID, so its version token changes; the old content and
-    /// its index entries go, and the new content is indexed, in `txn`.
+    /// new node, as [`NodeStore::store_version`] takes them. The document
+    /// keeps its ID and gets a new version (decision `document-versions`);
+    /// the old content and its index entries go, and the new content is
+    /// indexed, in `txn`.
     ///
     /// # Errors
     /// [`CatalogError::Changed`] if the document is not `old` any more,
@@ -1840,20 +1853,20 @@ impl<F: Fs + Clone> Catalog<F> {
             .document(txn.snapshot(), collection, name)
             .await?
             .ok_or_else(|| CatalogError::NotFound(format!("document {collection}/{name}")))?;
-        if d.kind != DocumentKind::Xml || d.id != old.doc_id() {
+        if d.kind != DocumentKind::Xml || (d.id, d.version) != (old.doc_id(), old.version()) {
             return Err(CatalogError::Changed(format!(
                 "document {collection}/{name}"
             )));
         }
         self.remove_content(txn, &d).await?;
         let mut info = DocumentInfo {
-            id: self.new_id().await?,
+            version: self.new_id().await?,
             changed: self.clock.now_micros(),
             ..d
         };
         let (stats, doc) = self
             .nodes
-            .store_version(txn, old, info.id, events, kept)
+            .store_version(txn, old, info.id, info.version, events, kept)
             .await?;
         self.add_content(txn, &coll, doc).await?;
         info.size = stats.bytes as u64;
@@ -1941,7 +1954,8 @@ impl<F: Fs + Clone> Catalog<F> {
             .await?
             .ok_or_else(|| corrupt(format!("document {collection}/{name} has no content")))?;
         Ok(Some(Arc::new(
-            doc.with_document_uri(format!("/{collection}/{name}")),
+            doc.with_version(d.version)
+                .with_document_uri(format!("/{collection}/{name}")),
         )))
     }
 

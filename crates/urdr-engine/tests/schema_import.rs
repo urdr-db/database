@@ -350,3 +350,28 @@ fn strict_revalidation_checks_a_stored_document_before_it_is_saved() {
     assert!(code(run(&a, &lax)).contains("XQDY0027"));
     assert!(stored().contains("1750-03-01"));
 }
+
+/// A compiled schema is kept between queries, but one an update query
+/// changes, which keeps its document ID, takes effect at once.
+#[test]
+fn a_schema_changed_by_an_update_takes_effect() {
+    let (_dir, e) = engine();
+    let a = e.session("admin");
+    let q = format!("{IMPORT} sum((validate {{ . }})//l:letter/@n)");
+    for _ in 0..2 {
+        assert_eq!(run(&a, &q).unwrap(), ["12"]);
+    }
+    let change = QueryRequest {
+        query: "replace value of node //*[local-name() = 'restriction']/@base with 'xs:boolean'"
+            .into(),
+        context: Some(DocumentRef {
+            database: "d".into(),
+            path: "schemas/types.xsd".into(),
+        }),
+        ..QueryRequest::default()
+    };
+    let done = a.execute_update(&change, &CancelToken::new()).unwrap();
+    assert_eq!(done.documents_changed, 1);
+    // 2 is no xs:boolean, and booleans have no sum.
+    assert!(run(&a, &q).is_err());
+}

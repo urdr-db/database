@@ -71,8 +71,10 @@ const RECENT_BYTES: u64 = 4 << 20;
 #[derive(Debug)]
 pub(crate) struct Listed {
     pub(crate) path: String,
-    /// Its content ID in the node store.
+    /// Its ID in the node store.
     pub(crate) id: u64,
+    /// The version of its content.
+    pub(crate) version: u64,
     /// Its stored size.
     pub(crate) size: u64,
     /// The nodes to read it in part for (decision `partial-reads`), or
@@ -413,7 +415,7 @@ impl Pieces {
             return None;
         }
         self.kept
-            .get(self.worker.incarnation, doc.listed.id, &doc.uri)
+            .get(self.worker.incarnation, doc.listed.version, &doc.uri)
     }
 
     /// Whether `bytes` more fit in the cache beside what this query has
@@ -578,13 +580,14 @@ impl Pieces {
                 let read = chunks
                     .decode(&names)
                     .map_err(error)?
+                    .with_version(doc.listed.version)
                     .with_document_uri(Arc::clone(&doc.uri));
                 let bytes = crate::doc_cache::estimate(doc.listed.size, &read);
                 if doc.listed.part.is_none() && self.fits_cache(bytes) {
                     let read = Arc::new(read);
                     self.kept.keep(
                         self.worker.incarnation,
-                        doc.listed.id,
+                        doc.listed.version,
                         &doc.uri,
                         &read,
                         bytes,
@@ -717,6 +720,7 @@ impl Pieces {
                 let d = &self.docs[i].listed;
                 Want {
                     id: d.id,
+                    version: d.version,
                     name: d.path.clone(),
                     part: d.part.clone(),
                 }

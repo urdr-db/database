@@ -349,7 +349,7 @@ impl LateReads {
                     Some(d) if d.kind == DocumentKind::Xml => {
                         let size = usize::try_from(d.size).unwrap_or(usize::MAX);
                         let chunks =
-                            crate::resources::fetch_xml(ctx, snapshot, scope, d.id, path).await?;
+                            crate::resources::fetch_xml(ctx, snapshot, scope, &d, path).await?;
                         Ok((chunks, size, pinned))
                     }
                     _ => {

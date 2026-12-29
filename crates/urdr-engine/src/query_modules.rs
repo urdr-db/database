@@ -115,8 +115,8 @@ pub(crate) fn trusted(
 /// if it is not there or may not be read.
 fn stamp(resources: &Resources, user: &str, path: &str) -> Option<u64> {
     let (database, doc_path) = split(path)?;
-    let (incarnation, id) = resources.stamp(user, database, doc_path).ok()?;
-    Some(crate::schema_cache::print_stamp(incarnation, id))
+    let (incarnation, version) = resources.stamp(user, database, doc_path).ok()?;
+    Some(crate::schema_cache::print_stamp(incarnation, version))
 }
 
 /// Library modules as one user may read them.

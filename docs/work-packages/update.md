@@ -18,6 +18,9 @@ Every change already runs in a `urdr-txn` transaction (P1-10): snapshot isolatio
 | U-D8 | Whether a transaction opened over the wire protocol ends when its connection closes | Decided by Martin (22 Nov 2026): it belongs to its connection and is rolled back when the connection closes, so a lost client holds nothing back; its id means nothing on other connections. Chosen over keeping it open until the idle timeout so a client can reconnect and carry on, where a dead client holds its writes for up to the timeout and the id must stay secret. HTTP has no connection, so its transactions always live until commit, rollback or the idle timeout |
 | U-D9 | How an HTTP request says which transaction it belongs to | Decided by Martin (22 Nov 2026): an `Urdr-Transaction` header on the usual document and query routes, carrying an unguessable id bound to the user who began the transaction (`docs/http-api.md`, "Transactions"). Chosen over a `/v1/transactions/{id}/...` prefix on every route, which doubles the routes and puts the id in proxy logs and browser history. A request without the header runs on its own |
 | U-D10 | How the Rust and TypeScript clients expose transactions | Decided by Martin (22 Nov 2026): `begin` returns a transaction object, and only calls made on it join the transaction. Chosen over a mode on the client, where a forgotten commit silently pulls later calls in. The shell's `\begin`, `\commit` and `\rollback` are a mode built on the object |
+| U-D11 | How far small edits to large documents go beyond U-D2 | Decided by Martin (29 Dec 2026, #633): all four steps, U-07, U-08, U-10 and U-11. A measurement showed U-D2's limit: one attribute of a 20 MB document takes 5 to 7 seconds, or 9 to 11 with a full-text index. Chosen over stopping after the first two, where the edit still reads the whole document |
+| U-D12 | How existing databases get the format U-07 needs | Decided by Martin (29 Dec 2026): `urdr upgrade`, once (decision `document-versions`). Chosen over converting each document when it is next changed, where two formats live side by side for good |
+| U-D13 | How anyone notices an index that no longer matches its documents | Decided by Martin (29 Dec 2026): tests that compare every index with a rebuilt one after random edits, and a command that checks a database (U-09). Chosen over tests alone, which say nothing about a database in use |
 
 Settled earlier and binding here: snapshot isolation by default (decision 7, invariant 8); readers never block writers (invariant 10); indexes change in the same transaction as the data (invariant 9); Update is an optional feature named in the handshake (invariant 12); every stored document has a version token that changes on every write (decision `conditional-store`).
 
@@ -27,7 +30,7 @@ Settled earlier and binding here: snapshot isolation by default (decision 7, inv
 
 1. An updating query reads one snapshot and builds a *pending update list* (PUL): the changes it asks for, not yet applied (the XQUF model). Nothing the query reads sees its own changes.
 2. At the end of the query, the PUL is checked (`XUDY0015`, `XUDY0016`, `XUDY0017`, `XUDY0024` and the rest) and applied to copies of the touched documents, in memory.
-3. Each touched document is written back as a new version in the same `urdr-txn` transaction (U-D2), with its index entries, and gets a new version token. Untouched nodes keep their labels; inserted nodes get careted labels between their neighbours (P1-11).
+3. Each touched document is written back as a new version in the same `urdr-txn` transaction (U-D2), with its index entries, and gets a new version token. It keeps its ID (U-07). Untouched nodes keep their labels; inserted nodes get careted labels between their neighbours (P1-11).
 4. The transaction commits, or with U-D1, stays open for the client's next step.
 
 A write that touches a record an unfinished transaction holds fails at once with a new error code `urdr:TXN0001` (write conflict; safe to retry). Before U-D1 this cannot happen, because each request runs alone on its database's thread.
@@ -69,3 +72,31 @@ A write that touches a record an unfinished transaction holds fails at once with
 - **Crates:** `urdr-protocol`, `urdr-server`, `urdr-http-api`, `urdr-client`, `urdr-shell`; `clients/typescript`. **Depends on:** U-05. **Review** (`spec/protocol`).
 - **Do:** transaction messages in the reserved frame range 32–47 (spec first, in its own pull request); a transaction id on store, delete, retrieve and `Execute`; the HTTP API's equivalent; `\begin`, `\commit` and `\rollback` in the shell; the same in both clients; the handshake reports the Update feature.
 - **Done when:** the shared scenario suite runs an update query and a multi-step transaction through each interface, including a rollback and a write conflict.
+
+### U-07 Documents that keep their ID
+- **Crates:** `urdr-catalog`, `urdr-nodestore`, `urdr-engine`. **Depends on:** U-04. **Review.**
+- **Do:** give a document's catalog entry a version beside its ID; an update query keeps the ID and changes the version (decision `document-versions`); everything that tells contents apart uses the version; data format 2 with its upgrade step, for `urdr upgrade` and for a restored backup.
+- **Done when:** random edits stored in place pass the property and crash tests of U-03; engine tests show that after an update query the document cache, the schema cache, every index and the conditional stores see the new content; a database and a backup written by 0.3.1 are upgraded, keep their contents and version tokens, and take edits.
+- **Must not touch:** the page format or log record kinds (invariant 3); the wire protocol.
+
+### U-08 Small edits write only what changed
+- **Crates:** `urdr-nodestore`, `urdr-index`, `urdr-fulltext`, `urdr-catalog`. **Depends on:** U-07, U-09. **Review.**
+- **Do:** compare an edited document with the stored one; rewrite only the chunks whose records changed, splitting and merging them as they grow and shrink; add and remove only the path, value, range and full-text entries that changed; write the document whole, as before, when more of it changed than a measured share.
+- **Done when:** after random edits every index equals a rebuilt one and the document reads back the same; a crash suite finds the old version or the new one; reading a document after 100,000 edits is no more than 10% slower than reading it freshly stored; `docs/benchmarks.md` has the edit times before and after.
+- **Must not touch:** the page format or log record kinds; the wire protocol.
+
+### U-09 A check of a database's indexes
+- **Crates:** `urdr-catalog`, `urdr-engine`, `urdr-protocol`, `urdr-client`, `urdr-shell`; `clients/typescript`. **Depends on:** U-07. **Review** (`spec/protocol`).
+- **Do:** a command that reads every document of a database, works out the index entries it should have, compares them with those stored, and reports what is missing or left over (U-D13); in one snapshot, beside other work.
+- **Done when:** it finds nothing in databases made by every kind of write, and finds each kind of damage a test makes by hand; it needs `manage`.
+- **Must not touch:** what it checks: it repairs nothing.
+
+### U-10 Small edits read only what they need
+- **Crates:** `urdr-engine`, `urdr-xq-update`, `urdr-nodestore`. **Depends on:** U-08. **Review.**
+- **Do:** let an update query whose targets an index finds read only the parts of the document it changes, and save them against the version it read.
+- **Done when:** for random documents and updates the result equals that of reading the whole document, and updates that need the rest of the document still read it.
+
+### U-11 Unit numbers that stay
+- **Crates:** `urdr-fulltext`, `urdr-catalog`. **Depends on:** U-08. **Review.**
+- **Do:** number a document's full-text units so that inserting or deleting one leaves the others' postings alone.
+- **Done when:** the U-08 tests pass for edits that insert and delete units, and such an edit writes only its own unit's postings.

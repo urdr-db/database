@@ -9,13 +9,14 @@
 //! same content finds its tree ready.
 //!
 //! **What a kept document is known by.** The database's incarnation
-//! ([`crate::worker::Worker::incarnation`]) and the document's content ID,
+//! ([`crate::worker::Worker::incarnation`]) and the document's version,
 //! which the catalog never gives to other content in that database:
-//! storing a document again, even unchanged, gives it a new ID, and a
+//! storing a document again, even unchanged, or editing it gives it a new
+//! version (its ID stays when it is edited, so that is not asked), and a
 //! database dropped and created again has another incarnation. So a kept
 //! tree is never the tree of other content, and nothing has to be told
 //! when a document changes: the new version is simply not found here.
-//! A document moved to another name keeps its ID, so the tree's document
+//! A document moved to another name keeps its version, so the tree's document
 //! URI is compared too; after a move the tree is read again. A compaction
 //! copies records as they are, so the kept trees stay right.
 //!
@@ -73,7 +74,7 @@ pub(crate) fn estimate(stored: u64, doc: &StoredDocument) -> u64 {
 }
 
 /// What a kept document is known by: its database's incarnation and its
-/// content ID.
+/// version.
 type Key = (u64, u64);
 
 #[derive(Debug)]
@@ -137,15 +138,20 @@ impl DocCache {
         self.max
     }
 
-    /// The kept tree of the document with content `id` in the database
+    /// The kept tree of the document with version `version` in the database
     /// `incarnation`, if it has the document URI `uri`: as it was read.
     /// A request does not use it as it is but as a tree of its own
     /// ([`StoredDocument::again`]).
-    pub(crate) fn get(&self, incarnation: u64, id: u64, uri: &str) -> Option<Arc<StoredDocument>> {
+    pub(crate) fn get(
+        &self,
+        incarnation: u64,
+        version: u64,
+        uri: &str,
+    ) -> Option<Arc<StoredDocument>> {
         if self.max == 0 {
             return None;
         }
-        let key = (incarnation, id);
+        let key = (incarnation, version);
         let mut inner = self.lock();
         let now = inner.tick();
         let kept = inner.kept.get_mut(&key)?;
@@ -159,14 +165,14 @@ impl DocCache {
         Some(doc)
     }
 
-    /// Keeps `doc`, the whole document with content `id` in the database
+    /// Keeps `doc`, the whole document with version `version` in the database
     /// `incarnation`, read outside a transaction, whose tree takes about
     /// `bytes`. The documents used longest ago go until all fit; a
     /// document bigger than the cache is not kept.
     pub(crate) fn keep(
         &self,
         incarnation: u64,
-        id: u64,
+        version: u64,
         uri: &str,
         doc: &Arc<StoredDocument>,
         bytes: u64,
@@ -174,7 +180,7 @@ impl DocCache {
         if self.max == 0 || bytes > self.max || doc.is_partial() {
             return;
         }
-        let key = (incarnation, id);
+        let key = (incarnation, version);
         let mut inner = self.lock();
         inner.remove(key);
         while inner.bytes.saturating_add(bytes) > self.max {

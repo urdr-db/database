@@ -334,9 +334,10 @@ fn stored_labels(doc: &StoredDocument) -> Vec<OrdPath> {
 }
 
 /// Stores the model as version 1, then `versions` edited versions, each
-/// under the next document ID with the one before deleted in the same
-/// transaction, checking each as it is read back.
-fn run_versions(seed: u64, versions: usize) -> Result<(), String> {
+/// under the document's own ID (`in_place`), or under the next document ID
+/// with the one before deleted in the same transaction, checking each as
+/// it is read back.
+fn run_versions(seed: u64, versions: usize, in_place: bool) -> Result<(), String> {
     let sim = Sim::new(seed);
     let fs: SimFs = sim.fs();
     let h = sim.handle();
@@ -371,17 +372,26 @@ fn run_versions(seed: u64, versions: usize) -> Result<(), String> {
             let mut kept = Vec::new();
             root.labels(&mut kept);
             let txn = db.begin().await.unwrap();
+            let (id, before) = if in_place { (1, 1) } else { (v, v - 1) };
+            let earlier = db.snapshot();
             store
-                .store_version(&txn, &old, v, &evs, &kept)
+                .store_version(&txn, &old, id, v, &evs, &kept)
                 .await
                 .map_err(|e| format!("version {v} of {xml}: {e}"))?;
-            store.delete(&txn, v - 1).await.unwrap();
+            if !in_place {
+                store.delete(&txn, before).await.unwrap();
+            }
             txn.commit().await.unwrap();
+            let still = store.read(&earlier, before).await.unwrap().unwrap();
+            if still.records() != old.records() {
+                return Err(format!("version {v} shows in an earlier snapshot"));
+            }
             let snap = db.snapshot();
-            if store.read(&snap, v - 1).await.unwrap().is_some() {
+            if !in_place && store.read(&snap, before).await.unwrap().is_some() {
                 return Err(format!("version {} is still there", v - 1));
             }
-            let doc = store.read(&snap, v).await.unwrap().unwrap();
+            let doc = store.read(&snap, id).await.unwrap().unwrap();
+            let doc = doc.with_version(v);
             if doc.events() != evs {
                 return Err(format!("version {v} of {xml} does not round-trip"));
             }
@@ -407,8 +417,10 @@ proptest! {
 
     #[test]
     fn edits_keep_labels_and_never_reuse_them(seed in any::<u64>()) {
-        let r = run_versions(seed, 8);
-        prop_assert!(r.is_ok(), "{}", r.unwrap_err());
+        for in_place in [false, true] {
+            let r = run_versions(seed, 8, in_place);
+            prop_assert!(r.is_ok(), "{}", r.unwrap_err());
+        }
     }
 }
 
@@ -438,7 +450,7 @@ fn bad_kept_labels_are_refused() {
             let kept = kept.to_vec();
             async move {
                 matches!(
-                    store.store_version(txn, old, 2, evs, &kept).await,
+                    store.store_version(txn, old, 2, 2, evs, &kept).await,
                     Err(NodeStoreError::BadEvents(_))
                 )
             }
@@ -452,11 +464,11 @@ fn bad_kept_labels_are_refused() {
         assert!(bad(&good[..3]).await);
         // An older stamp, and the right labels.
         assert!(matches!(
-            store.store_version(&txn, &old, 1, &evs, &good).await,
+            store.store_version(&txn, &old, 2, 1, &evs, &good).await,
             Err(NodeStoreError::BadEvents(_))
         ));
         store
-            .store_version(&txn, &old, 2, &evs, &good)
+            .store_version(&txn, &old, 2, 2, &evs, &good)
             .await
             .unwrap();
         // An element inserted between x and y takes a careted label
@@ -465,7 +477,7 @@ fn bad_kept_labels_are_refused() {
         let kept = [l(&[1]), l(&[1, 1]), l(&[1, 3]), None, l(&[1, 5])];
         let new = store.read(txn.snapshot(), 2).await.unwrap().unwrap();
         let (_, doc) = store
-            .store_version(&txn, &new, 3, &evs, &kept)
+            .store_version(&txn, &new, 3, 3, &evs, &kept)
             .await
             .unwrap();
         let labels: Vec<String> = stored_labels(&doc)
@@ -511,66 +523,77 @@ fn crash_kept(old: &StoredDocument) -> Vec<Option<OrdPath>> {
 
 #[test]
 fn a_crash_while_a_version_is_written_leaves_one_version() {
+    crash_while_a_version_is_written("nodestore-version-crash", 2);
+}
+
+#[test]
+fn a_crash_while_a_version_is_written_in_place_leaves_one_version() {
+    crash_while_a_version_is_written("nodestore-version-in-place-crash", 1);
+}
+
+/// Writes version 2 of document 1 as document `id`, and crashes at a
+/// random moment.
+fn crash_while_a_version_is_written(name: &str, id: u64) {
     let (v1, v2) = crash_versions();
     let (e1, e2) = (events(&v1), events(&v2));
-    Runner::new("nodestore-version-crash")
-        .faults(FaultConfig::default())
-        .run(|sim| {
-            let fs = sim.fs();
-            let h = sim.handle();
-            h.block_on(async {
-                let db = Database::create(&fs, Path::new(DIR), ID, config())
-                    .await
-                    .unwrap();
-                let store = NodeStore::open(&db).await.unwrap();
-                let txn = db.begin().await.unwrap();
-                store.store_xml(&txn, 1, v1.as_bytes()).await.unwrap();
-                txn.commit().await.unwrap();
-            })
-            .map_err(|e| e.to_string())?;
-            sim.crash();
-            // Write version 2 and delete version 1 in one transaction,
-            // and crash at a random moment.
-            let (fs2, e2c) = (fs.clone(), e2.clone());
-            let task = h.spawn(async move {
-                let db = Database::open(&fs2, Path::new(DIR), config())
-                    .await
-                    .unwrap();
-                let store = NodeStore::open(&db).await.unwrap();
-                let old = store.read(&db.snapshot(), 1).await.unwrap().unwrap();
-                let kept = crash_kept(&old);
-                let txn = db.begin().await.unwrap();
-                store
-                    .store_version(&txn, &old, 2, &e2c, &kept)
-                    .await
-                    .unwrap();
+    Runner::new(name).faults(FaultConfig::default()).run(|sim| {
+        let fs = sim.fs();
+        let h = sim.handle();
+        h.block_on(async {
+            let db = Database::create(&fs, Path::new(DIR), ID, config())
+                .await
+                .unwrap();
+            let store = NodeStore::open(&db).await.unwrap();
+            let txn = db.begin().await.unwrap();
+            store.store_xml(&txn, 1, v1.as_bytes()).await.unwrap();
+            txn.commit().await.unwrap();
+        })
+        .map_err(|e| e.to_string())?;
+        sim.crash();
+        // Version 2 replaces version 1 in one transaction.
+        let (fs2, e2c) = (fs.clone(), e2.clone());
+        let task = h.spawn(async move {
+            let db = Database::open(&fs2, Path::new(DIR), config())
+                .await
+                .unwrap();
+            let store = NodeStore::open(&db).await.unwrap();
+            let old = store.read(&db.snapshot(), 1).await.unwrap().unwrap();
+            let kept = crash_kept(&old);
+            let txn = db.begin().await.unwrap();
+            store
+                .store_version(&txn, &old, id, 2, &e2c, &kept)
+                .await
+                .unwrap();
+            if id != 1 {
                 store.delete(&txn, 1).await.unwrap();
-                txn.commit().await.unwrap();
-            });
-            // About half the crashes land before the commit.
-            let wait = h.random_below(15_000_000);
-            h.block_on(h.sleep(Duration::from_nanos(wait)))
-                .map_err(|e| e.to_string())?;
-            drop(task);
-            sim.crash();
-            h.block_on(async {
-                let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
-                let store = NodeStore::open(&db).await.unwrap();
-                let snap = db.snapshot();
-                let one = store.read(&snap, 1).await.unwrap();
-                let two = store.read(&snap, 2).await.unwrap();
-                match (one, two) {
-                    (Some(d), None) if d.events() == e1 => Ok(()),
-                    (None, Some(d)) if d.events() == e2 => Ok(()),
-                    (one, two) => Err(format!(
-                        "after the crash: version 1 {}, version 2 {}",
-                        if one.is_some() { "there" } else { "gone" },
-                        if two.is_some() { "there" } else { "gone" },
-                    )),
-                }
-            })
-            .map_err(|e| e.to_string())?
+            }
+            txn.commit().await.unwrap();
         });
+        // About half the crashes land before the commit.
+        let wait = h.random_below(15_000_000);
+        h.block_on(h.sleep(Duration::from_nanos(wait)))
+            .map_err(|e| e.to_string())?;
+        drop(task);
+        sim.crash();
+        h.block_on(async {
+            let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
+            let store = NodeStore::open(&db).await.unwrap();
+            let snap = db.snapshot();
+            let one = store.read(&snap, 1).await.unwrap();
+            let two = store.read(&snap, 2).await.unwrap();
+            match (one, two) {
+                (Some(d), None) if id == 1 && d.events() == e2 => Ok(()),
+                (Some(d), None) if d.events() == e1 => Ok(()),
+                (None, Some(d)) if d.events() == e2 => Ok(()),
+                (one, two) => Err(format!(
+                    "after the crash: version 1 {}, version 2 {}",
+                    if one.is_some() { "there" } else { "gone" },
+                    if two.is_some() { "there" } else { "gone" },
+                )),
+            }
+        })
+        .map_err(|e| e.to_string())?
+    });
 }
 
 /// A new version made from a tree, as an update query makes it, has no
@@ -631,7 +654,7 @@ fn markup_of_unchanged_nodes_stays() {
             l(9),
         ];
         let (_, doc) = store
-            .store_version(&txn, &old, 2, &tree_events, &kept)
+            .store_version(&txn, &old, 2, 2, &tree_events, &kept)
             .await
             .unwrap();
         assert_eq!(doc.events(), events(want_xml));

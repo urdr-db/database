@@ -1,7 +1,8 @@
 //! Data-format versions and upgrades (decision `format-upgrade`, PR-01):
-//! a database written by an earlier build still opens; a database of
-//! another version is refused with `urdr:STOR0002`; an upgrade backs the
-//! database up, runs its steps and records the new version.
+//! a database written by an earlier build is upgraded and opens, and a
+//! backup made by one is restored; a database of another version is
+//! refused with `urdr:STOR0002`; an upgrade backs the database up, runs
+//! its steps and records the new version.
 #![allow(clippy::unwrap_used)]
 
 use std::io::Read as _;
@@ -64,12 +65,17 @@ fn query(s: &Session, db: &str, path: &str, q: &str) -> String {
 }
 
 #[test]
-fn a_database_from_before_versioning_still_opens() {
+fn a_database_from_before_versioning_is_upgraded() {
     let dir = tempfile::tempdir().unwrap();
     unpack("v1-before-versioning", dir.path());
-    let reports = Engine::upgrade(dir.path().join("databases"), None, 1 << 20, true).unwrap();
-    assert_eq!(reports.len(), 1);
-    assert_eq!((reports[0].from, reports[0].to), (1, DATA_FORMAT_VERSION));
+    // Until then it is refused.
+    let refused = engine(dir.path()).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::STOR0002);
+    for check in [true, false] {
+        let reports = Engine::upgrade(dir.path().join("databases"), None, 1 << 20, check).unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!((reports[0].from, reports[0].to), (1, DATA_FORMAT_VERSION));
+    }
     let e = engine(dir.path()).unwrap();
     let s = e.session("admin");
     for i in 1..=3 {
@@ -119,7 +125,7 @@ fn run(s: &Session, q: &str) -> Vec<String> {
 
 /// The last 0.3 release: a database written by 0.3.1 with a range index,
 /// a full-text index, a nested collection, a binary resource, a replaced
-/// and a deleted document opens, needs no upgrade, and keeps all of it.
+/// and a deleted document keeps all of it in an upgrade.
 #[test]
 fn a_database_from_0_3_opens_with_its_indexes() {
     let dir = tempfile::tempdir().unwrap();
@@ -133,6 +139,38 @@ fn a_database_from_0_3_opens_with_its_indexes() {
 
     let e = engine(dir.path()).unwrap();
     let s = e.session("admin");
+    check_0_3(&s);
+    drop((s, e));
+    let e = engine(dir.path()).unwrap();
+    let s = e.session("admin");
+    assert_eq!(
+        run(
+            &s,
+            "collection('dict/entries')/entry[form/orth = 'kočka']/string(@n)"
+        ),
+        ["5"]
+    );
+    let mut found = run(
+        &s,
+        "ft:search(collection('dict/entries')//sense, 'nebe') ! string(ancestor::entry/@n)",
+    );
+    found.sort();
+    assert_eq!(found, ["0", "5"]);
+
+    // The backup the upgrade made holds the old format. Restoring it
+    // brings the copy up to date, and leaves the backup as it is.
+    let backup = reports[0].backup.clone().unwrap();
+    for name in ["before", "again"] {
+        s.restore_database("dict", &backup.id, name).unwrap();
+        assert_eq!(s.list(name, "entries").unwrap().len(), 6);
+    }
+    s.drop_database("dict").unwrap();
+    s.restore_database("dict", &backup.id, "dict").unwrap();
+    check_0_3(&s);
+}
+
+/// Holds database `dict` to what 0.3.1 stored in it, then edits it.
+fn check_0_3(s: &Session) {
     let mut names: Vec<_> = s
         .list("dict", "entries")
         .unwrap()
@@ -176,21 +214,48 @@ fn a_database_from_0_3_opens_with_its_indexes() {
     assert_eq!(entries.full_text[0].0, "text");
     assert_eq!(
         run(
-            &s,
+            s,
             "collection('dict/entries')/entry[form/orth = 'pes']/string(@n)"
         ),
         ["3"]
     );
     let mut found = run(
-        &s,
+        s,
         "ft:search(collection('dict/entries')//sense, 'nebe') ! string(ancestor::entry/@n)",
     );
     found.sort();
     assert_eq!(found, ["0"]);
     // The index dropped the replaced text of 1.xml.
-    assert!(run(&s, "ft:search(collection('dict/entries')//sense, 'země')").is_empty());
+    assert!(run(s, "ft:search(collection('dict/entries')//sense, 'země')").is_empty());
 
-    // It takes writes that the indexes see, and keeps them across a restart.
+    // An update query edits a document in place, and its version, which
+    // was its ID in the old format, becomes another.
+    let (_, version) = s
+        .retrieve_document_versioned("dict", "entries/2.xml")
+        .unwrap();
+    let edit = QueryRequest {
+        query: "replace value of node /entry/form/orth with 'edited'".into(),
+        context: Some(DocumentRef {
+            database: "dict".into(),
+            path: "entries/2.xml".into(),
+        }),
+        ..QueryRequest::default()
+    };
+    let done = s.execute_update(&edit, &CancelToken::new()).unwrap();
+    assert_eq!(done.documents_changed, 1);
+    let (_, edited) = s
+        .retrieve_document_versioned("dict", "entries/2.xml")
+        .unwrap();
+    assert_ne!(edited, version);
+    assert_eq!(
+        run(
+            s,
+            "collection('dict/entries')/entry[form/orth = 'edited']/string(@n)"
+        ),
+        ["2"]
+    );
+
+    // It takes writes that the indexes see.
     s.store_document(
         "dict",
         "entries/5.xml",
@@ -200,22 +265,6 @@ fn a_database_from_0_3_opens_with_its_indexes() {
             .to_vec(),
     )
     .unwrap();
-    drop((s, e));
-    let e = engine(dir.path()).unwrap();
-    let s = e.session("admin");
-    assert_eq!(
-        run(
-            &s,
-            "collection('dict/entries')/entry[form/orth = 'kočka']/string(@n)"
-        ),
-        ["5"]
-    );
-    let mut found = run(
-        &s,
-        "ft:search(collection('dict/entries')//sense, 'nebe') ! string(ancestor::entry/@n)",
-    );
-    found.sort();
-    assert_eq!(found, ["0", "5"]);
 }
 
 /// A database made by this build, closed.

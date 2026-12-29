@@ -69,6 +69,9 @@ const READ_IDLE: Duration = Duration::from_secs(300);
 pub(crate) struct Want {
     /// The document's ID in the node store.
     pub(crate) id: u64,
+    /// The version of it the snapshot shows, which the document read is
+    /// told ([`StoredDocument::version`]).
+    pub(crate) version: u64,
     /// What error messages call it: its path.
     pub(crate) name: String,
     /// The nodes to read it in part for (decision `partial-reads`), or
@@ -97,6 +100,9 @@ pub(crate) struct Batch {
     pieces: Vec<Piece>,
     /// The names to decode with; with the first batch only.
     names: Option<NameTable>,
+    /// The version of each document of the read; with the first batch
+    /// only.
+    versions: Vec<u64>,
     /// The read to ask for the next batch, when documents are left.
     more: Option<u64>,
     /// How many documents the read is of.
@@ -244,6 +250,7 @@ pub(crate) async fn start(
     wants: Vec<Want>,
 ) -> Result<Batch, EngineError> {
     let docs = wants.len();
+    let versions = wants.iter().map(|w| w.version).collect();
     let batch = scope == Scope::Auto && !ctx.doc_reads.held.get();
     let mut read = DocRead {
         snapshot,
@@ -275,6 +282,7 @@ pub(crate) async fn start(
     Ok(Batch {
         pieces,
         names: Some(names),
+        versions,
         more,
         docs,
     })
@@ -299,6 +307,7 @@ async fn next(ctx: &Ctx, id: u64) -> Result<Batch, EngineError> {
     Ok(Batch {
         pieces,
         names: None,
+        versions: Vec::new(),
         more,
         docs,
     })
@@ -329,13 +338,22 @@ impl Drop for Open<'_> {
 ///
 /// # Errors
 /// Storage errors, and a damaged document.
-pub(crate) fn finish(worker: &Worker, first: Batch) -> Result<Vec<StoredDocument>, EngineError> {
-    each(worker, first, |chunks, names| chunks.decode(names))
+pub(crate) fn finish(
+    worker: &Worker,
+    mut first: Batch,
+) -> Result<Vec<StoredDocument>, EngineError> {
+    let versions = std::mem::take(&mut first.versions);
+    let docs = each(worker, first, |chunks, names| chunks.decode(names))?;
+    Ok(docs
+        .into_iter()
+        .zip(versions)
+        .map(|(doc, version)| doc.with_version(version))
+        .collect())
 }
 
 /// As [`finish`], without decoding: the chunks of each document, and the
 /// names to decode them with, for a caller that decodes each document
-/// when it needs it ([`crate::pieces`]).
+/// when it needs it ([`crate::pieces`]) and tells it its version.
 ///
 /// # Errors
 /// Storage errors.
@@ -507,6 +525,7 @@ mod tests {
         ids.iter()
             .map(|&id| Want {
                 id,
+                version: id,
                 name: format!("document {id}"),
                 part: None,
             })

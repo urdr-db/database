@@ -38,6 +38,12 @@ containers that start the server unattended. Chosen over upgrading on
 every start, which gives a surprise long start with no chance to back up
 first. `urdr upgrade --check` reports without changing anything.
 
+**Older backups.** A backup is a database folder in the format of the
+build that made it. Restoring one brings the restored copy up to date with
+the same steps, and leaves the backup as it is (added with the first step,
+decision `document-versions`). This is no upgrade on start: someone asked
+for this copy, and what it was made from is still there.
+
 **Compatibility test.** `testdata/format/` keeps databases folders written
 by earlier builds, never changed; `crates/urdr-engine/tests/format_upgrade.rs`
-opens each with the current build (ARCHITECTURE.md invariant 3).
+upgrades and opens each with the current build (ARCHITECTURE.md invariant 3).

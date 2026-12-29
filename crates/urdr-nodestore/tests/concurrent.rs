@@ -230,7 +230,7 @@ impl World {
             urdr_xml_parse::parse_to_events(xml(&paragraphs).as_bytes(), Default::default())
                 .unwrap();
         self.store
-            .store_version(txn, &doc, id, &events, &kept)
+            .store_version(txn, &doc, id, id, &events, &kept)
             .await?;
         Ok(())
     }

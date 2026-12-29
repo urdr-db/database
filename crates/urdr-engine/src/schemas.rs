@@ -268,8 +268,8 @@ impl<'a> Sources<'a> {
     /// or may not be read.
     fn stamp(&self, path: &str) -> Option<u64> {
         let (database, doc_path) = split(path)?;
-        let (incarnation, id) = self.resources.stamp(self.user, database, doc_path).ok()?;
-        Some(crate::schema_cache::print_stamp(incarnation, id))
+        let (incarnation, version) = self.resources.stamp(self.user, database, doc_path).ok()?;
+        Some(crate::schema_cache::print_stamp(incarnation, version))
     }
 
     /// The fingerprints kept since [`Sources::fingerprinting`].

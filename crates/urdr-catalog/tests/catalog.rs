@@ -1159,8 +1159,8 @@ fn long_repeated_values_and_deep_nodes_fit_in_index_entries() {
     .unwrap();
 }
 
-/// An update (U-04) stores a new version: kept nodes keep their labels,
-/// the version token changes, and the path and value indexes hold the new
+/// An update (U-04) stores a new version: the document keeps its ID and
+/// kept nodes their labels, its version changes, and the path and value indexes hold the new
 /// content and nothing of the old. A stale version is refused.
 #[test]
 fn new_versions_replace_content_and_index_entries() {
@@ -1205,13 +1205,16 @@ fn new_versions_replace_content_and_index_entries() {
             .await
             .unwrap();
         t.commit().await.unwrap();
-        assert_ne!(info.id, first.id);
+        assert_eq!((first.id, first.version), (old.doc_id(), old.version()));
+        assert_eq!(info.id, first.id);
+        assert!(info.version > first.version);
         assert_eq!(info.created, first.created);
         let s = db.snapshot();
         let entry = cat.document(&s, "c", "d").await.unwrap().unwrap();
         assert_eq!(entry, info);
         let new = cat.read_xml(&s, "c", "d").await.unwrap().unwrap();
         assert_eq!(new.events(), events);
+        assert_eq!((new.doc_id(), new.version()), (info.id, info.version));
         let paths = |name: &str| {
             let (cat, s) = (&cat, &s);
             let steps = step(name);

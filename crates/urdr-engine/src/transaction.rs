@@ -186,7 +186,7 @@ impl Transaction {
                 .resources
                 .document_in(&self.user, self.scope(), &self.database, path)?;
         let text = doc.to_xml();
-        Ok((text.into_bytes().into(), Version::of_id(doc.doc_id())))
+        Ok((text.into_bytes().into(), Version::of(doc.version())))
     }
 
     /// An XML document as the transaction sees it.

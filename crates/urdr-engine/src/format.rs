@@ -35,7 +35,10 @@ use crate::{BackupInfo, names};
 /// Version 1 is the format of every database made before databases
 /// recorded a version; such a database is taken to be version 1 and gets
 /// the record when it is next opened.
-pub const DATA_FORMAT_VERSION: u32 = 1;
+///
+/// Version 2 gives every document of the catalog a version number of its
+/// own beside its ID (decision `document-versions`).
+pub const DATA_FORMAT_VERSION: u32 = 2;
 
 /// The versioned tree holding the version, under [`VERSION_KEY`], as a
 /// 4-byte little-endian number.
@@ -71,9 +74,31 @@ impl std::fmt::Debug for UpgradeStep {
     }
 }
 
-/// The steps from each older version to the next. Empty while
-/// [`DATA_FORMAT_VERSION`] is 1.
-pub const STEPS: &[UpgradeStep] = &[];
+/// The steps from each older version to the next.
+pub const STEPS: &[UpgradeStep] = &[UpgradeStep {
+    from: 1,
+    map: add_document_versions,
+}];
+
+/// From 1 to 2: each document entry of the catalog gets its version. What
+/// told one content of a document from another was its ID, so that is the
+/// version, and the version tokens clients hold stay good.
+fn add_document_versions(
+    tree: &str,
+    key: &[u8],
+    mut value: Vec<u8>,
+) -> Result<Option<Vec<u8>>, String> {
+    if tree == "catalog" && key.first() == Some(&b'D') {
+        if value.len() != 33 {
+            return Err(format!(
+                "a document entry has {} bytes in place of 33",
+                value.len()
+            ));
+        }
+        value.extend_from_within(..8);
+    }
+    Ok(Some(value))
+}
 
 /// What an upgrade did, or with `check` would do, to one database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,16 +273,7 @@ fn upgrade_one(
     if from == plan.current {
         return Ok(report);
     }
-    // Every step must exist before anything changes.
-    let steps = (from..plan.current)
-        .map(|v| {
-            plan.steps.iter().find(|s| s.from == v).ok_or_else(|| {
-                format_error(format!(
-                    "this build cannot upgrade data format {v}; upgrade with an earlier Urdr first"
-                ))
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let steps = steps_between(from, plan.current, plan.steps)?;
     if plan.check {
         report.to = plan.current;
         return Ok(report);
@@ -272,46 +288,96 @@ fn upgrade_one(
         report.backup = Some(made);
     }
     for step in steps {
-        let to = step.from + 1;
-        let target = dir.join(COMPACT_DIR);
-        remove_copy(dir)?;
-        std::fs::create_dir(&target).map_err(|e| io_error("create", &target, &e))?;
-        let mut map = |tree: &str, key: &[u8], value: Vec<u8>| {
-            if tree == FORMAT_TREE && key == VERSION_KEY {
-                return Ok(Some(to.to_le_bytes().to_vec()));
-            }
-            (step.map)(tree, key, value).map_err(|m| {
-                TxnError::Corrupt(format!(
-                    "upgrading from data format {}: {tree}: {m}",
-                    step.from
-                ))
-            })
-        };
-        let copied = block_on(db.compact_into_mapped(
-            fs,
-            &target,
-            db_config(copy_pages(plan.cache_pages)),
-            &mut map,
-        ));
-        if let Err(e) = copied {
-            let _ = remove_copy(dir);
-            return Err(txn_err(dir, &e));
-        }
-        // Every file must be closed before the copy's files replace them.
-        drop(db);
-        db = open(fs, dir, plan.cache_pages)?;
-        let now = block_on(version_of(&db, dir))?;
-        if now != to {
-            return Err(storage_error(format!(
-                "database in {}: after the upgrade to data format {to} it records {now}",
-                dir.display()
-            )));
-        }
-        report.to = to;
+        db = run_step(fs, db, dir, step, plan.cache_pages)?;
+        report.to = step.from + 1;
     }
     // A checkpoint shortens recovery at the next open.
     let _ = block_on(db.checkpoint());
     Ok(report)
+}
+
+/// The steps from version `from` to version `to`, all of which must exist
+/// before anything changes.
+fn steps_between(
+    from: u32,
+    to: u32,
+    steps: &[UpgradeStep],
+) -> Result<Vec<&UpgradeStep>, EngineError> {
+    (from..to)
+        .map(|v| {
+            steps.iter().find(|s| s.from == v).ok_or_else(|| {
+                format_error(format!(
+                    "this build cannot upgrade data format {v}; upgrade with an earlier Urdr first"
+                ))
+            })
+        })
+        .collect()
+}
+
+/// Brings the copy of a backup in `dir`, which nobody has open, to this
+/// build's version: a backup made before an upgrade is restored as the
+/// upgrade would have left its database. The backup itself stays as it is.
+/// A copy of a newer version is left for opening it to refuse. `room`
+/// checks that the disk has room for the copy each step makes.
+pub(crate) fn upgrade_restored(
+    fs: &PoolFs,
+    dir: &Path,
+    cache_pages: usize,
+    room: impl Fn() -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    let mut db = open(fs, dir, cache_pages)?;
+    let from = block_on(version_of(&db, dir))?;
+    if from >= DATA_FORMAT_VERSION {
+        return Ok(());
+    }
+    for step in steps_between(from, DATA_FORMAT_VERSION, STEPS)? {
+        room()?;
+        db = run_step(fs, db, dir, step, cache_pages)?;
+    }
+    Ok(())
+}
+
+/// Runs `step` on `db`, the database in `dir`, as a compaction whose copy
+/// takes the database's place; returns the database, opened again.
+fn run_step(
+    fs: &PoolFs,
+    db: Database<PoolFs>,
+    dir: &Path,
+    step: &UpgradeStep,
+    cache_pages: usize,
+) -> Result<Database<PoolFs>, EngineError> {
+    let to = step.from + 1;
+    let target = dir.join(COMPACT_DIR);
+    remove_copy(dir)?;
+    std::fs::create_dir(&target).map_err(|e| io_error("create", &target, &e))?;
+    let mut map = |tree: &str, key: &[u8], value: Vec<u8>| {
+        if tree == FORMAT_TREE && key == VERSION_KEY {
+            return Ok(Some(to.to_le_bytes().to_vec()));
+        }
+        (step.map)(tree, key, value).map_err(|m| {
+            TxnError::Corrupt(format!(
+                "upgrading from data format {}: {tree}: {m}",
+                step.from
+            ))
+        })
+    };
+    let copied =
+        block_on(db.compact_into_mapped(fs, &target, db_config(copy_pages(cache_pages)), &mut map));
+    if let Err(e) = copied {
+        let _ = remove_copy(dir);
+        return Err(txn_err(dir, &e));
+    }
+    // Every file must be closed before the copy's files replace them.
+    drop(db);
+    let db = open(fs, dir, cache_pages)?;
+    let now = block_on(version_of(&db, dir))?;
+    if now != to {
+        return Err(storage_error(format!(
+            "database in {}: after the upgrade to data format {to} it records {now}",
+            dir.display()
+        )));
+    }
+    Ok(db)
 }
 
 #[cfg(test)]
@@ -329,6 +395,20 @@ mod tests {
         let new = check(4, 3, dir).unwrap_err();
         assert_eq!(new.code, ErrorCode::STOR0002);
         assert!(new.message.contains("newer"), "{}", new.message);
+    }
+
+    #[test]
+    fn a_document_entry_gets_its_id_as_its_version() {
+        let mut entry: Vec<u8> = (1..=33).collect();
+        let got = add_document_versions("catalog", b"D\x01name", entry.clone()).unwrap();
+        entry.extend(1..=8);
+        assert_eq!(got.unwrap(), entry);
+        // Anything else stays as it is.
+        for (tree, key) in [("catalog", &b"Cname"[..]), ("other", b"D")] {
+            let got = add_document_versions(tree, key, vec![1, 2]).unwrap();
+            assert_eq!(got.unwrap(), [1, 2]);
+        }
+        assert!(add_document_versions("catalog", b"D", vec![0; 41]).is_err());
     }
 
     #[test]
