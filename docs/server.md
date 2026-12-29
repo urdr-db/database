@@ -45,7 +45,7 @@ For tests and local use, `urdr init --self-signed` writes `urdr-data/tls/server.
 
 ## Docker
 
-Each release pushes an image to `ghcr.io/urdr-db/urdr` (decision 73). It holds only the static `urdr` binary and the Urðr Studio release named in `studio.lock` on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. The image is private: log in first with a GitHub account that has access (`docker login ghcr.io`), or build it yourself as shown at the end of this section. The quickest start is the compose file in the repository, which does all of this and opens Studio on this machine only (`docs/studio/running.md`). By hand, initialise the volume once, then start the server:
+Each release pushes an image to `ghcr.io/urdr-db/urdr` (decision 73). It holds only the static `urdr` binary and the Urðr Studio release named in `studio.lock` on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. The quickest start is the compose file in the repository, which does all of this and opens Studio on this machine only (`docs/studio/running.md`). By hand, initialise the volume once, then start the server:
 
 ```sh
 docker volume create urdr-data

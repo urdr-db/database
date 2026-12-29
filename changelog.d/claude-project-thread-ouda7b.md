@@ -1,1 +1,1 @@
-- `docs`: the notes, the guide and the compose file say that the Docker image is private, and how to build it from a release.
+- `docs`: `docs/server.md` shows how to build the Docker image from a release's Linux binary, without a Rust toolchain.
