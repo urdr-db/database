@@ -66,7 +66,7 @@ use urdr_io::Fs;
 use urdr_storage_api::{
     Lsn, PAGE_SIZE, PageBuf, PageId, PageType, Result, StorageBackend, StorageError,
 };
-use urdr_storage_page::node::{Node, NodeError, NodeRef};
+use urdr_storage_page::node::{MAX_ENTRY, Node, NodeError, NodeRef};
 use urdr_wal::{RecordKind, Recovered, Wal};
 
 pub use crate::bulk::{BulkLoad, FILL_PERCENT};
@@ -133,6 +133,17 @@ fn split_point(node: &NodeRef<'_>, key: &[u8], last_put: Option<&[u8]>) -> usize
         return i.clamp(1, n - 1);
     }
     n / 2
+}
+
+/// Whether a page takes an entry of the largest size under `key`.
+///
+/// A put that found its page full waits before it splits it, and another
+/// task may split the page, or delete from it, meanwhile. The page that
+/// covers the key may then hold one entry or none. Such a page always has
+/// room, so there is nothing left to split; if it has none, it is damaged.
+fn has_room(node: &NodeRef<'_>, key: &[u8]) -> bool {
+    let value = [0; MAX_ENTRY];
+    node.fits(key, &value[key.len().min(MAX_ENTRY)..]).is_ok()
 }
 
 /// How many leaves [`Trees`] remembers the last put key of. It forgets all
@@ -1252,7 +1263,11 @@ impl BTree {
             return Ok(Split::Retry);
         }
         if pn.len() < 2 {
-            return Err(corrupt(format!("{p} is full with fewer than two entries")));
+            return if has_room(&pn, key) {
+                Ok(Split::Done)
+            } else {
+                Err(corrupt(format!("{p} is full with fewer than two entries")))
+            };
         }
         // Build the next state of all three pages on copies.
         let mut left = copy_of(gp.bytes());
@@ -1337,7 +1352,11 @@ impl BTree {
             return Ok(Split::Retry);
         }
         if rn.len() < 2 {
-            return Err(corrupt("the root is full with fewer than two entries"));
+            return if has_room(&rn, key) {
+                Ok(Split::Done)
+            } else {
+                Err(corrupt("the root is full with fewer than two entries"))
+            };
         }
         let at = split_point(&rn, key, None);
         let mut left = copy_of(root.bytes());
@@ -1624,4 +1643,95 @@ pub async fn recover<B: StorageBackend>(backend: &B, recovered: &Recovered) -> R
         }
     }
     backend.sync().await
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+    use std::path::Path;
+
+    use urdr_sim::{Sim, SimFs};
+    use urdr_storage_page::PageStore;
+    use urdr_wal::WalConfig;
+
+    use super::*;
+    use crate::BufferConfig;
+
+    async fn trees(fs: &SimFs) -> Trees<PageStore<SimFs>, SimFs> {
+        let id = *b"btree-unit-test!";
+        let config = WalConfig {
+            segment_size: 1024 * 1024,
+        };
+        let wal = Rc::new(
+            Wal::create(fs.clone(), Path::new("/db/wal"), id, config)
+                .await
+                .unwrap(),
+        );
+        let store = PageStore::create_with_wal(fs, Path::new("/db/data"), id, Rc::clone(&wal))
+            .await
+            .unwrap();
+        let config = BufferConfig {
+            capacity: 64,
+            max_pages: 1 << 16,
+        };
+        let bm = BufferManager::new(store, Rc::clone(&wal), config).unwrap();
+        let redo = wal.end_lsn();
+        Trees::new(bm, wal, redo)
+    }
+
+    /// Two tasks find the same leaf full, and the second comes to split it
+    /// after the first did. Keys arriving in order cut a leaf near its end,
+    /// so the half that takes the second task's key holds one entry then.
+    /// (`urdr-nodestore/tests/concurrent.rs` found this with three writers.)
+    #[test]
+    fn a_split_after_another_tasks_split_leaves_a_page_with_room_alone() {
+        let sim = Sim::new(1);
+        let h = sim.handle();
+        let fs = sim.fs();
+        h.block_on(async move {
+            let t = trees(&fs).await;
+            let tree = BTree::create(&t).await.unwrap();
+            let value = [7u8; 900];
+            // The root itself, then a leaf below it.
+            let mut n = 0u32;
+            for _ in 0..2 {
+                loop {
+                    let key = n.to_be_bytes();
+                    let leaf = tree.walk(&t, &key, 0, |_| ()).await.unwrap();
+                    let page = *leaf.path.last().unwrap();
+                    let full = t
+                        .buffers()
+                        .read(page, |b| {
+                            let node = NodeRef::from_bytes(b).unwrap();
+                            node.fits(&key, &value) == Err(NodeError::Full)
+                        })
+                        .await
+                        .unwrap();
+                    if full {
+                        break;
+                    }
+                    tree.put(&t, &key, &value).await.unwrap();
+                    n += 1;
+                }
+                // Both tasks found the leaf full, for the next two keys.
+                tree.split(&t, &n.to_be_bytes(), 0).await.unwrap();
+                tree.split(&t, &(n + 1).to_be_bytes(), 0).await.unwrap();
+                for _ in 0..2 {
+                    tree.put(&t, &n.to_be_bytes(), &value).await.unwrap();
+                    n += 1;
+                }
+            }
+            let mut found = 0u32;
+            tree.scan(&t, &[], |k, v| {
+                assert_eq!((k, v), (&found.to_be_bytes()[..], &value[..]));
+                found += 1;
+                true
+            })
+            .await
+            .unwrap();
+            assert_eq!(found, n);
+        })
+        .unwrap();
+    }
 }

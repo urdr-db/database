@@ -299,6 +299,26 @@ stays in front of the node it preceded, or at the end.
 
 - Edits that rewrite, split and merge single chunks instead of the whole
   document.
-- The XML conformance suite round trip, the comparison with P1-01's
-  in-memory tree, the concurrent simulation suite, and the 1 GB bulk-load
-  benchmark.
+- Attribute types a DTD declares. The parser reports an attribute declared
+  `ID`, `IDREF` or `IDREFS`, but its record does not keep the type, so
+  after a document is stored only `xml:id` counts as an ID for `fn:id`.
+
+## Tests
+
+- `tests/slice1.rs`, `tests/scan.rs`, `tests/partial.rs` and the tests
+  beside them: random documents, damaged records, partial reads and scans.
+- `tests/versions.rs`: random edits stored as new versions, and a crash
+  suite (U-03).
+- `tests/xmlconf.rs`: every document of the W3C XML conformance suite the
+  parser accepts (about 1,960) is stored and read back: the same parser
+  events, the same text as the serializer writes, and node by node the
+  same tree as `parse_tree` builds in memory. An unchanged second version
+  must keep every label. `scripts/fetch-xmlconf.sh` fetches
+  the suite; without it the test is skipped, as the parser's own
+  conformance test is.
+- `tests/concurrent.rs`: in the simulator, three writers store, replace,
+  edit, delete and roll back documents while readers hold old snapshots
+  and garbage collection and checkpoints run beside them, then the machine
+  crashes. A reader must always see a whole document, the one its snapshot
+  promised.
+- The 1 GB bulk load is measured by `urdr-storebench`.

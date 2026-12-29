@@ -410,6 +410,14 @@ impl SimHandle {
                     return Ok(false);
                 }
             }
+            // Timers whose time has come fire even while a task is ready:
+            // a task that keeps yielding until another one's disk
+            // operation is done would otherwise run for ever, since the
+            // clock moves on but the operation never ends.
+            let now = self.shared.inner.borrow().now;
+            if self.next_timer().is_some_and(|at| at <= now) {
+                self.fire_timers(now);
+            }
             if let Some(id) = self.pick_ready() {
                 match &mut root {
                     Some((root_id, poll)) if *root_id == id => {
@@ -422,9 +430,8 @@ impl SimHandle {
                 continue;
             }
             // Nothing ready: move the clock to the next timer.
-            let next = self.shared.inner.borrow().timers.keys().next().copied();
-            match next {
-                Some((at, _)) => {
+            match self.next_timer() {
+                Some(at) => {
                     if let Some(d) = deadline {
                         if at > d {
                             self.shared.inner.borrow_mut().now = d;
@@ -450,6 +457,12 @@ impl SimHandle {
                 }
             }
         }
+    }
+
+    /// When the next timer is due.
+    fn next_timer(&self) -> Option<u64> {
+        let inner = self.shared.inner.borrow();
+        inner.timers.keys().next().map(|(at, _)| *at)
     }
 
     fn pick_ready(&self) -> Option<TaskId> {
@@ -757,6 +770,32 @@ mod tests {
             })
             .unwrap();
         assert_eq!(v, 3);
+    }
+
+    /// A task that yields until another one has slept must not keep the
+    /// clock from reaching the end of that sleep.
+    #[test]
+    fn a_yielding_task_does_not_hold_up_timers() {
+        let h = handle(4);
+        let slept = Rc::new(std::cell::Cell::new(false));
+        let (h2, done) = (h.clone(), Rc::clone(&slept));
+        h.spawn(async move {
+            h2.sleep(Duration::from_micros(50)).await;
+            done.set(true);
+        });
+        let h2 = h.clone();
+        let turns = h
+            .block_on(async move {
+                let mut turns = 0;
+                while !slept.get() && turns < 100_000 {
+                    h2.yield_now().await;
+                    turns += 1;
+                }
+                turns
+            })
+            .unwrap();
+        assert!(turns < 100_000);
+        assert!(h.now().as_nanos() >= 50_000);
     }
 
     #[test]

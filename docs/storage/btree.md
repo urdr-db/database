@@ -92,6 +92,14 @@ has no room for the separator, the parent is split first and the split is
 tried again. A split that finds the tree changed frees its new page and
 retries.
 
+A put that found its leaf full lets go of it before it splits it, so
+another task may split the leaf, or delete from it, first. The leaf that
+covers the key may then hold a single entry or none, and has room (an
+entry is at most an eighth of a page). The split leaves such a leaf alone
+and the put goes on. It used to report the leaf as damaged, which failed
+the write though nothing was wrong; `urdr-nodestore/tests/concurrent.rs`
+found it.
+
 ## Deletes
 
 A delete removes the key from its leaf. If the leaf becomes empty and its

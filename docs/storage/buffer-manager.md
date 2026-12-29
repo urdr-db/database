@@ -59,6 +59,12 @@ page is evicted. That is what makes optimistic reads work.
   zeroed. `free(id)` drops the page from the cache without writing it back
   and frees it in the backend.
 
+A task that follows an old pointer in a tree may load a page while another
+task frees it, or gets its ID for a new page. Both `free` and `allocate`
+wait for such a load to end. `allocate` then drops what was loaded: the
+old page, which can still come from the disk when a write of it was under
+way as it was freed. Before, both failed instead.
+
 ## The checked mark
 
 Whoever reads a page usually checks its contents before trusting them. For
@@ -198,7 +204,9 @@ the redo LSN are written again, until there are none.
     must hold them too. A third of the reads use the checked mark: a page
     that carries it must hold a version some task checked and marked, never
     one written since, and a writer must find the mark gone after its
-    change. Plain `cargo test` runs 100 seeds per cache size.
+    change. Plain `cargo test` runs 100 seeds per cache size. Another run
+    adds three readers that use any page ID there may be, as a task does
+    that follows an old pointer.
 
 ## Hit-path benchmark
 

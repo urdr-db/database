@@ -7,7 +7,7 @@
 | Piece | Type | What it does |
 | --- | --- | --- |
 | Scheduler | `SimHandle` | Single-threaded async executor. When several tasks are ready, the seed picks the next one. `spawn`, `block_on`, `run_for`, `sleep`, `yield_now`. |
-| Clock | `SimInstant` | Simulated nanoseconds. Moves a little after every poll and jumps to the next timer when all tasks wait. |
+| Clock | `SimInstant` | Simulated nanoseconds. Moves a little after every poll and jumps to the next timer when all tasks wait. A timer that is due fires even while other tasks are ready, so a task that yields in a loop cannot hold up the disk. |
 | Disk | `SimDisk`, `FaultConfig` | Files with a volatile cache, `sync` and directory durability. Injects lost writes, torn writes, reordered persistence, sync errors and full disk. |
 | File system | `SimFs`, `SimFile` | The disk as `urdr_io::Fs` and `urdr_io::File`, so storage code runs on it unchanged. |
 | Sync primitives | `sync::{Mutex, Notify, oneshot}` | Deterministic, FIFO, `!Send`. |

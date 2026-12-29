@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use urdr_bufmgr::{BufferConfig, BufferManager, LogFlush, NoLog, held_latches};
-use urdr_sim::{Runner, Sim, SimFs};
+use urdr_sim::{Runner, Sim, SimFs, SimHandle};
 use urdr_storage_api::{
     Lsn, PAGE_SIZE, PageBuf, PageHeader, PageId, PageType, Result, StorageBackend, StorageError,
 };
@@ -801,7 +801,7 @@ async fn worker(
     model: Rc<RefCell<Model>>,
     shared: Rc<Vec<PageId>>,
     h: urdr_sim::SimHandle,
-    capacity: usize,
+    most: usize,
 ) -> std::result::Result<(), String> {
     let mut mine: Vec<PageId> = Vec::new();
     for _ in 0..OPS {
@@ -854,7 +854,7 @@ async fn worker(
         } else {
             bm.flush_all().await.map_err(|e| format!("flush: {e}"))?;
         }
-        if bm.resident() > capacity + TASKS as usize {
+        if bm.resident() > most {
             return Err(format!("{} pages resident", bm.resident()));
         }
         if h.random_below(4) == 0 {
@@ -864,7 +864,36 @@ async fn worker(
     Ok(())
 }
 
+/// Reads pages by any ID there may be, as a task does that follows an old
+/// pointer in a tree: the page may be freed or allocated anew meanwhile.
+async fn stale_reader(
+    bm: Rc<BufferManager<PageStore<SimFs>>>,
+    h: SimHandle,
+    done: Rc<Cell<bool>>,
+) -> std::result::Result<(), String> {
+    while !done.get() {
+        let id = PageId(1 + h.random_below(4 * SHARED));
+        match bm.read(id, |_| ()).await {
+            Ok(())
+            | Err(
+                StorageError::PageNotAllocated(_)
+                | StorageError::PageNotWritten(_)
+                | StorageError::ReservedPage(_)
+                | StorageError::PageOutOfRange(_),
+            ) => {}
+            Err(e) => return Err(format!("reading {id} by an old pointer: {e}")),
+        }
+        h.sleep(Duration::from_micros(h.random_below(20))).await;
+    }
+    Ok(())
+}
+
 fn sim_workload(sim: &mut Sim, capacity: usize) -> std::result::Result<(), String> {
+    workload(sim, capacity, 0)
+}
+
+/// Runs [`TASKS`] workers beside `stale` readers with old pointers.
+fn workload(sim: &mut Sim, capacity: usize, stale: usize) -> std::result::Result<(), String> {
     let h = sim.handle();
     h.set_no_await_check(held_latches);
     let fs = sim.fs();
@@ -917,12 +946,21 @@ fn sim_workload(sim: &mut Sim, capacity: usize) -> std::result::Result<(), Strin
                 Rc::clone(&model),
                 Rc::clone(&shared),
                 h.clone(),
-                capacity,
+                // Every task may bring in one page of its own at once.
+                capacity + TASKS as usize + stale,
             ))
         })
         .collect();
+    let done = Rc::new(Cell::new(false));
+    let readers: Vec<_> = (0..stale)
+        .map(|_| h.spawn(stale_reader(Rc::clone(&bm), h.clone(), Rc::clone(&done))))
+        .collect();
     for t in tasks {
         h.block_on(t).map_err(|e| e.to_string())??;
+    }
+    done.set(true);
+    for r in readers {
+        h.block_on(r).map_err(|e| e.to_string())??;
     }
     h.block_on({
         let (bm, model) = (Rc::clone(&bm), Rc::clone(&model));
@@ -987,6 +1025,18 @@ fn simulation_with_whole_data_set_cached() {
     Runner::new("bufmgr_sim_all")
         .runs(runs())
         .run(|sim| sim_workload(sim, 4096));
+}
+
+/// A page may be freed, or its ID allocated again, while a task that
+/// followed an old pointer to it is loading it.
+#[test]
+fn simulation_with_readers_that_follow_old_pointers() {
+    Runner::new("bufmgr_sim_old_pointers_8")
+        .runs(runs())
+        .run(|sim| workload(sim, 8, 3));
+    Runner::new("bufmgr_sim_old_pointers_64")
+        .runs(runs())
+        .run(|sim| workload(sim, 64, 3));
 }
 
 #[test]

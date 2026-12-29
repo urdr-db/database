@@ -329,16 +329,21 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
                     self.bump(|s| s.misses += 1);
                     return result;
                 }
-                LOADING => {
-                    self.wait_while(id, || state_of(state.load(Ordering::Acquire)) == LOADING)
-                        .await;
-                }
+                LOADING => self.loaded(id).await?,
                 _ => {
                     self.bump(|s| s.hits += 1);
                     return Ok(());
                 }
             }
         }
+    }
+
+    /// Waits until no task is loading page `id`.
+    async fn loaded(&self, id: PageId) -> Result<()> {
+        let state = self.state(id)?;
+        self.wait_while(id, || state_of(state.load(Ordering::Acquire)) == LOADING)
+            .await;
+        Ok(())
     }
 
     async fn load(&self, id: PageId) -> Result<()> {
@@ -734,7 +739,16 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
         self.make_room().await?;
         let id = self.backend.allocate_page().await?;
         let state = self.state(id)?;
-        let w = state.load(Ordering::Acquire);
+        // A task that followed an old pointer may be loading the page this
+        // ID named before. Its load mostly fails, since the new page was
+        // never written; it gets the old page when a write of that one was
+        // still under way. Nobody needs the old page: it goes.
+        self.loaded(id).await?;
+        let mut w = state.load(Ordering::Acquire);
+        if matches!(state_of(w), UNLOCKED | MARKED) {
+            self.evict(id, w)?;
+            w = state.load(Ordering::Acquire);
+        }
         if state_of(w) != EVICTED {
             return Err(StorageError::Io(std::io::Error::other(format!(
                 "backend allocated {id}, which is still cached"
@@ -753,9 +767,11 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
     }
 
     /// Frees page `id`: drops it from the cache without writing it back and
-    /// frees it in the backend. The page must not be latched.
+    /// frees it in the backend. The page must not be latched. A load of the
+    /// page by another task is waited for.
     pub async fn free(&self, id: PageId) -> Result<()> {
         let state = self.state(id)?;
+        self.loaded(id).await?;
         let w = state.load(Ordering::Acquire);
         match state_of(w) {
             EVICTED => {}
@@ -765,7 +781,7 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
             }
             _ => {
                 return Err(StorageError::Io(std::io::Error::other(format!(
-                    "{id} is latched or loading and cannot be freed"
+                    "{id} is latched and cannot be freed"
                 ))));
             }
         }

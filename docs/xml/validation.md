@@ -660,9 +660,11 @@ through the caller's `EntityResolver` (invariant 16). When part of the
 DTD was not read, `DocumentType::complete` is `false` and validation
 fails with an error that says so.
 
-Attributes declared `ID`, `IDREF` and `IDREFS` already reach `fn:id`
-and `fn:idref` through the parser's `AttributeType`, with or without
-validation.
+In a document parsed for the query (`fn:parse-xml`, a file or a web
+address), attributes declared `ID`, `IDREF` and `IDREFS` already reach
+`fn:id` and `fn:idref` through the parser's `AttributeType`, with or
+without validation. A stored document does not keep these types yet, so
+there only `xml:id` counts (`docs/storage/nodestore.md`, "Not yet").
 
 `urdr-xml-validate/tests/dtd_conformance.rs` runs the `valid` and
 `invalid` tests of the XML conformance suite (`docs/testing/dtd.md`):
