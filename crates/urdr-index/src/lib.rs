@@ -16,6 +16,7 @@
 //! the node store. `docs/storage/indexes.md` describes the layout.
 #![forbid(unsafe_code)]
 
+pub mod check;
 mod path;
 pub mod pipeline;
 mod range;
@@ -24,14 +25,14 @@ mod value;
 
 pub use path::{
     IndexError, NameTest, NodeTest, PathEntries, PathId, PathIndex, PathStep, PathTable, Posting,
-    Result, Step, StepAxis,
+    Result, Step, StepAxis, StoredPaths, path_tally,
 };
 pub use range::{
     EvaluatorFactory, KeyEvaluator, KeyField, KeyType, MAX_KEYS_PER_NODE, MAX_STRING_KEY,
     RangeBuild, RangeEntries, RangeIndex, RangeIndexDef, RangeIndexHandle, RangeKeys, RangeParts,
-    RangeRebuild, RangeWriter, SimpleKeyEvaluator,
+    RangeRebuild, RangeWriter, SimpleKeyEvaluator, StoredRanges,
 };
 pub use value::{
-    DocValues, HitValue, KeyForm, MAX_KEY_VALUE, REBUILD_MEMORY, ValueEntries, ValueHit,
-    ValueIndex, ValueRebuild,
+    DocValues, HitValue, KeyForm, MAX_KEY_VALUE, REBUILD_MEMORY, StoredValues, ValueEntries,
+    ValueHit, ValueIndex, ValueRebuild,
 };

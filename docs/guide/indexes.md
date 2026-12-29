@@ -184,6 +184,51 @@ The value index layout changed to version 4 on 22 Nov 2026 (#278), so a
 database made by an earlier build rebuilds its value index the first
 time it opens: about 60 s for the 1 GB dictionary.
 
+## Checking the indexes
+
+An index that said something else than your documents would give wrong
+answers without an error, like a book whose index names the wrong pages.
+Urdr changes an index together with the document it describes, so that
+should never happen. To make sure, for example after a disk failed or when
+an answer looks wrong, ask Urdr to compare them:
+
+```sh
+URDR_PASSWORD=... urdr check --ca server.crt library
+# checked library: 5 documents, 17868805 index entries in 4.9 s: no problems
+```
+
+`\check library` in the shell does the same, as do `check_indexes` and
+`checkIndexes` in the clients. It reads the whole database, changes
+nothing, and needs `manage` on it. Queries and changes go on meanwhile; the
+check covers the database as it was when it began. Indexes that wait to be
+built after an import are named instead of checked, because queries do not
+use them yet.
+
+If something does not match, there is a line for each index and document:
+
+```
+full-text index entries, letters/0412.xml: 311 entries stored, 312 expected
+```
+
+Please [report it](https://github.com/urdr-db/database/issues): it is a bug
+in Urdr or a sign of a failing disk. Then build the index again:
+
+| Index | How |
+| --- | --- |
+| Value index | Switch it off and on: `\value-index DB COLLECTION off`, then `on` |
+| Range or full-text index | Drop it and declare it again; `\indexes DB` shows its definition |
+| Path index | [Export](backups.md#exporting-as-plain-files) the database and import it into a new one |
+
+A line that starts with `document` says that the document itself cannot be
+read. Restore it from a [backup](backups.md). A line without a document
+names entries that no document has any more; the same steps remove them,
+or, when the index is gone too, exporting and importing the database.
+
+A range index is also reported when its key gives another value each time
+it is worked out, for example because it asks for today's date. Such an
+index cannot answer queries rightly: declare it with a key that depends on
+the document only.
+
 ## Bulk imports: building the value index at the end
 
 Keeping the value index up to date for every stored document is the

@@ -48,9 +48,11 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * `BackupTransfer`, which copy a backup's files to a client and back
  * (decision `backup-transfer`); minor 20 added the server's health to
  * `Metrics`: disks, memory, and each database's log and whether it takes
- * changes (decision `server-metrics`).
+ * changes (decision `server-metrics`); minor 21 added `CheckIndexes` and
+ * `IndexesChecked`, which compare a database's indexes with its documents
+ * (decision `index-check`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 20 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 21 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -174,6 +176,14 @@ export const LIST_IN_TRANSACTION_MINOR = 18;
  */
 export const BACKUP_TRANSFER_MINOR = 19;
 
+/**
+ * The first minor version of major 1 whose servers know `CheckIndexes`:
+ * comparing a database's indexes with its documents (decision
+ * `index-check`). An older server ends the connection over a frame type it
+ * does not know.
+ */
+export const CHECK_INDEXES_MINOR = 21;
+
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {
   [v1.FrameType.HELLO]: v1.HelloSchema,
@@ -247,6 +257,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.LIMITS_STATE]: v1.LimitsStateSchema,
   [v1.FrameType.TRANSFER_BACKUP]: v1.TransferBackupSchema,
   [v1.FrameType.BACKUP_TRANSFER]: v1.BackupTransferSchema,
+  [v1.FrameType.CHECK_INDEXES]: v1.CheckIndexesSchema,
+  [v1.FrameType.INDEXES_CHECKED]: v1.IndexesCheckedSchema,
   [v1.FrameType.DESCRIBE_SCHEMA]: v1.DescribeSchemaSchema,
   [v1.FrameType.SCHEMA_OUTLINE]: v1.SchemaOutlineSchema,
   [v1.FrameType.CREATE_TOKEN]: v1.CreateTokenSchema,

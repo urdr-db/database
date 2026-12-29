@@ -82,10 +82,12 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// another server (decision `backup-transfer`). Minor 20 added the
 /// server's health to `Metrics`: `disks`, `memory_bytes`,
 /// `DatabaseSize.log_bytes` and `DatabaseSize.writable` (decision
-/// `server-metrics`).
+/// `server-metrics`). Minor 21 added `CheckIndexes` and `IndexesChecked`,
+/// which compare a database's indexes with its documents (decision
+/// `index-check`).
 pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion {
     major: 1,
-    minor: 20,
+    minor: 21,
 };
 
 /// The first minor version of major 1 whose servers honour
@@ -196,6 +198,11 @@ pub const LIST_IN_TRANSACTION_MINOR: u32 = 18;
 /// and `BackupTransfer` (decision `backup-transfer`). A client must not
 /// send it to an older server.
 pub const BACKUP_TRANSFER_MINOR: u32 = 19;
+
+/// The first minor version of major 1 whose servers know `CheckIndexes`
+/// and `IndexesChecked` (decision `index-check`). A client must not send
+/// it to an older server.
+pub const CHECK_INDEXES_MINOR: u32 = 21;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
@@ -346,6 +353,10 @@ pub enum Message {
     TransferBackup(v1::TransferBackup),
     /// `FRAME_TYPE_BACKUP_TRANSFER`
     BackupTransfer(v1::BackupTransfer),
+    /// `FRAME_TYPE_CHECK_INDEXES`
+    CheckIndexes(v1::CheckIndexes),
+    /// `FRAME_TYPE_INDEXES_CHECKED`
+    IndexesChecked(v1::IndexesChecked),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -443,6 +454,8 @@ impl Message {
             Message::LimitsState(_) => FrameType::LimitsState,
             Message::TransferBackup(_) => FrameType::TransferBackup,
             Message::BackupTransfer(_) => FrameType::BackupTransfer,
+            Message::CheckIndexes(_) => FrameType::CheckIndexes,
+            Message::IndexesChecked(_) => FrameType::IndexesChecked,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -533,6 +546,8 @@ impl Message {
             Message::LimitsState(m) => m.encode_raw(buf),
             Message::TransferBackup(m) => m.encode_raw(buf),
             Message::BackupTransfer(m) => m.encode_raw(buf),
+            Message::CheckIndexes(m) => m.encode_raw(buf),
+            Message::IndexesChecked(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -621,6 +636,8 @@ impl Message {
             Message::LimitsState(m) => m.encoded_len(),
             Message::TransferBackup(m) => m.encoded_len(),
             Message::BackupTransfer(m) => m.encoded_len(),
+            Message::CheckIndexes(m) => m.encoded_len(),
+            Message::IndexesChecked(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -823,6 +840,12 @@ impl Message {
             }
             FrameType::BackupTransfer => {
                 Message::BackupTransfer(v1::BackupTransfer::decode(payload).map_err(bad)?)
+            }
+            FrameType::CheckIndexes => {
+                Message::CheckIndexes(v1::CheckIndexes::decode(payload).map_err(bad)?)
+            }
+            FrameType::IndexesChecked => {
+                Message::IndexesChecked(v1::IndexesChecked::decode(payload).map_err(bad)?)
             }
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)

@@ -34,6 +34,7 @@ use urdr_nodestore::record::{Body, Record};
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::{Database, Rebuild, Snapshot, Txn, VTree, prefix_end};
 
+use crate::check::{Compared, Ordered, Records, Tally};
 use crate::path::{
     IndexError, LIST_BYTES, PathId, PathIndex, Posting, Result, Step, corrupt, fits, put_label,
     put_varint, varint,
@@ -1047,6 +1048,23 @@ impl<F: Fs + Clone> fmt::Debug for ValueIndex<F> {
 }
 
 impl<F: Fs + Clone> ValueIndex<F> {
+    /// The first `limit` records of the index with a key at or after
+    /// `from`, as stored, for a check ([`StoredValues`]).
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn stored(
+        &self,
+        snapshot: &Snapshot,
+        from: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        Ok(self
+            .entries
+            .range_limit(&self.db, snapshot, from, None, limit)
+            .await?)
+    }
+
     /// The value index of `db`, creating its tree on first use.
     pub async fn open(db: &Database<F>) -> Result<Self> {
         Ok(Self {
@@ -1611,6 +1629,66 @@ impl DocValues {
     /// [`PathTable::postings_of`]: crate::PathTable::postings_of
     pub fn of(doc: &StoredDocument, postings: Vec<(PathId, OrdPath)>) -> Result<Self> {
         entries_with(doc, postings).map(Self)
+    }
+
+    /// The entries counted for a check ([`crate::check`]).
+    ///
+    /// # Errors
+    /// None in practice: the entries were just made.
+    pub fn tally(&self) -> Result<Tally> {
+        let mut order = Ordered::default();
+        let mut t = Tally::default();
+        for (k, v) in &self.0 {
+            t.merge(tally_entry(&mut order, k, v)?);
+        }
+        Ok(t)
+    }
+}
+
+/// Counts the nodes of one entry: each with its path, the kind of entry,
+/// the folded value, its label, flags and exact value.
+fn tally_entry(order: &mut Ordered, k: &[u8], v: &[u8]) -> Result<Tally> {
+    let kind = *k.get(4).ok_or_else(|| corrupt("short value index key"))?;
+    let marker = match kind {
+        WRAPPER_MARKER => true,
+        VALUE_ENTRY | APART_ENTRY => false,
+        _ => return Err(corrupt("unknown kind of value index entry")),
+    };
+    let (folded, first) = if marker {
+        (Cow::Borrowed(&k[..0]), take_doc(&k[5..])?.1)
+    } else {
+        let (folded, _, first) = split_key(k)?;
+        (folded, first)
+    };
+    let list = &k[..k.len() - first.len()];
+    let mut t = Tally::default();
+    let mut sorted = true;
+    each_node(first, v, marker, |label, flags, exact| {
+        sorted &= order.goes_on(list, label.as_bytes());
+        t.add(&[&k[..5], &folded, label.as_bytes(), &[flags], exact]);
+    })?;
+    if sorted {
+        Ok(t)
+    } else {
+        Err(corrupt("nodes are out of order in a value index entry"))
+    }
+}
+
+/// Tallies the stored records of the value index ([`ValueIndex::stored`])
+/// for a check ([`crate::check`]): every record once, in key order.
+#[derive(Debug, Default)]
+pub struct StoredValues(Ordered);
+
+impl StoredValues {
+    /// Tallies the next records.
+    pub fn take(&mut self, records: &Records, into: &mut Compared) {
+        for (k, v) in records {
+            match (doc_of(k), tally_entry(&mut self.0, k, v)) {
+                (Ok(doc), Ok(t)) => into.found(0, doc, t),
+                (doc, Err(e)) => into.damage(0, doc.ok(), e.to_string()),
+                (Err(e), _) => into.damage(0, None, e.to_string()),
+            }
+        }
     }
 }
 

@@ -19,9 +19,10 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod check;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -39,6 +40,8 @@ use urdr_nodestore::{
 };
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, WallClock};
 use urdr_xml_parse::Event;
+
+pub use check::{CheckPiece, CheckedIndex, IndexCheck, IndexChecker, IndexProblem, IndexReport};
 
 /// What went wrong in the catalog.
 #[derive(Debug)]
@@ -685,7 +688,10 @@ impl<F: Fs + Clone> Catalog<F> {
         // In ID order, as a build takes them, so the postings go straight
         // into packed records.
         let mut docs = self.documents(&s, &coll.name).await?;
-        docs.retain(|d| d.kind == DocumentKind::Xml);
+        // A document that waits for its entries gets them, in this index
+        // too, when its turn comes ([`index_pending`](Self::index_pending)).
+        let waiting = self.pending_in(&s, coll.id).await?;
+        docs.retain(|d| d.kind == DocumentKind::Xml && !waiting.contains(&d.id));
         docs.sort_unstable_by_key(|d| d.id);
         // Read after the snapshot, so it has every name its documents use;
         // the build's helper threads decode the documents with it.
@@ -926,7 +932,9 @@ impl<F: Fs + Clone> Catalog<F> {
         // In ID order, as a build takes them; the build writes the entries
         // in key order at the end.
         let mut docs = self.documents(&s, &coll.name).await?;
-        docs.retain(|d| d.kind == DocumentKind::Xml);
+        // As in `build_fulltext`.
+        let waiting = self.pending_in(&s, coll.id).await?;
+        docs.retain(|d| d.kind == DocumentKind::Xml && !waiting.contains(&d.id));
         docs.sort_unstable_by_key(|d| d.id);
         let mut build = self.ranges.build(&h, REBUILD_MEMORY).await?;
         for d in docs {
@@ -1725,6 +1733,23 @@ impl<F: Fs + Clone> Catalog<F> {
             .prefix(&self.db, snapshot, &prefix)
             .await?
             .is_empty())
+    }
+
+    /// The documents of collection `coll` that wait for their full-text
+    /// and range entries.
+    pub(crate) async fn pending_in(&self, snapshot: &Snapshot, coll: u64) -> Result<HashSet<u64>> {
+        let mut prefix = vec![PENDING];
+        prefix.extend_from_slice(&coll.to_be_bytes());
+        let marks = self.meta.prefix(&self.db, snapshot, &prefix).await?;
+        marks
+            .iter()
+            .map(|(k, _)| {
+                k.get(9..17)
+                    .and_then(|b| <[u8; 8]>::try_from(b).ok())
+                    .map(u64::from_be_bytes)
+                    .ok_or_else(|| corrupt("pending mark is not 17 bytes"))
+            })
+            .collect()
     }
 
     /// Adds the full-text and range entries of the documents stored in

@@ -90,6 +90,7 @@ A write that touches a record an unfinished transaction holds fails at once with
 - **Do:** a command that reads every document of a database, works out the index entries it should have, compares them with those stored, and reports what is missing or left over (U-D13); in one snapshot, beside other work.
 - **Done when:** it finds nothing in databases made by every kind of write, and finds each kind of damage a test makes by hand; it needs `manage`.
 - **Must not touch:** what it checks: it repairs nothing.
+- **State:** done (decision `index-check`): `CheckIndexes` in protocol 1.21, `urdr check`, `\check`, both clients. Studio's part is follow-up work in urdr-db/studio.
 
 ### U-10 Small edits read only what they need
 - **Crates:** `urdr-engine`, `urdr-xq-update`, `urdr-nodestore`. **Depends on:** U-08. **Review.**

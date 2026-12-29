@@ -397,6 +397,36 @@ async fn import_does_not_follow_links() {
 }
 
 #[tokio::test]
+async fn a_database_s_indexes_are_checked_on_request() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    let r = db.check_indexes("dict").await.unwrap();
+    assert_eq!((r.documents, r.entries, r.problem_count), (0, 0, 0));
+    db.create_collection("dict", "c").await.unwrap();
+    db.store_document(
+        "dict",
+        "c/1.xml",
+        v1::StoreMode::Upsert,
+        b"<r a='1'>one</r>",
+    )
+    .await
+    .unwrap();
+    let r = db.check_indexes("dict").await.unwrap();
+    assert_eq!((r.documents, r.problem_count, r.waiting_count), (1, 0, 0));
+    assert!(r.entries > 0, "{r:?}");
+    assert!(r.problems.is_empty() && r.waiting.is_empty(), "{r:?}");
+
+    // A deferred index is named, not checked.
+    db.defer_value_index("dict", "c").await.unwrap();
+    let r = db.check_indexes("dict").await.unwrap();
+    assert_eq!((r.problem_count, r.waiting_count), (0, 1));
+    assert_eq!(r.waiting, ["c"]);
+    let e = db.check_indexes("missing").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");
+}
+
+#[tokio::test]
 async fn compact_on_request_and_after_imports() {
     let server = start().await;
     let mut db = admin(&server).await;

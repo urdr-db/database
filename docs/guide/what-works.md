@@ -39,6 +39,7 @@ Urdr as a Rust library can use it.
 | Export a database as plain files, read at one moment ([guide](backups.md#exporting-as-plain-files)) | `urdr export`, `\export` | no (lists in a transaction) | yes (Node.js) | yes |
 | Users, roles and grants | yes | no | yes | yes |
 | Compact a database | `urdr compact`, `\compact` | no | yes | yes |
+| Check that the indexes match the documents ([guide](indexes.md#checking-the-indexes)) | `urdr check`, `\check` | no | yes | no |
 | Back up, list, restore and delete backups ([guide](backups.md)) | `\backup`, `\backups`, `\restore`, `\delete-backup` | no | yes | yes |
 | Download a backup and upload it to another server ([guide](backups.md#copying-a-backup-to-another-machine)) | `urdr backup`, `urdr upload-backup`, `\download-backup`, `\upload-backup` | no | yes | yes |
 | Check that backups are undamaged ([guide](backups.md#checking-that-backups-are-still-good)) | `urdr verify-backups`, on the server's machine | no | no | no |

@@ -48,10 +48,10 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
-    BINARY_STORE_MINOR, CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, DESCRIBE_SCHEMA_MINOR,
-    FULLTEXT_LEMMAS_MINOR, Frame, HANDSHAKE_MAX_FRAME_SIZE, INDEX_ADMIN_MINOR, LIMITS_MINOR,
-    LIST_IN_TRANSACTION_MINOR, METRICS_MINOR, Message, SANDBOX_MINOR, SCHEMAS_MINOR, TOKENS_MINOR,
-    TRANSFORM_MINOR, VALIDATE_MINOR,
+    BINARY_STORE_MINOR, CHECK_INDEXES_MINOR, CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE,
+    DESCRIBE_SCHEMA_MINOR, FULLTEXT_LEMMAS_MINOR, Frame, HANDSHAKE_MAX_FRAME_SIZE,
+    INDEX_ADMIN_MINOR, LIMITS_MINOR, LIST_IN_TRANSACTION_MINOR, METRICS_MINOR, Message,
+    SANDBOX_MINOR, SCHEMAS_MINOR, TOKENS_MINOR, TRANSFORM_MINOR, VALIDATE_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -751,6 +751,7 @@ impl Client {
                 | Message::ResourceDone(_)
                 | Message::Token(_)
                 | Message::DatabaseCompacted(_)
+                | Message::IndexesChecked(_)
                 | Message::DatabaseBackedUp(_)) => return Ok(m),
                 m => each(m)?,
             }
@@ -905,6 +906,28 @@ impl Client {
         {
             Message::DatabaseCompacted(r) => Ok(r),
             m => Err(unexpected("DatabaseCompacted", &m)),
+        }
+    }
+
+    /// Checks every index of a database (protocol 1.21, decision
+    /// `index-check`): the server reads every document, works out the
+    /// entries it should have in each index, and compares them with those
+    /// stored. Changes nothing, and reads and writes go on meanwhile. In a
+    /// sound database `problem_count` is 0. Needs `manage` on the
+    /// database.
+    pub async fn check_indexes(&mut self, name: &str) -> Result<v1::IndexesChecked, ClientError> {
+        if self.minor() < CHECK_INDEXES_MINOR {
+            return Err(ClientError::Config(format!(
+                "this server cannot check indexes (it needs protocol 1.{CHECK_INDEXES_MINOR})"
+            )));
+        }
+        let message = Message::CheckIndexes(v1::CheckIndexes { name: name.into() });
+        match self
+            .request(message, |m| Err(unexpected("IndexesChecked", &m)))
+            .await?
+        {
+            Message::IndexesChecked(r) => Ok(r),
+            m => Err(unexpected("IndexesChecked", &m)),
         }
     }
 

@@ -25,6 +25,7 @@ use urdr_xdm::{AtomicType, AtomicValue, NodeKey, NodeKind, Payload, TreeSource};
 use urdr_xsd_types::{NoPrefixes, cast};
 
 use crate::PathId;
+use crate::check::{Compared, Records, Tally};
 use crate::path::{
     IndexError, NameTest, NodeTest, PathIndex, Posting, Result, Step, StepAxis, corrupt,
 };
@@ -663,7 +664,7 @@ impl<F: Fs + Clone> RangeParts<'_, F> {
             } else {
                 ranges
                     .entries
-                    .put(txn, k, &RangeIndex::<F>::entry_value(*flags, label)?)
+                    .put(txn, k, &entry_value(*flags, label)?)
                     .await?;
             }
         }
@@ -700,7 +701,7 @@ impl<F: Fs + Clone> RangeParts<'_, F> {
                         .prefix(&ranges.db, txn.snapshot(), &prefix)
                         .await?
                     {
-                        if RangeIndex::<F>::decode_entry(&k, &v)?.1 == self.doc {
+                        if decode_entry(&k, &v)?.1 == self.doc {
                             ranges.entries.delete(txn, &k).await?;
                         }
                     }
@@ -932,6 +933,79 @@ impl fmt::Debug for RangeEntries {
     }
 }
 
+/// What a check counts a document's summary as, besides its entries.
+const SUMMARY: &[u8] = b"summary";
+
+impl RangeEntries {
+    /// The ID of the index.
+    pub fn index(&self) -> u64 {
+        self.index
+    }
+
+    /// The entries and the document's summary counted for a check
+    /// ([`crate::check`]).
+    ///
+    /// # Errors
+    /// A label too long to index.
+    pub fn tally(&self) -> Result<Tally> {
+        let mut t = Tally::default();
+        for (k, flags, _, label) in &self.entries {
+            t.add(&[k, &entry_value(*flags, label)?]);
+        }
+        if !self.entries.is_empty() {
+            t.add(&[SUMMARY, &summary(&self.entries)]);
+        }
+        Ok(t)
+    }
+}
+
+/// Tallies the stored records of the range indexes for a check
+/// ([`crate::check`]).
+#[derive(Debug, Default)]
+pub struct StoredRanges;
+
+impl StoredRanges {
+    /// Tallies records of the entries ([`RangeIndex::stored`]).
+    pub fn take(&mut self, records: &Records, into: &mut Compared) {
+        for (k, v) in records {
+            let index = first_number(k).unwrap_or_default();
+            match decode_entry(k, v) {
+                Ok((_, doc, _)) => {
+                    let mut t = Tally::default();
+                    t.add(&[k, v]);
+                    into.found(index, doc, t);
+                }
+                Err(e) => into.damage(index, None, e.to_string()),
+            }
+        }
+    }
+
+    /// Tallies records of the documents' summaries
+    /// ([`RangeIndex::stored_summaries`]).
+    pub fn take_summaries(&mut self, records: &Records, into: &mut Compared) {
+        for (k, v) in records {
+            match (first_number(k), k.get(8..).and_then(first_number)) {
+                (Some(index), Some(doc)) if k.len() == 16 => {
+                    let mut t = Tally::default();
+                    t.add(&[SUMMARY, v]);
+                    into.found(index, doc, t);
+                }
+                (index, _) => into.damage(
+                    index.unwrap_or_default(),
+                    None,
+                    "range index summary key is not 16 bytes".into(),
+                ),
+            }
+        }
+    }
+}
+
+/// The big-endian number at the start of `k`.
+fn first_number(k: &[u8]) -> Option<u64> {
+    let b = <[u8; 8]>::try_from(k.get(..8)?).ok()?;
+    Some(u64::from_be_bytes(b))
+}
+
 /// The entries of the nodes `labels` of `doc` in `index`, sorted.
 fn node_entries(
     index: &RangeIndexHandle,
@@ -991,32 +1065,66 @@ fn node_entries(
     Ok(out)
 }
 
+/// An entry's value: its flags and the length of the label that ends
+/// its key.
+fn entry_value(flags: u8, label: &OrdPath) -> Result<Vec<u8>> {
+    let len = u16::try_from(label.as_bytes().len())
+        .map_err(|_| IndexError::Evaluation(format!("label {label} is too long to index")))?;
+    let mut v = vec![flags];
+    v.extend_from_slice(&len.to_le_bytes());
+    Ok(v)
+}
+
+/// The flags, document and label of an entry.
+fn decode_entry(k: &[u8], v: &[u8]) -> Result<(u8, u64, OrdPath)> {
+    let [flags, a, b] = v[..] else {
+        return Err(corrupt("range index entry value is not 3 bytes"));
+    };
+    let tail = 8 + usize::from(u16::from_le_bytes([a, b]));
+    if k.len() < tail + 8 {
+        return Err(corrupt("short range index key"));
+    }
+    let at = k.len() - tail;
+    let mut d = [0u8; 8];
+    d.copy_from_slice(&k[at..at + 8]);
+    let label = OrdPath::from_bytes(&k[at + 8..])
+        .map_err(|e| corrupt(format!("bad label in range index: {e}")))?;
+    Ok((flags, u64::from_be_bytes(d), label))
+}
+
 impl<F: Fs + Clone> RangeIndex<F> {
-    /// An entry's value: its flags and the length of the label that ends
-    /// its key.
-    fn entry_value(flags: u8, label: &OrdPath) -> Result<Vec<u8>> {
-        let len = u16::try_from(label.as_bytes().len())
-            .map_err(|_| IndexError::Evaluation(format!("label {label} is too long to index")))?;
-        let mut v = vec![flags];
-        v.extend_from_slice(&len.to_le_bytes());
-        Ok(v)
+    /// The first `limit` entries of all range indexes with a key at or
+    /// after `from`, as stored, for a check ([`StoredRanges::take`]).
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn stored(
+        &self,
+        snapshot: &Snapshot,
+        from: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        Ok(self
+            .entries
+            .range_limit(&self.db, snapshot, from, None, limit)
+            .await?)
     }
 
-    /// The flags, document and label of an entry.
-    fn decode_entry(k: &[u8], v: &[u8]) -> Result<(u8, u64, OrdPath)> {
-        let [flags, a, b] = v[..] else {
-            return Err(corrupt("range index entry value is not 3 bytes"));
-        };
-        let tail = 8 + usize::from(u16::from_le_bytes([a, b]));
-        if k.len() < tail + 8 {
-            return Err(corrupt("short range index key"));
-        }
-        let at = k.len() - tail;
-        let mut d = [0u8; 8];
-        d.copy_from_slice(&k[at..at + 8]);
-        let label = OrdPath::from_bytes(&k[at + 8..])
-            .map_err(|e| corrupt(format!("bad label in range index: {e}")))?;
-        Ok((flags, u64::from_be_bytes(d), label))
+    /// The same of the documents' summaries
+    /// ([`StoredRanges::take_summaries`]).
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn stored_summaries(
+        &self,
+        snapshot: &Snapshot,
+        from: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        Ok(self
+            .by_doc
+            .range_limit(&self.db, snapshot, from, None, limit)
+            .await?)
     }
 
     /// Adds the entries of `doc` to `index` in `txn`. Fails when a key
@@ -1037,7 +1145,7 @@ impl<F: Fs + Clone> RangeIndex<F> {
         self.entries.prefetch(txn.database(), &keys).await?;
         for (k, flags, _, label) in &entries {
             self.entries
-                .put(txn, k, &Self::entry_value(*flags, label)?)
+                .put(txn, k, &entry_value(*flags, label)?)
                 .await?;
         }
         self.by_doc
@@ -1153,7 +1261,7 @@ impl<F: Fs + Clone> RangeIndex<F> {
                     .prefix(&self.db, txn.snapshot(), &prefix)
                     .await?
                 {
-                    if Self::decode_entry(&k, &v)?.1 == doc.doc_id() {
+                    if decode_entry(&k, &v)?.1 == doc.doc_id() {
                         self.entries.delete(txn, &k).await?;
                     }
                 }
@@ -1313,7 +1421,7 @@ impl<F: Fs + Clone> RangeIndex<F> {
             };
             let exhausted = want == usize::MAX || entries.len() < want;
             for (k, v) in &entries {
-                let (flags, d, label) = Self::decode_entry(k, v)?;
+                let (flags, d, label) = decode_entry(k, v)?;
                 if doc.is_some_and(|x| x != d) {
                     continue;
                 }
@@ -1485,9 +1593,7 @@ impl<'a, F: Fs + Clone> RangeBuild<'a, F> {
             return Ok(());
         }
         for (k, flags, _, label) in &entries {
-            self.sorter
-                .push(k, &RangeIndex::<F>::entry_value(*flags, label)?)
-                .await?;
+            self.sorter.push(k, &entry_value(*flags, label)?).await?;
         }
         // In document ID order, so these go in order too.
         self.ranges
@@ -1614,9 +1720,7 @@ impl<F: Fs + Clone> RangeRebuild<'_, F> {
             return Ok(());
         }
         for (k, flags, _, label) in &entries {
-            self.sorter
-                .push(k, &RangeIndex::<F>::entry_value(*flags, label)?)
-                .await?;
+            self.sorter.push(k, &entry_value(*flags, label)?).await?;
         }
         self.ranges
             .by_doc

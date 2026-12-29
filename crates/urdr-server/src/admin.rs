@@ -2,9 +2,10 @@
 //! between protocol messages and engine types.
 
 use urdr_engine::{
-    BackupInfo, CollectionIndexes, EngineError, ErrorCode, Grant, IssueSeverity, KeyField, KeyType,
-    OutlineName, Privilege, ResourceInfo, ResourceKind, SchemaDescription, SchemaLanguage,
-    ScramCredential, ServerPrivilege, UserInfo, ValidationReport, ValidationStatus,
+    BackupInfo, CheckedIndex, CollectionIndexes, EngineError, ErrorCode, Grant, IndexReport,
+    IssueSeverity, KeyField, KeyType, OutlineName, Privilege, ResourceInfo, ResourceKind,
+    SchemaDescription, SchemaLanguage, ScramCredential, ServerPrivilege, UserInfo,
+    ValidationReport, ValidationStatus,
 };
 use urdr_protocol::{Message, v1};
 
@@ -364,6 +365,66 @@ pub(crate) fn backup_transfer(answer: crate::backend::BackupTransferAnswer) -> M
     Message::BackupTransfer(out)
 }
 
+/// Problems, and names of waiting collections, that one `IndexesChecked`
+/// lists at most.
+const LISTED: usize = 1000;
+
+/// What a check of a database's indexes found, as `IndexesChecked`: as
+/// many of the problems as fit in about `budget` bytes, and how many there
+/// are.
+pub(crate) fn indexes_checked(
+    report: IndexReport,
+    elapsed_micros: u64,
+    budget: usize,
+) -> v1::IndexesChecked {
+    let problem_count = report.problems.len() as u64;
+    let waiting_count = report.waiting.len() as u64;
+    let problems = report.problems.into_iter().map(|p| v1::IndexProblem {
+        kind: match p.kind {
+            CheckedIndex::Document => v1::CheckedIndex::Document,
+            CheckedIndex::Paths => v1::CheckedIndex::Paths,
+            CheckedIndex::Values => v1::CheckedIndex::Values,
+            CheckedIndex::Range => v1::CheckedIndex::Range,
+            CheckedIndex::FullText => v1::CheckedIndex::FullText,
+        } as i32,
+        index: p.index,
+        collection: p.collection,
+        document: p.document,
+        expected: p.expected,
+        stored: p.stored,
+        detail: p.detail,
+    });
+    v1::IndexesChecked {
+        documents: report.documents,
+        entries: report.entries,
+        problems: first_of(problems, budget / 2, prost::Message::encoded_len),
+        problem_count,
+        waiting: first_of(report.waiting.into_iter(), budget / 2, String::len),
+        waiting_count,
+        elapsed_micros,
+    }
+}
+
+/// The first of `items` that fit in about `budget` bytes, at least one and
+/// at most [`LISTED`].
+fn first_of<T>(
+    items: impl Iterator<Item = T>,
+    budget: usize,
+    size: impl Fn(&T) -> usize,
+) -> Vec<T> {
+    let mut bytes = 0;
+    items
+        .take(LISTED)
+        .enumerate()
+        .take_while(|(i, item)| {
+            // A few bytes for the field's tag and length.
+            bytes += size(item) + 8;
+            *i == 0 || bytes <= budget
+        })
+        .map(|(_, item)| item)
+        .collect()
+}
+
 /// A backup as `BackupInfo` on the wire (spec/protocol §4c).
 pub(crate) fn backup_to_wire(b: &BackupInfo) -> v1::BackupInfo {
     v1::BackupInfo {
@@ -699,6 +760,36 @@ mod tests {
             changed: 3,
             version: urdr_engine::Version::new("4"),
         }
+    }
+
+    /// A badly damaged database's report still fits in a frame, and says
+    /// how much it leaves out.
+    #[test]
+    fn a_long_check_report_is_cut_and_counted() {
+        let problem = |i: usize| urdr_engine::IndexProblem {
+            kind: CheckedIndex::Values,
+            index: String::new(),
+            collection: "dict".into(),
+            document: format!("{i:05}.xml"),
+            expected: 3,
+            stored: 2,
+            detail: String::new(),
+        };
+        let report = |n: usize| IndexReport {
+            documents: 5000,
+            entries: 15_000,
+            problems: (0..n).map(problem).collect(),
+            waiting: (0..n).map(|i| format!("c/{i:05}")).collect(),
+        };
+        let sent = indexes_checked(report(5000), 7, 1 << 20);
+        assert_eq!((sent.problems.len(), sent.waiting.len()), (1000, 1000));
+        assert_eq!((sent.problem_count, sent.waiting_count), (5000, 5000));
+        let small = indexes_checked(report(5000), 7, 1024);
+        assert!((2..50).contains(&small.problems.len()), "{small:?}");
+        assert!((2..50).contains(&small.waiting.len()), "{small:?}");
+        assert!(prost::Message::encoded_len(&small) <= 1100);
+        assert_eq!(small.problems[..], sent.problems[..small.problems.len()]);
+        assert_eq!(indexes_checked(report(1), 7, 1).problems.len(), 1);
     }
 
     #[test]

@@ -715,7 +715,7 @@ fn not_implemented(what: &str) -> EngineError {
     )
 }
 
-fn cancelled() -> EngineError {
+pub(crate) fn cancelled() -> EngineError {
     EngineError::new(ErrorCode::CANC0001, "request cancelled by the client")
 }
 

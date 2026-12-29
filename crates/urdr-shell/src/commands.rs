@@ -162,6 +162,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "copy a database, packed, into fresh files so it takes less disk space",
     ),
     (
+        "check",
+        "DB",
+        "compare every index of a database with its documents and list what does not match; changes nothing",
+    ),
+    (
         "indexes",
         "DB [COLLECTION]",
         "list the value, full-text and range indexes of a collection, or of all",
@@ -707,6 +712,10 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         ("compact", [d]) => {
             let report = rt.block_on(client.compact_database(d))?;
             crate::print_compacted(d, &report, out)?;
+        }
+        ("check", [d]) => {
+            let report = rt.block_on(client.check_indexes(d))?;
+            crate::print_checked(d, &report, out)?;
         }
         ("indexes", [d]) => print_indexes(&rt.block_on(client.list_indexes(d, ""))?, out)?,
         ("indexes", [d, c]) => print_indexes(&rt.block_on(client.list_indexes(d, c))?, out)?,
@@ -1572,6 +1581,55 @@ mod tests {
         ] {
             assert!(save_path(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_check_names_every_problem_it_was_sent() {
+        let problem = |kind: v1::CheckedIndex, index: &str, document: &str| v1::IndexProblem {
+            kind: kind as i32,
+            index: index.into(),
+            collection: "dict".into(),
+            document: document.into(),
+            expected: 12,
+            stored: 11,
+            detail: String::new(),
+        };
+        let report = v1::IndexesChecked {
+            documents: 3,
+            entries: 640,
+            problems: vec![
+                problem(v1::CheckedIndex::FullText, "entries", "1.xml"),
+                v1::IndexProblem {
+                    stored: 12,
+                    ..problem(v1::CheckedIndex::Paths, "", "2.xml")
+                },
+                v1::IndexProblem {
+                    detail: "chunk 3 is damaged".into(),
+                    ..problem(v1::CheckedIndex::Document, "", "3.xml")
+                },
+                v1::IndexProblem {
+                    expected: 0,
+                    detail: "no such document".into(),
+                    ..problem(v1::CheckedIndex::Range, "by-date", "")
+                },
+            ],
+            problem_count: 6,
+            waiting: vec!["new".into()],
+            waiting_count: 1,
+            elapsed_micros: 1_500_000,
+        };
+        let mut out = Vec::new();
+        crate::print_checked("d", &report, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "full-text index entries, dict/1.xml: 11 entries stored, 12 expected\n\
+             path index, dict/2.xml: its 12 entries are not all right\n\
+             document, dict/3.xml: chunk 3 is damaged\n\
+             range index by-date, dict: 11 entries stored, 0 expected: no such document\n\
+             and 2 more\n\
+             not checked, waits to be built: indexes of new\n\
+             checked d: 3 documents, 640 index entries in 1.5 s: 6 problems\n"
+        );
     }
 
     #[test]

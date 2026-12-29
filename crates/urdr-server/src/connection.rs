@@ -925,6 +925,7 @@ async fn dispatch<B: Backend>(
         }),
         Message::RetrieveDocument(m) => spawn_retrieve(rid, m, started, ctx),
         Message::CompactDatabase(m) => spawn_compact(rid, m.name, started, ctx),
+        Message::CheckIndexes(m) => spawn_check(rid, m.name, cancel_token, started, ctx),
         Message::CreateFullTextIndex(m) => spawn_resource(rid, started, ctx, move |b, u| {
             let spec = FullTextSpec {
                 units: m.units,
@@ -1215,6 +1216,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::RetrieveDocument
             | FrameType::DeleteDocument
             | FrameType::CompactDatabase
+            | FrameType::CheckIndexes
             | FrameType::CreateFullTextIndex
             | FrameType::DropFullTextIndex
             | FrameType::CreateRangeIndex
@@ -1512,6 +1514,34 @@ fn spawn_compact<B: Backend>(rid: u32, name: String, started: Instant, ctx: &Req
             elapsed_micros: micros(started),
         });
         ctx.out.send(rid, done).await;
+    });
+}
+
+/// Checks a database's indexes on a blocking thread, then answers with
+/// `IndexesChecked`.
+fn spawn_check<B: Backend>(
+    rid: u32,
+    name: String,
+    cancel: CancelToken,
+    started: Instant,
+    ctx: &RequestContext<B>,
+) {
+    let backend = Arc::clone(&ctx.backend);
+    let user = Arc::clone(&ctx.user);
+    let budget = ctx.piece_size();
+    let ctx = ctx.detach();
+    tokio::spawn(async move {
+        let result =
+            tokio::task::spawn_blocking(move || backend.check_indexes(&user, &name, &cancel))
+                .await
+                .unwrap_or_else(|_| Err(internal()));
+        let report = match result {
+            Ok(r) => r,
+            Err(e) => return finish(rid, &ctx, Err(e)).await,
+        };
+        lock(&ctx.requests).remove(&rid);
+        let done = admin::indexes_checked(report, micros(started), budget);
+        ctx.out.send(rid, Message::IndexesChecked(done)).await;
     });
 }
 

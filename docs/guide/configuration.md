@@ -159,7 +159,7 @@ see [Upgrading Urdr](upgrading.md). Stop the server first.
 | `--data-dir DIR` | `urdr-data` | The data directory. |
 | `--check` | off | Only report which databases need an upgrade; change nothing. |
 
-## Client commands (`urdr shell`, `urdr import`, `urdr export`, `urdr compact`, `urdr backup`, `urdr upload-backup`)
+## Client commands (`urdr shell`, `urdr import`, `urdr export`, `urdr compact`, `urdr check`, `urdr backup`, `urdr upload-backup`)
 
 These share the connection options:
 

@@ -358,6 +358,7 @@ impl Journal {
             Message::ResourceDone(_)
             | Message::Token(_)
             | Message::DatabaseCompacted(_)
+            | Message::IndexesChecked(_)
             | Message::DatabaseBackedUp(_) => (ServerLogOutcome::Ok, None, 0),
             Message::Error(e) if is_cancel(e) => (ServerLogOutcome::Cancelled, None, 0),
             Message::Error(e) => (ServerLogOutcome::Error, Some(without_span(e)), 0),
@@ -430,6 +431,7 @@ fn describe(message: &Message, e: &mut ServerLogEntry) {
         Message::CreateDatabase(m) => return at(&m.name, ""),
         Message::DropDatabase(m) => return at(&m.name, ""),
         Message::CompactDatabase(m) => return at(&m.name, ""),
+        Message::CheckIndexes(m) => return at(&m.name, ""),
         Message::BackupDatabase(m) => return at(&m.name, ""),
         Message::CreateCollection(m) => return at(&m.database, &m.path),
         Message::DropCollection(m) => return at(&m.database, &m.path),

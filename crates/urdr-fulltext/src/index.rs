@@ -50,6 +50,7 @@ use urdr_fulltext_core::unit::{Langs, Out, Words};
 use urdr_fulltext_core::{FtQuery, FullTextDef, UnitText};
 
 use crate::build::FullTextBuild;
+use crate::check::FullTextTree;
 use crate::shared;
 
 /// A damaged index.
@@ -114,7 +115,7 @@ pub(crate) fn varint(b: &[u8], at: &mut usize) -> Result<usize> {
 /// document's own postings record, for only the units that `want` says
 /// yes to; the positions of the others are stepped over. `ps` is room
 /// for the positions.
-fn decode_own(
+pub(crate) fn decode_own(
     v: &[u8],
     ps: &mut Vec<u32>,
     mut want: impl FnMut(u32) -> bool,
@@ -172,7 +173,7 @@ fn put_label(prev: &[u8], label: &[u8], out: &mut Vec<u8>) {
 
 /// Reads a label written by [`put_label`] against `prev`, which it
 /// becomes.
-fn read_label(b: &[u8], at: &mut usize, prev: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn read_label(b: &[u8], at: &mut usize, prev: &mut Vec<u8>) -> Result<()> {
     let shared = varint(b, at)?;
     let len = varint(b, at)?;
     let rest = b
@@ -203,7 +204,7 @@ fn put_escaped(out: &mut Vec<u8>, v: &[u8]) {
 }
 
 /// Splits an escaped, terminated term off the front of `b`.
-fn split_term(b: &[u8]) -> Result<(Vec<u8>, &[u8])> {
+pub(crate) fn split_term(b: &[u8]) -> Result<(Vec<u8>, &[u8])> {
     let mut term = Vec::new();
     let mut i = 0;
     while i < b.len() {
@@ -232,7 +233,7 @@ pub(crate) fn put_doc(out: &mut Vec<u8>, doc: u64) {
     out.extend_from_slice(&doc.to_be_bytes()[8 - n..]);
 }
 
-fn read_doc(b: &[u8]) -> Result<(u64, &[u8])> {
+pub(crate) fn read_doc(b: &[u8]) -> Result<(u64, &[u8])> {
     let n = usize::from(*b.first().ok_or_else(|| corrupt("short full-text key"))?);
     if n > 8 || b.len() < 1 + n {
         return Err(corrupt("bad document in full-text key"));
@@ -240,6 +241,20 @@ fn read_doc(b: &[u8]) -> Result<(u64, &[u8])> {
     let mut d = [0u8; 8];
     d[8 - n..].copy_from_slice(&b[1..=n]);
     Ok((u64::from_be_bytes(d), &b[1 + n..]))
+}
+
+/// The index a postings key starts with, 0 when it does not say.
+pub(crate) fn index_of(k: &[u8]) -> u64 {
+    read_doc(k).map_or(0, |(index, _)| index)
+}
+
+/// The index and document a units or stats key starts with.
+pub(crate) fn unit_key(k: &[u8]) -> Option<(u64, u64)> {
+    let number = |at: usize| {
+        let b = <[u8; 8]>::try_from(k.get(at..at + 8)?).ok()?;
+        Some(u64::from_be_bytes(b))
+    };
+    Some((number(0)?, number(8)?))
 }
 
 /// The start of every postings key of index `id`: its ID, short.
@@ -1045,6 +1060,30 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             .get(&self.db, snapshot, &doc_key(index.id, doc))
             .await?
             .is_some())
+    }
+
+    /// The first `limit` records of `tree`, of all indexes, with a key at
+    /// or after `from`, as stored, for a check
+    /// ([`StoredWords`](crate::StoredWords)).
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn stored(
+        &self,
+        snapshot: &Snapshot,
+        tree: FullTextTree,
+        from: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let tree = match tree {
+            FullTextTree::Own => &self.post,
+            FullTextTree::Shared => &self.shared,
+            FullTextTree::Units => &self.units,
+            FullTextTree::Stats => &self.stats,
+        };
+        Ok(tree
+            .range_limit(&self.db, snapshot, from, None, limit)
+            .await?)
     }
 
     /// Deletes every entry of index `id` in `txn`.

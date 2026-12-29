@@ -22,6 +22,7 @@ mod folder_lock;
 mod format_upgrade;
 mod fulltext;
 mod import;
+mod index_check;
 mod index_list;
 mod joins;
 mod kept_limits;

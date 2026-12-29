@@ -148,6 +148,11 @@ enum FrameType {
   FRAME_TYPE_BACKUP_TRANSFER = 126;  // server -> client
 
   FRAME_TYPE_ERROR = 127;         // server -> client
+
+  // Checking a database's indexes, from 1.21 (request id chosen by the
+  // client).
+  FRAME_TYPE_CHECK_INDEXES = 128;    // client -> server
+  FRAME_TYPE_INDEXES_CHECKED = 129;  // server -> client
 }
 
 // ---------------------------------------------------------------------------
@@ -865,6 +870,66 @@ message DatabaseCompacted {
   uint64 bytes_after = 3;
   // Server-side execution time in microseconds.
   uint64 elapsed_micros = 4;
+}
+
+// Checks every index of a database (from 1.21): reads every document, works
+// out the entries it should have in each index, and compares them with
+// those stored. Changes nothing. Covers the database as it was when the
+// check began; reads and writes go on meanwhile. Needs `manage` on the
+// database. Answered with IndexesChecked or Error.
+message CheckIndexes {
+  string name = 1;
+}
+
+// A check finished. Last frame for the request. The database is sound when
+// problem_count is 0.
+message IndexesChecked {
+  // XML documents read, and stored index entries read.
+  uint64 documents = 1;
+  uint64 entries = 2;
+  // Where the indexes do not match the documents: at most 1,000 problems,
+  // and fewer when more would not fit in a frame.
+  repeated IndexProblem problems = 3;
+  // How many problems there are in all, those not in `problems` included.
+  uint64 problem_count = 4;
+  // Collections with indexes that wait to be built, at most 1,000 names.
+  // Those indexes were not checked; queries do not use them yet.
+  repeated string waiting = 5;
+  // How many such collections there are in all.
+  uint64 waiting_count = 6;
+  // Server-side execution time in microseconds.
+  uint64 elapsed_micros = 7;
+}
+
+// Which index an IndexProblem is in.
+enum CheckedIndex {
+  CHECKED_INDEX_UNSPECIFIED = 0;
+  // None: the document itself cannot be read.
+  CHECKED_INDEX_DOCUMENT = 1;
+  CHECKED_INDEX_PATHS = 2;
+  CHECKED_INDEX_VALUES = 3;
+  CHECKED_INDEX_RANGE = 4;
+  CHECKED_INDEX_FULL_TEXT = 5;
+}
+
+// A document whose entries in one index are not those it should have.
+message IndexProblem {
+  CheckedIndex kind = 1;
+  // The name of a range or full-text index, else empty.
+  string index = 2;
+  // The collection's path. Empty when neither the document nor the index
+  // is known.
+  string collection = 3;
+  // The document's name in its collection. Empty when no document has
+  // these entries.
+  string document = 4;
+  // How many entries the document should have in the index, and how many
+  // are stored. The same number twice means that some say something else.
+  uint64 expected = 5;
+  uint64 stored = 6;
+  // What else is known, in words for people, whose wording may change
+  // between server versions. Often empty.
+  string detail = 7;
 }
 
 // Asks for the databases this user can see: those they may manage, or read

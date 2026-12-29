@@ -6,9 +6,9 @@
 
 use urdr_engine::{
     BackupFile, BackupInfo, CachedSchema, CancelToken, CollectionIndexes, CompactReport, Engine,
-    EngineError, ErrorCode, Executed, FullTextSpec, Grant, KeyField, QueryRequest, Resource,
-    ResourceInfo, SchemaDescription, SchemaSiteList, ScramCredential, SerializedItem, StoreMode,
-    Transaction, TransformOutput, TransformRequest, UserInfo, ValidationReport, Version,
+    EngineError, ErrorCode, Executed, FullTextSpec, Grant, IndexReport, KeyField, QueryRequest,
+    Resource, ResourceInfo, SchemaDescription, SchemaSiteList, ScramCredential, SerializedItem,
+    StoreMode, Transaction, TransformOutput, TransformRequest, UserInfo, ValidationReport, Version,
 };
 
 /// Result items of a query, produced one at a time.
@@ -313,6 +313,15 @@ pub trait Backend: Send + Sync + 'static {
         path: &str,
         expected: Option<&Version>,
     ) -> Result<(), EngineError>;
+    /// Compares a database's indexes with its documents (decision
+    /// `index-check`), until `cancel` is cancelled.
+    fn check_indexes(
+        &self,
+        user: &str,
+        name: &str,
+        cancel: &CancelToken,
+    ) -> Result<IndexReport, EngineError>;
+
     /// Compacts a database (decision 77).
     fn compact_database(&self, user: &str, name: &str) -> Result<CompactReport, EngineError>;
     /// Declares a full-text index on a collection (FT-03).
@@ -615,6 +624,15 @@ impl Backend for Engine {
     ) -> Result<(), EngineError> {
         self.session(user)
             .delete_document_if(database, path, expected)
+    }
+
+    fn check_indexes(
+        &self,
+        user: &str,
+        name: &str,
+        cancel: &CancelToken,
+    ) -> Result<IndexReport, EngineError> {
+        self.session(user).check_indexes(name, cancel)
     }
 
     fn compact_database(&self, user: &str, name: &str) -> Result<CompactReport, EngineError> {

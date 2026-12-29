@@ -76,3 +76,17 @@ test("the value index can be switched off and on", async () => {
   assert.equal(c.valueIndexDeferred, false);
   await assert.rejects(db.setValueIndex("d", "nope", true), isCode("urdr:RES0001"));
 });
+
+test("a database's indexes are checked against its documents", async () => {
+  const sound = await db.checkIndexes("d");
+  assert.equal(sound.documents, 1);
+  assert.ok(sound.entries > 0);
+  assert.equal(sound.problemCount, 0);
+  assert.deepEqual([sound.problems, sound.waiting, sound.waitingCount], [[], [], 0]);
+  await assert.rejects(db.checkIndexes("nope"), isCode("urdr:RES0001"));
+  // The connection goes on after a check that was given up.
+  await db.checkIndexes("d", { signal: AbortSignal.abort() }).catch((e: unknown) => {
+    assert.ok(isCode("urdr:CANC0001")(e), String(e));
+  });
+  assert.equal((await db.checkIndexes("d")).problemCount, 0);
+});

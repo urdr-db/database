@@ -753,6 +753,102 @@ pub(crate) fn print_compacted(
     )
 }
 
+/// Command-line options of `urdr check`.
+#[derive(Clone, Debug, clap::Args)]
+pub struct CheckArgs {
+    /// The server.
+    #[command(flatten)]
+    pub connect: ConnectArgs,
+    /// The database to check.
+    pub database: String,
+}
+
+/// Runs `urdr check`; returns the process exit code: 0 if every index
+/// matches the documents, 1 if some do not, 2 if the check failed.
+pub fn check_main(args: &CheckArgs) -> i32 {
+    let run = || -> Result<i32, ClientError> {
+        let (runtime, mut client) = args.connect.connect("urdr-check")?;
+        let report = runtime.block_on(client.check_indexes(&args.database))?;
+        print_checked(&args.database, &report, &mut std::io::stdout())?;
+        let _ = runtime.block_on(client.close());
+        Ok(i32::from(report.problem_count > 0))
+    };
+    match run() {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("urdr check: {e}");
+            2
+        }
+    }
+}
+
+/// What a check of a database's indexes found: a line for each problem
+/// and each collection left out, then one on the whole.
+pub(crate) fn print_checked(
+    database: &str,
+    r: &v1::IndexesChecked,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    let more = |shown: usize, all: u64| all.saturating_sub(shown as u64);
+    for p in &r.problems {
+        writeln!(out, "{}", problem_line(p))?;
+    }
+    match more(r.problems.len(), r.problem_count) {
+        0 => {}
+        n => writeln!(out, "and {n} more")?,
+    }
+    for c in &r.waiting {
+        writeln!(out, "not checked, waits to be built: indexes of {c}")?;
+    }
+    match more(r.waiting.len(), r.waiting_count) {
+        0 => {}
+        n => writeln!(out, "and those of {n} more collections")?,
+    }
+    #[allow(clippy::cast_precision_loss)] // Shown to one decimal.
+    let seconds = r.elapsed_micros as f64 / 1e6;
+    let found = match r.problem_count {
+        0 => "no problems".to_owned(),
+        n => format!("{n} problem{}", plural(n)),
+    };
+    writeln!(
+        out,
+        "checked {database}: {} document{}, {} index entries in {seconds:.1} s: {found}",
+        r.documents,
+        plural(r.documents),
+        r.entries,
+    )
+}
+
+/// One problem a check found: where, and what.
+fn problem_line(p: &v1::IndexProblem) -> String {
+    let index = match p.kind() {
+        v1::CheckedIndex::Document => "document".to_owned(),
+        v1::CheckedIndex::Paths => "path index".to_owned(),
+        v1::CheckedIndex::Values => "value index".to_owned(),
+        v1::CheckedIndex::Range => format!("range index {}", p.index),
+        v1::CheckedIndex::FullText => format!("full-text index {}", p.index),
+        v1::CheckedIndex::Unspecified => "index".to_owned(),
+    };
+    let place = match (p.collection.as_str(), p.document.as_str()) {
+        ("", "") => String::new(),
+        (c, "") => format!(", {c}"),
+        (c, d) => format!(", {c}/{d}"),
+    };
+    // A document that cannot be read has no entries to count.
+    let counts = if p.kind() == v1::CheckedIndex::Document {
+        String::new()
+    } else if p.expected == p.stored {
+        format!(": its {} entries are not all right", p.stored)
+    } else {
+        format!(": {} entries stored, {} expected", p.stored, p.expected)
+    };
+    let detail = match p.detail.as_str() {
+        "" => String::new(),
+        d => format!(": {d}"),
+    };
+    format!("{index}{place}{counts}{detail}")
+}
+
 /// Runs `urdr import`; returns the process exit code: 0 if everything was
 /// imported, 1 if some files or folders failed, 2 if the import could
 /// not run.
