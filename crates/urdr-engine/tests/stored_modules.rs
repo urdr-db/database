@@ -441,6 +441,94 @@ fn load_xquery_module_reads_stored_modules_too() {
     assert!(message.contains("is not stored"), "{message}");
 }
 
+/// A relative location hint means what the `at` location of an `import
+/// module` in its place would: in a library module it is next to that
+/// module, whatever the query runs on.
+#[test]
+fn load_xquery_module_resolves_hints_against_the_calling_module() {
+    let (_dir, e) = engine();
+    let a = e.session("admin");
+    a.create_collection("ed", "app").unwrap();
+    module(
+        &e,
+        "app/load.xqm",
+        r#"module namespace l = "urn:load";
+           declare function l:call($hint) {
+             load-xquery-module("urn:edition:text", map { "location-hints": $hint })
+               ?functions(QName("urn:edition:text", "title"))?1("letter")
+           };"#,
+    );
+    module(
+        &e,
+        "app/text.xqm",
+        r#"module namespace t = "urn:edition:text";
+           declare function t:title($s) { "app " || $s };"#,
+    );
+    let call = |hint: &str| {
+        format!(r#"import module namespace l = "urn:load" at "/ed/app/load.xqm"; l:call("{hint}")"#)
+    };
+    // The same with no context document, and with one next to another
+    // module of the same name.
+    a.store_document(
+        "ed",
+        "modules/doc.xml",
+        StoreMode::Upsert,
+        b"<doc/>".to_vec(),
+    )
+    .unwrap();
+    for context in [None, Some("modules/doc.xml")] {
+        let q = |hint| run_in(&a, &call(hint), context).unwrap();
+        assert_eq!(q("text.xqm"), [r#""app letter""#], "{context:?}");
+        // The loaded module's own relative import resolves against it.
+        assert_eq!(q("../modules/text.xqm"), [r#""LETTER!""#], "{context:?}");
+    }
+    let message = error(run(&a, &call("none.xqm")));
+    assert!(message.starts_with("err:FOQM0002"), "{message}");
+    assert!(
+        message.contains("/ed/app/none.xqm is not stored"),
+        "{message}"
+    );
+
+    // In the query itself: its `declare base-uri`, else its context
+    // document, as for `import module`.
+    let load = r#"load-xquery-module("urn:edition:text", map { "location-hints": "text.xqm" })
+                    ?functions(QName("urn:edition:text", "title"))?1("letter")"#;
+    let based = format!(r#"declare base-uri "/ed/app/"; {load}"#);
+    assert_eq!(
+        run_in(&a, &based, Some("modules/doc.xml")).unwrap(),
+        [r#""app letter""#]
+    );
+    assert_eq!(
+        run_in(&a, load, Some("modules/doc.xml")).unwrap(),
+        [r#""LETTER!""#]
+    );
+    let message = error(run(&a, load));
+    assert!(message.contains("is relative"), "{message}");
+
+    // A module that a stylesheet loads resolves hints the same way.
+    let sheet = format!(
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="{XSL}">
+             <xsl:output method="text"/>
+             <xsl:template name="xsl:initial-template">
+               <xsl:variable name="m" select="load-xquery-module('urn:load',
+                   map {{ 'location-hints': '../app/load.xqm' }})"/>
+               <xsl:value-of select="$m?functions(QName('urn:load', 'call'))?1('text.xqm')"/>
+             </xsl:template>
+           </xsl:stylesheet>"#
+    );
+    a.store_document(
+        "ed",
+        "modules/calls.xsl",
+        StoreMode::Upsert,
+        sheet.into_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        transform(&e, "admin", "modules/calls.xsl").unwrap(),
+        "app letter"
+    );
+}
+
 /// The users of the trust tests: `dev` writes `modules` and reads
 /// `letters`; `reader` reads `letters` and `modules`.
 fn team(e: &Engine) {

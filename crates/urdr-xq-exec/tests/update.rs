@@ -151,6 +151,11 @@ fn updating_functions() {
              return copy $c := <a><b/></a> modify invoke updating $f($c) return $c"),
         "<a/>"
     );
+    // Section 5.5 lets `invoke updating` call a simple function too.
+    assert_eq!(
+        xml("let $f := function($n) { $n + 1 } return invoke updating $f(1)"),
+        "2"
+    );
     // Calling an updating function item without `invoke updating`.
     assert_eq!(
         error("let $f := %updating function($e) { delete node $e/b } return $f(<a/>)"),

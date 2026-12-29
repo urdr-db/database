@@ -312,12 +312,15 @@ impl ModuleResolver for QueryImports<'_> {
 }
 
 /// The modules `fn:load-xquery-module` loads while a query runs: the same
-/// as `import module`, as the query's user may read them, with relative
-/// hints resolving against the context document.
+/// as `import module`, as the query's user may read them. A relative hint
+/// resolves against the static base URI of the code that makes the call
+/// (in a library module, the module's own place), else against `context`.
 #[derive(Debug)]
 pub(crate) struct QueryModules {
     pub(crate) resources: Arc<Resources>,
     pub(crate) user: String,
+    /// The path of the query's context document, or the base URI of the
+    /// stylesheet that was asked for.
     pub(crate) context: Option<String>,
 }
 

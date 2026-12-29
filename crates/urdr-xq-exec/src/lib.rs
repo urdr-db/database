@@ -511,7 +511,8 @@ pub trait ModuleSource: fmt::Debug + Send + Sync {
     /// The library modules for `namespace`, with their places, as
     /// [`urdr_xq_analyze::ModuleResolver::library`]: `locations` are the
     /// caller's hints, or the `at` hints of a loaded module's own import,
-    /// whose static base URI is `base`. By default
+    /// and `base` is the static base URI of the code that makes the call or
+    /// the import, if it has one. By default
     /// [`ModuleSource::resolve`], with no places.
     ///
     /// # Errors

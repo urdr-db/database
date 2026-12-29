@@ -412,8 +412,9 @@ pub(crate) fn transform_with(
     Ok(out)
 }
 
-/// `invoke updating f(args)`: a dynamic call of an updating function
-/// (section 5.8).
+/// `invoke updating f(args)`: a dynamic call of a function that may be
+/// updating or not (section 5.5: it "can invoke either an updating function
+/// or a simple function").
 pub(crate) fn invoke_updating(function: &Op, args: &[Op], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let mut f = values(function, cx)?;
     if f.len() != 1 {
