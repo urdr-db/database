@@ -343,11 +343,8 @@ key = "/etc/urdr/tls/privkey.pem"
 ```
 
 With Docker Compose, mount the folder into the container and name the
-config file. (The image is private: log in with `docker login ghcr.io`
-and an account that has access, or
-[build it yourself](https://github.com/urdr-db/database/blob/main/docs/server.md#docker).)
-Arguments in `command` replace the image's default command, so give all
-of it:
+config file. Arguments in `command` replace the image's default command,
+so give all of it:
 
 ```yaml
   urdr:
