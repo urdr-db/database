@@ -287,3 +287,28 @@ fn an_update_that_revalidates_reads_the_whole_document() {
     );
     assert_eq!(update(&s, query), Ok(1));
 }
+
+/// A condition that looks from the root sees the whole document, so it
+/// picks the nodes to change as it would in one read whole.
+#[test]
+fn an_update_whose_condition_looks_from_the_root_sees_the_whole_document() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    let entries: String = (0..2000)
+        .map(|i| format!("<e id='{i}'><k>v{i}</k></e>"))
+        .collect();
+    store(&s, "c/big", &format!("<r>{entries}</r>"));
+    let of = |id: u32, when: &str| format!("doc('d/c/big')//e[@id = '{id}'][{when}]");
+    let gone = format!("delete node {}", of(5, "empty(//k[. = 'v7'])"));
+    assert_eq!(update(&s, &gone), Ok(0));
+    let there = format!("delete node {}", of(5, "//k = 'v7'"));
+    assert_eq!(update(&s, &there), Ok(1));
+    let count = format!(
+        "for $e in {} return replace value of node $e/k with $e/count(//e)",
+        of(7, "k")
+    );
+    assert_eq!(update(&s, &count), Ok(1));
+    let now = text(&s, "c/big");
+    assert!(!now.contains("<k>v5</k>"));
+    assert!(now.contains("<k>1999</k>"), "the entries it counted");
+}

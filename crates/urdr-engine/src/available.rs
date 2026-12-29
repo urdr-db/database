@@ -177,18 +177,36 @@ const LEAVES_SUBTREE: &[&str] = &[
     "apply",
 ];
 
+/// Whether a built-in function may look outside the subtree of a node it
+/// is given ([`LEAVES_SUBTREE`]). Of Urdr's own: `xpath:evaluate` runs
+/// any path; Schematron rules and the paths in validation reports see the
+/// whole document; unparsed entities and accumulators belong to it.
+fn leaves_subtree(function: &urdr_xq_functions::BuiltinFunction) -> bool {
+    use urdr_xq_functions::Namespace;
+    match function.namespace {
+        Namespace::Fn => LEAVES_SUBTREE.contains(&function.local),
+        Namespace::Xpath | Namespace::Validate => true,
+        Namespace::Urdr => {
+            function.local.contains("accumulator") || function.local.starts_with("unparsed-entity")
+        }
+        Namespace::Math | Namespace::Map | Namespace::Array | Namespace::Ft | Namespace::File => {
+            false
+        }
+    }
+}
+
 /// Whether the query can only ever look at the nodes an index scan finds,
 /// their subtrees and their ancestors' names and namespaces, so that a
 /// document read only for scan hits may be read in part (decision
 /// `partial-reads`). Deliberately strict: every axis step anywhere in the
 /// query, the bodies of the functions it declares included, goes down
-/// (child, descendant, attribute, self), there is no `/` root expression,
+/// (child, descendant, attribute, self), there is no `/` root expression
+/// and no path that starts at the root (`//entry`, also as an index scan),
 /// no call of a function that reaches the root, the ancestors or the
 /// whole document, no call of a declared function without a body (an
 /// external one), and no function item, whose body could do any of that
 /// out of sight.
 pub(crate) fn stays_inside_hits(plan: &Op) -> bool {
-    const FN: &str = "http://www.w3.org/2005/xpath-functions";
     // The bodies of the declared functions are part of the plan, so the
     // check below goes through them too: a call of one stays inside when
     // its body does.
@@ -208,14 +226,16 @@ pub(crate) fn stays_inside_hits(plan: &Op) -> bool {
         OpKind::UserCall { function, .. } => {
             declared.get(*function).is_none_or(|f| f.body.is_none())
         }
+        // `//entry` starts at the root of the document it is asked in,
+        // which may be a hit's.
         OpKind::Root
+        | OpKind::IndexScan { source: None, .. }
+        | OpKind::RangeScan { .. }
         | OpKind::FunctionRef(_)
         | OpKind::InlineFunction(_)
         | OpKind::DynamicCall { .. }
         | OpKind::PartialApply { .. } => true,
-        OpKind::Call { function, .. } => {
-            function.namespace.uri() == FN && LEAVES_SUBTREE.contains(&function.local)
-        }
+        OpKind::Call { function, .. } => leaves_subtree(function),
         _ => false,
     })
 }
@@ -2779,6 +2799,24 @@ mod tests {
         assert!(!inside(&format!(
             "declare function local:up($n) {{ $n/.. }}; {hits}"
         )));
+        // A path from the root looks at all of the hit's document, also
+        // where the plan makes an index scan of it.
+        let scanned = |q: &str| {
+            stays_inside_hits(&urdr_xq_plan::use_path_index(
+                crate::keys::compile(q).unwrap(),
+            ))
+        };
+        assert!(scanned(hits));
+        for q in [
+            format!("{hits}/count(//k)"),
+            format!("{hits}[empty(//k[. = 'x'])]"),
+            format!("{hits} ! /r/@n"),
+            format!("{hits} ! Q{{urn:urdr:xpath}}evaluate('..', map {{ 'context-item': . }})"),
+            format!("{hits} ! Q{{urn:urdr:validate}}schematron(., '')"),
+            format!("declare function local:f($n) {{ $n/(//k) }}; {hits} ! local:f(.)"),
+        ] {
+            assert!(!scanned(&q), "{q}");
+        }
         // A function item still turns partial reads off.
         assert!(!inside(&format!(
             "declare function local:f($n) {{ $n }}; {hits} ! local:f#1(.)"

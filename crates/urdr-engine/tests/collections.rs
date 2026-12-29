@@ -620,6 +620,30 @@ fn lookups_that_stay_inside_their_hits_give_whole_answers() {
         ),
         "1"
     );
+    // A path from the root looks at the whole document it is asked in,
+    // also where the plan has an index scan for it, and so may a path
+    // only known when the query runs.
+    for (query, answer) in [
+        ("//entry[@search = 'bratr']/count(//lemma)", "2"),
+        (
+            "//entry[@search = 'bratr'][//lemma = 'brána']/lemma/string()",
+            "bratr",
+        ),
+        (
+            "//entry[@search = 'bratr']/(//entry[@search = 'brána'])/lemma/string()",
+            "brána",
+        ),
+        ("//entry[@search = 'bratr'] ! count(/dict/entry)", "2"),
+        (
+            "//entry[@search = 'bratr'] ! \
+             Q{urn:urdr:xpath}evaluate('count(../entry)', map { 'context-item': . })",
+            "2",
+        ),
+    ] {
+        for from in ["doc('dict/dict/b.xml')", "collection('dict/dict')"] {
+            assert_eq!(one(&a, &format!("{from}{query}")), answer, "{from}{query}");
+        }
+    }
     // A document also named whole elsewhere in the query is read whole.
     assert_eq!(
         one(
