@@ -47,7 +47,7 @@ Measured on 29 Dec 2026 on a 4-core cloud machine: one update query on a 20 MB d
 | --- | --- | --- |
 | One attribute, text, entry or element name | 5.5 to 6.7 s | 1.8 to 2.0 s |
 | One attribute, with a full-text index | 8.8 to 10.6 s | 2.1 s |
-| Text outside the full-text units, with a full-text index | 9.4 to 9.7 s | 2.6 s |
+| Some words of one entry, with a full-text index | 9.4 to 9.7 s | 2.6 s |
 | One entry added or deleted, with a full-text index | 9.6 to 9.7 s | 5.0 to 5.8 s |
 | A value in every 100th entry | 5.7 to 6.2 s | 2.3 s |
 | A value in every entry | 47 s | 3.6 to 4.6 s |
