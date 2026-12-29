@@ -61,6 +61,15 @@ URDR_PASSWORD=... urdr compact --ca server.crt library
   the changes, it slows them down until it has ended.
 - **Stopping the server** ends a running compaction with an error; the
   database stays as it was.
+- **A crash or power cut** does no harm either. A copy that was not
+  finished is thrown away. A finished one takes the place of the old
+  files the next time the database is opened. Since 28 Dec 2026 this also
+  works when you moved or copied the data directory to another place after
+  the crash; before, the database could fail to open there. Always take the
+  whole directory along. If files of the finished copy are missing, the
+  database does not open, no file is deleted, and the server's log names
+  the folder where they should be
+  ([When a database cannot be opened](production.md#when-a-database-cannot-be-opened)).
 - Exit code 0 on success, 2 with the error on standard error.
 
 A [backup](backups.md) is the same packed copy, kept aside in the data
