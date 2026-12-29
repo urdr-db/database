@@ -13,16 +13,20 @@
 //!
 //! The index is updated in the same transaction as the data (invariant 9):
 //! the catalog calls [`PathIndex::add`] and [`PathIndex::remove`] next to
-//! the node store. `docs/storage/indexes.md` describes the layout.
+//! the node store, or [`PathIndex::edit`] for a new version of a document,
+//! which writes only the entries of the nodes the edit touched ([`DocEdit`]). `docs/storage/indexes.md` describes the layout.
 #![forbid(unsafe_code)]
 
 pub mod check;
+mod edit;
+mod lists;
 mod path;
 pub mod pipeline;
 mod range;
 pub mod sort;
 mod value;
 
+pub use edit::DocEdit;
 pub use path::{
     IndexError, NameTest, NodeTest, PathEntries, PathId, PathIndex, PathStep, PathTable, Posting,
     Result, Step, StepAxis, StoredPaths, path_tally,

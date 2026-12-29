@@ -31,8 +31,8 @@ use urdr_bufmgr::btree::BTree;
 use urdr_fulltext::{BUILD_MEMORY, FullTextDef, FullTextHandle, FullTextIndex, FullTextParts};
 use urdr_index::pipeline::BuildDoc;
 use urdr_index::{
-    IndexError, KeyEvaluator, PathIndex, REBUILD_MEMORY, RangeIndex, RangeIndexDef,
-    RangeIndexHandle, SimpleKeyEvaluator, ValueIndex,
+    DocEdit, IndexError, KeyEvaluator, NodeTest, PathIndex, REBUILD_MEMORY, RangeIndex,
+    RangeIndexDef, RangeIndexHandle, SimpleKeyEvaluator, ValueIndex,
 };
 use urdr_io::Fs;
 use urdr_nodestore::{
@@ -1401,16 +1401,7 @@ impl<F: Fs + Clone> Catalog<F> {
             let mark = self.deferral(d.collection).await?;
             // A document stored in batches may still wait for its
             // full-text and range entries; then it has none to remove.
-            let pending = pending_key(d.collection, d.id);
-            let waiting = self.maybe_pending.get()
-                && self
-                    .meta
-                    .get(&self.db, txn.snapshot(), &pending)
-                    .await?
-                    .is_some();
-            if waiting {
-                self.meta.delete(txn, &pending).await?;
-            }
+            let waiting = self.stop_waiting(txn, d.collection, d.id).await?;
             // Deferred indexes are cleared and built from the documents
             // still there, so they need no removals now.
             let all_deferred = mark == Some(true) || waiting;
@@ -1454,12 +1445,7 @@ impl<F: Fs + Clone> Catalog<F> {
             return Ok(());
         };
         let mark = self.deferral(d.collection).await?;
-        let pending = pending_key(d.collection, d.id);
-        let waiting = self.maybe_pending.get()
-            && self.meta.get(&self.db, snapshot, &pending).await?.is_some();
-        if waiting {
-            self.meta.delete(txn, &pending).await?;
-        }
+        let waiting = self.stop_waiting(txn, d.collection, d.id).await?;
         // Full-text and range entries first: they find the document's
         // nodes in the path index.
         if mark != Some(true) && !waiting {
@@ -1474,7 +1460,7 @@ impl<F: Fs + Clone> Catalog<F> {
                 .await?;
         }
         let names = self.nodes.name_table().await?;
-        let mut paths = self.paths.entries(d.id, STREAM_SORT_MEMORY).await?;
+        let mut paths = self.paths.removal(d.id);
         // A deferred value index drops the entries of documents that are
         // gone when it is built.
         let mut values = if mark.is_none() {
@@ -1856,9 +1842,10 @@ impl<F: Fs + Clone> Catalog<F> {
     /// must still be `old` (U-04): `events` are its content, and `kept`
     /// gives for each node the label it keeps from `old`, or `None` for a
     /// new node, as [`NodeStore::store_version`] takes them. The document
-    /// keeps its ID and gets a new version (decision `document-versions`);
-    /// the old content and its index entries go, and the new content is
-    /// indexed, in `txn`.
+    /// keeps its ID and gets a new version (decision `document-versions`).
+    /// Only the parts of it with a change are written, in `txn`, and only
+    /// the index entries of nodes the change touches (decision
+    /// `partial-writes`).
     ///
     /// # Errors
     /// [`CatalogError::Changed`] if the document is not `old` any more,
@@ -1883,22 +1870,100 @@ impl<F: Fs + Clone> Catalog<F> {
                 "document {collection}/{name}"
             )));
         }
-        self.remove_content(txn, &d).await?;
+        // What an edit changes is found by comparing the versions, so
+        // `old` must be all of it.
+        if old.is_partial() {
+            return Err(corrupt(format!(
+                "document {collection}/{name} was read in part"
+            )));
+        }
         let mut info = DocumentInfo {
             version: self.new_id().await?,
             changed: self.clock.now_micros(),
             ..d
         };
-        let (stats, doc) = self
+        let (stats, doc, changes) = self
             .nodes
             .store_version(txn, old, info.id, info.version, events, kept)
             .await?;
-        self.add_content(txn, &coll, doc).await?;
+        let changes = changes.ok_or_else(|| corrupt("an edit without its changes"))?;
+        let edit = DocEdit::new(Arc::new(old.again()), Arc::new(doc), &changes);
+        self.edit_entries(txn, &coll, &edit).await?;
         info.size = stats.bytes as u64;
         self.meta
             .put(txn, &doc_key(coll.id, name), &info.encode())
             .await?;
         Ok(info)
+    }
+
+    /// Changes the index entries of a document of collection `coll` to
+    /// those of its new version.
+    async fn edit_entries(
+        &self,
+        txn: &Txn<F>,
+        coll: &CollectionInfo,
+        edit: &DocEdit,
+    ) -> Result<()> {
+        // The path index first: the others need the new version's paths.
+        self.paths.edit(txn, edit).await?;
+        let mark = self.deferral(coll.id).await?;
+        if coll.has_value_index() && mark.is_none() {
+            self.values.edit(txn, &self.paths, edit).await?;
+        }
+        let (old, new) = (edit.old(), edit.new_version());
+        // A document stored in batches may still wait for its full-text
+        // and range entries. Then it has none, and gets them now.
+        let waiting = self.stop_waiting(txn, coll.id, new.doc_id()).await?;
+        // Deferred indexes are built from the documents later.
+        if mark == Some(true) {
+            return Ok(());
+        }
+        for i in &self.fulltexts_of(txn.snapshot(), coll.id).await? {
+            let h = self.fulltext_handle(i)?;
+            if waiting {
+                self.fulltext.add(txn, &h, &self.paths, new).await?;
+                continue;
+            }
+            let elements = h
+                .def()
+                .units
+                .iter()
+                .all(|u| u.last().is_some_and(|s| s.kind == NodeTest::Element));
+            if elements && edit.same_text() {
+                continue;
+            }
+            self.fulltext.remove(txn, &h, &self.paths, old).await?;
+            self.fulltext.add(txn, &h, &self.paths, new).await?;
+        }
+        let indexes = self.indexes_of(txn.snapshot(), coll.id).await?;
+        let eval = self.evaluator.borrow().clone();
+        for i in &indexes {
+            let h = self.range_handle(i)?;
+            if waiting {
+                self.ranges.add(txn, &h, &*eval, &self.paths, new).await?;
+            } else {
+                self.ranges.edit(txn, &h, &*eval, &self.paths, edit).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether document `doc` of collection `coll`, stored in batches,
+    /// still waits for its full-text and range entries; it waits no more.
+    async fn stop_waiting(&self, txn: &Txn<F>, coll: u64, doc: u64) -> Result<bool> {
+        if !self.maybe_pending.get() {
+            return Ok(false);
+        }
+        let pending = pending_key(coll, doc);
+        let waiting = self
+            .meta
+            .get(&self.db, txn.snapshot(), &pending)
+            .await?
+            .is_some();
+        if waiting {
+            self.meta.delete(txn, &pending).await?;
+        }
+        Ok(waiting)
     }
 
     /// Adds the index entries of a stored document.

@@ -476,7 +476,7 @@ fn bad_kept_labels_are_refused() {
         let evs = events("<r a=\"1\"><x/><n/><y/></r>");
         let kept = [l(&[1]), l(&[1, 1]), l(&[1, 3]), None, l(&[1, 5])];
         let new = store.read(txn.snapshot(), 2).await.unwrap().unwrap();
-        let (_, doc) = store
+        let (_, doc, _) = store
             .store_version(&txn, &new, 3, 3, &evs, &kept)
             .await
             .unwrap();
@@ -489,14 +489,16 @@ fn bad_kept_labels_are_refused() {
     .unwrap();
 }
 
-/// The version 1 document of the crash test, and version 2: every `c`
-/// renamed and a comment and an element inserted, over several chunks.
-fn crash_versions() -> (String, String) {
+/// The version 1 document of the crash test, and version 2: a comment and
+/// an element inserted, and every `c` that `renamed` picks renamed, over
+/// several chunks.
+fn crash_versions(renamed: fn(u32) -> bool) -> (String, String) {
     let mut v1 = String::from("<r>");
     let mut v2 = String::from("<r><!--new-->");
     for i in 0..3000 {
         v1.push_str(&format!("<c n=\"{i}\">text {i}</c>"));
-        v2.push_str(&format!("<d n=\"{i}\">text {i}</d>"));
+        let name = if renamed(i) { "d" } else { "c" };
+        v2.push_str(&format!("<{name} n=\"{i}\">text {i}</{name}>"));
         if i == 1500 {
             v2.push_str("<inserted/>");
         }
@@ -523,18 +525,25 @@ fn crash_kept(old: &StoredDocument) -> Vec<Option<OrdPath>> {
 
 #[test]
 fn a_crash_while_a_version_is_written_leaves_one_version() {
-    crash_while_a_version_is_written("nodestore-version-crash", 2);
+    crash_while_a_version_is_written("nodestore-version-crash", 2, |_| true);
 }
 
 #[test]
 fn a_crash_while_a_version_is_written_in_place_leaves_one_version() {
-    crash_while_a_version_is_written("nodestore-version-in-place-crash", 1);
+    crash_while_a_version_is_written("nodestore-version-in-place-crash", 1, |_| true);
+}
+
+/// Only a few chunks change, so only those are written (decision
+/// `partial-writes`).
+#[test]
+fn a_crash_while_parts_of_a_version_are_written_leaves_one_version() {
+    crash_while_a_version_is_written("nodestore-version-parts-crash", 1, |i| i > 2990);
 }
 
 /// Writes version 2 of document 1 as document `id`, and crashes at a
 /// random moment.
-fn crash_while_a_version_is_written(name: &str, id: u64) {
-    let (v1, v2) = crash_versions();
+fn crash_while_a_version_is_written(name: &str, id: u64, renamed: fn(u32) -> bool) {
+    let (v1, v2) = crash_versions(renamed);
     let (e1, e2) = (events(&v1), events(&v2));
     Runner::new(name).faults(FaultConfig::default()).run(|sim| {
         let fs = sim.fs();
@@ -653,7 +662,7 @@ fn markup_of_unchanged_nodes_stays() {
             None,
             l(9),
         ];
-        let (_, doc) = store
+        let (_, doc, _) = store
             .store_version(&txn, &old, 2, 2, &tree_events, &kept)
             .await
             .unwrap();

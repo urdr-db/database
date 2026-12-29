@@ -31,9 +31,9 @@ as the length of the prefix it shares with the label before it and the
 rest. A list holds at most 768 bytes of labels, and never more than fits
 in a B+tree entry beside its key (a deep node's label makes the key
 long); a longer one continues in the next entry, keyed by its own first
-label. Removing a document
-cuts its lists the same way again, so their keys are found without a
-search. Sibling labels share most of their bytes, so a node costs about
+label. An edit changes single labels in a list and may cut or join lists
+(below), so removing a document looks its lists up by path and document.
+Sibling labels share most of their bytes, so a node costs about
 three bytes instead of a key of its own: in the 10 MB dictionary the
 path index went from 1.01 to 0.13 times the XML size, and the load got
 30% faster. The layout version in `idx.path.meta` makes the catalog
@@ -46,6 +46,15 @@ any entry that uses it can commit. Path ID 0 is the document node.
 Entries are versioned (`urdr-txn`), and the catalog adds and removes them
 in the same transaction as the document (invariant 9), so every snapshot
 sees an index that matches its data.
+
+**Edits** (U-08, decision `partial-writes`). For a new version of a document
+`DocEdit` finds the elements and attributes whose entries may differ: for
+the path index those that are new or gone, and everything below an element
+with a new name, since their paths changed too. `PathIndex::edit` works out
+the old and the new entry of only those. A changed entry is made in the
+list it is in (`lists.rs`): the last one that starts at or before its label.
+A list that grows past 864 bytes is cut into even pieces, one that shrinks
+below 192 takes in the next, and an empty one is deleted.
 
 **A document in batches.** A large document is stored a batch of
 records at a time (`NodeStore::write_doc`), so its records are never in
