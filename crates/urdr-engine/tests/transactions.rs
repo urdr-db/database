@@ -444,3 +444,74 @@ fn concurrent_transfers_keep_the_total() {
     assert!(checks > 0);
     assert_eq!(total(), START * ACCOUNTS as i64);
 }
+
+/// Sessions raise counters far apart in one large document, each with
+/// single updates retried on a write conflict. An update writes only the
+/// parts of the document it changes (decision `partial-writes`), so two of
+/// them touch different parts; still, only one at a time may win, or the
+/// loser would build on a version that is gone. Every raise must be there
+/// at the end, and every index right.
+#[test]
+fn updates_of_parts_of_one_document_lose_nothing() {
+    const WRITERS: usize = 4;
+    const RAISES: usize = 12;
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    s.create_index(
+        "d",
+        "c",
+        "counts",
+        "//e",
+        vec![KeyField {
+            expr: "@n".into(),
+            ty: KeyType::String { collation: None },
+        }],
+    )
+    .unwrap();
+    let entries: String = (0..4000)
+        .map(|i| format!("<e id='{i}' n='0'>text of entry {i}</e>"))
+        .collect();
+    store(&s, "c/big.xml", &format!("<r>{entries}</r>"));
+    let workers: Vec<_> = (0..WRITERS)
+        .map(|w| {
+            let engine = engine.clone();
+            std::thread::spawn(move || {
+                let s = engine.session("admin");
+                let at = w * 1000 + 500;
+                let q = format!(
+                    "let $e := /r/e[{at}] return (replace value of node $e/@n with $e/@n + 1, \
+                     insert node <x w='{w}'/> after $e)"
+                );
+                let mut done = 0;
+                let mut conflicts = 0;
+                while done < RAISES {
+                    // The insertions are no `e`, so they move no entry.
+                    match s.execute_update(&request(&q, Some("c/big.xml")), &CancelToken::new()) {
+                        Ok(_) => done += 1,
+                        Err(e) if e.code.to_string() == "urdr:TXN0001" => conflicts += 1,
+                        Err(e) => panic!("{e:?}"),
+                    }
+                }
+                conflicts
+            })
+        })
+        .collect();
+    let conflicts: usize = workers.into_iter().map(|w| w.join().unwrap()).sum();
+    let count = |q: &str| {
+        let t = s.begin("d").unwrap();
+        let got = t_query(&t, q).unwrap();
+        t.rollback().unwrap();
+        got
+    };
+    let all = (WRITERS * RAISES).to_string();
+    assert_eq!(
+        count("sum(doc('d/c/big.xml')//@n)"),
+        [all.as_str()],
+        "{conflicts} conflicts"
+    );
+    assert_eq!(count("count(doc('d/c/big.xml')//x)"), [all.as_str()]);
+    let changed = format!("count(doc('d/c/big.xml')//e[@n = '{RAISES}'])");
+    assert_eq!(count(&changed), [WRITERS.to_string().as_str()]);
+    let r = s.check_indexes("d", &CancelToken::new()).unwrap();
+    assert!(r.problems.is_empty(), "{:#?}", r.problems);
+}

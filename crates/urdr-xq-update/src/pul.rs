@@ -1,6 +1,6 @@
 //! Pending update lists (XQUF 3.0, section 3.2).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, SentNode, TreeId};
@@ -461,25 +461,25 @@ impl PendingUpdates {
     /// # Errors
     /// The first conflict found.
     pub fn check(&self) -> Result<(), UpdateError> {
-        let mut renamed: Vec<&NodeHandle> = Vec::new();
-        let mut replaced: Vec<&NodeHandle> = Vec::new();
-        let mut values: Vec<&NodeHandle> = Vec::new();
-        let mut uris: Vec<&str> = Vec::new();
+        // Sets: one query may change every node of a large document.
+        let mut renamed: HashSet<&NodeHandle> = HashSet::new();
+        let mut replaced: HashSet<&NodeHandle> = HashSet::new();
+        let mut values: HashSet<&NodeHandle> = HashSet::new();
+        let mut uris: HashSet<&str> = HashSet::new();
         for p in &self.primitives {
-            let (list, code, what) = match p {
+            let (seen, code, what) = match p {
                 Primitive::Rename { .. } => (&mut renamed, "XUDY0015", "renamed"),
                 Primitive::ReplaceNode { .. } => (&mut replaced, "XUDY0016", "replaced"),
                 Primitive::ReplaceValue { .. } | Primitive::ReplaceElementContent { .. } => {
                     (&mut values, "XUDY0017", "given a new value")
                 }
                 Primitive::Put { uri, .. } => {
-                    if uris.contains(&uri.as_str()) {
+                    if !uris.insert(uri) {
                         return Err(UpdateError::new(
                             "XUDY0031",
                             format!("two fn:put calls store at {uri}"),
                         ));
                     }
-                    uris.push(uri);
                     continue;
                 }
                 _ => continue,
@@ -487,13 +487,12 @@ impl PendingUpdates {
             let Some(target) = p.target() else {
                 continue;
             };
-            if list.contains(&target) {
+            if !seen.insert(target) {
                 return Err(UpdateError::new(
                     code,
                     format!("a node is {what} more than once"),
                 ));
             }
-            list.push(target);
         }
         self.check_namespaces()
     }

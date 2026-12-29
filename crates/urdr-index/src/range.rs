@@ -26,6 +26,7 @@ use urdr_xsd_types::{NoPrefixes, cast};
 
 use crate::PathId;
 use crate::check::{Compared, Records, Tally};
+use crate::edit::{DocEdit, Paths};
 use crate::path::{
     IndexError, NameTest, NodeTest, PathIndex, Posting, Result, Step, StepAxis, corrupt,
 };
@@ -561,7 +562,7 @@ fn summary(entries: &[Entry]) -> [u8; 12] {
 }
 
 /// [`summary`] built up a batch of entries at a time.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Summary {
     count: usize,
     sum: u64,
@@ -578,6 +579,21 @@ impl Summary {
             self.sum = self.sum.wrapping_add(h);
         }
         self.count += entries.len();
+    }
+
+    /// Takes away the entries `other` sums up.
+    fn take(&mut self, other: Self) {
+        self.count = self.count.saturating_sub(other.count);
+        self.sum = self.sum.wrapping_sub(other.sum);
+    }
+
+    /// Reads what [`bytes`](Self::bytes) wrote.
+    fn read(b: &[u8]) -> Option<Self> {
+        let (count, sum) = b.split_first_chunk::<4>()?;
+        Some(Self {
+            count: u32::from_le_bytes(*count) as usize,
+            sum: u64::from_le_bytes(sum.try_into().ok()?),
+        })
     }
 
     fn bytes(self) -> [u8; 12] {
@@ -695,16 +711,9 @@ impl<F: Fs + Clone> RangeParts<'_, F> {
             }
             Some(r) => {
                 if r.failed || self.summary.bytes()[..] != r.recorded[..] {
-                    let prefix = self.index.id.to_be_bytes();
-                    for (k, v) in ranges
-                        .entries
-                        .prefix(&ranges.db, txn.snapshot(), &prefix)
-                        .await?
-                    {
-                        if decode_entry(&k, &v)?.1 == self.doc {
-                            ranges.entries.delete(txn, &k).await?;
-                        }
-                    }
+                    ranges
+                        .remove_by_reading(txn, self.index.id, self.doc)
+                        .await?;
                 }
             }
         }
@@ -1255,16 +1264,141 @@ impl<F: Fs + Clone> RangeIndex<F> {
                 }
             }
             None => {
-                let prefix = index.id.to_be_bytes();
-                for (k, v) in self
-                    .entries
-                    .prefix(&self.db, txn.snapshot(), &prefix)
-                    .await?
-                {
-                    if decode_entry(&k, &v)?.1 == doc.doc_id() {
-                        self.entries.delete(txn, &k).await?;
-                    }
+                self.remove_by_reading(txn, index.id, doc.doc_id()).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes the entries of a document in `index` in `txn` to those of
+    /// its new version. When every key reads only its node's subtree
+    /// ([`KeyEvaluator::reads_subtree_only`]), only the keys of nodes with
+    /// a change in their subtree are worked out, for both versions;
+    /// otherwise all are. Only entries that differ are written. Entries
+    /// that are not as the summary says are found as
+    /// [`remove`](Self::remove) finds them. The path index must have the
+    /// new version's paths already ([`PathIndex::edit`]).
+    ///
+    /// # Errors
+    /// A key expression that fails on a node of the new version; storage
+    /// errors.
+    pub async fn edit(
+        &self,
+        txn: &Txn<F>,
+        index: &RangeIndexHandle,
+        eval: &dyn KeyEvaluator,
+        paths: &PathIndex<F>,
+        edit: &DocEdit,
+    ) -> Result<()> {
+        let key = Self::by_doc_key(index.id, edit.new.doc_id());
+        let recorded = self.by_doc.get(&self.db, txn.snapshot(), &key).await?;
+        let recorded = match &recorded {
+            None => Some(Summary::default()),
+            Some(v) => Summary::read(v),
+        };
+        let below = !edit.namespaces
+            && index
+                .def
+                .fields
+                .iter()
+                .all(|f| eval.reads_subtree_only(&f.expr));
+        let (old, new) = if below {
+            let targets = paths.match_paths(&index.def.target);
+            (
+                self.near(index, eval, paths, &targets, edit, &edit.old)
+                    .await,
+                self.near(index, eval, paths, &targets, edit, &edit.new)
+                    .await?,
+            )
+        } else {
+            (
+                self.entries_of(index, eval, paths, &edit.old).await,
+                self.entries_of(index, eval, paths, &edit.new).await?,
+            )
+        };
+        let mut now = recorded;
+        let mut gone = true;
+        if let (Some(s), Ok(old)) = (&mut now, &old) {
+            let whole = *s;
+            let mut part = Summary::default();
+            part.add(old);
+            gone = if below {
+                whole.count >= part.count
+            } else {
+                whole == part
+            };
+            s.take(part);
+            s.add(&new);
+            if gone {
+                gone = self.write_differences(txn, old, &new).await?;
+            }
+        }
+        match (now, old) {
+            (Some(s), Ok(_)) if gone => {
+                if s.count == 0 {
+                    self.by_doc.delete(txn, &key).await?;
+                } else if Some(s) != recorded {
+                    self.by_doc.put(txn, &key, &s.bytes()).await?;
                 }
+                Ok(())
+            }
+            // The entries are not what the keys say now.
+            _ => {
+                self.remove_by_reading(txn, index.id, edit.new.doc_id())
+                    .await?;
+                self.by_doc.delete(txn, &key).await?;
+                self.add(txn, index, eval, paths, &edit.new).await
+            }
+        }
+    }
+
+    /// The entries of the nodes of `doc`, a version of `edit`'s document,
+    /// that have a change in their subtree and are on a path of `targets`.
+    async fn near(
+        &self,
+        index: &RangeIndexHandle,
+        eval: &dyn KeyEvaluator,
+        paths: &PathIndex<F>,
+        targets: &[PathId],
+        edit: &DocEdit,
+        doc: &Arc<StoredDocument>,
+    ) -> Result<Vec<Entry>> {
+        let mut at = Paths::new(paths, doc);
+        let mut labels = Vec::new();
+        for label in &edit.around {
+            if at.of(label).await?.is_some_and(|p| targets.contains(&p)) {
+                labels.push(label.clone());
+            }
+        }
+        node_entries(index, eval, labels, doc)
+    }
+
+    /// Makes entries `old` into `new`, both sorted: whether every one of
+    /// `old` was there.
+    async fn write_differences(&self, txn: &Txn<F>, old: &[Entry], new: &[Entry]) -> Result<bool> {
+        let same = |a: &[Entry], e: &Entry| a.binary_search(e).is_ok();
+        for e in old.iter().filter(|e| !same(new, e)) {
+            if !self.entries.delete(txn, &e.0).await? {
+                return Ok(false);
+            }
+        }
+        for e in new.iter().filter(|e| !same(old, e)) {
+            let v = entry_value(e.1, &e.3)?;
+            self.entries.put(txn, &e.0, &v).await?;
+        }
+        Ok(true)
+    }
+
+    /// Removes the entries of document `doc` in index `index` by reading
+    /// all of the index.
+    async fn remove_by_reading(&self, txn: &Txn<F>, index: u64, doc: u64) -> Result<()> {
+        let entries = self
+            .entries
+            .prefix(&self.db, txn.snapshot(), &index.to_be_bytes())
+            .await?;
+        for (k, v) in entries {
+            if decode_entry(&k, &v)?.1 == doc {
+                self.entries.delete(txn, &k).await?;
             }
         }
         Ok(())

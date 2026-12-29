@@ -464,6 +464,60 @@ fn put_sorted_writes_what_a_loop_of_puts_writes() {
     }
 }
 
+/// The record before a key is the last one of the range that ends there,
+/// as every snapshot sees it, past records deleted or not there yet.
+async fn before_against_range(h: urdr_sim::SimHandle, fs: SimFs) {
+    let db = create(&fs).await;
+    let t = VTree::named(&db, "t").await.unwrap();
+    let key = |n: u64| format!("key{n:05}").into_bytes();
+    let space = 20 + h.random_below(600);
+    let mut snapshots = vec![db.snapshot()];
+    for _ in 0..4 {
+        let w = db.begin().await.unwrap();
+        // Long runs of deleted records, too.
+        let gone = h.random_below(space);
+        for n in gone..(gone + h.random_below(200)).min(space) {
+            t.delete(&w, &key(n)).await.unwrap();
+        }
+        for _ in 0..h.random_below(300) {
+            let k = key(h.random_below(space));
+            let v = vec![1; h.random_below(600) as usize];
+            t.put(&w, &k, &v).await.unwrap();
+        }
+        w.commit().await.unwrap();
+        snapshots.push(db.snapshot());
+    }
+    let w = db.begin().await.unwrap();
+    for _ in 0..20 {
+        t.put(&w, &key(h.random_below(space)), b"own")
+            .await
+            .unwrap();
+        t.delete(&w, &key(h.random_below(space))).await.unwrap();
+    }
+    snapshots.push(w.snapshot().clone());
+    for s in &snapshots {
+        for _ in 0..40 {
+            let k = key(h.random_below(space + 5));
+            let from = match h.random_below(3) {
+                0 => Vec::new(),
+                _ => key(h.random_below(space)),
+            };
+            let want = t.range(&db, s, &from, Some(&k)).await.unwrap().pop();
+            assert_eq!(t.before(&db, s, &from, &k).await.unwrap(), want);
+        }
+    }
+    w.abort().await.unwrap();
+}
+
+#[test]
+fn before_finds_what_a_range_ends_with() {
+    for seed in 1..=24 {
+        let sim = Sim::new(seed);
+        let (h, fs) = (sim.handle(), sim.fs());
+        run(&sim, before_against_range(h, fs));
+    }
+}
+
 #[test]
 fn put_sorted_conflicts_and_refuses_as_put_does() {
     let sim = Sim::new(6);

@@ -34,6 +34,7 @@ use urdr_xml_parse::Event;
 use crate::build::{Built, build, build_xml, relabel};
 use crate::doc::Builder;
 use crate::doc::StoredDocument;
+use crate::edit::Changes;
 use crate::error::{NodeStoreError, Result, corrupt};
 use crate::names::{Name, Names};
 use crate::ordpath::{self, AFTER_ALL, OrdPath};
@@ -69,21 +70,21 @@ pub struct DocStats {
 
 /// One entry of a document's chunk directory.
 #[derive(Debug, Clone)]
-struct DirEntry {
+pub(crate) struct DirEntry {
     /// The chunk's last label, or `[AFTER_ALL]` for the last chunk.
-    end: Vec<u8>,
-    chunk: u32,
-    parts: u16,
+    pub(crate) end: Vec<u8>,
+    pub(crate) chunk: u32,
+    pub(crate) parts: u16,
     /// Bytes stored in the parts.
-    len: usize,
+    pub(crate) len: usize,
     /// Bytes before compression, for a compressed chunk.
-    raw: Option<usize>,
+    pub(crate) raw: Option<usize>,
 }
 
 /// One chunk's bytes as stored: compressed when `raw` is its size before
 /// compression.
 #[derive(Debug, Clone)]
-struct StoredChunk {
+pub(crate) struct StoredChunk {
     chunk: u32,
     bytes: Vec<u8>,
     raw: Option<usize>,
@@ -140,7 +141,7 @@ impl StoredChunk {
     }
 
     /// Decompresses the chunk and adds its records to `records`.
-    fn decode_into(self, doc: u64, records: &mut Vec<Record>) -> Result<()> {
+    pub(crate) fn decode_into(self, doc: u64, records: &mut Vec<Record>) -> Result<()> {
         let bytes = self.decompress(doc)?;
         let mut reader = Reader::new(&bytes);
         while let Some(r) = reader.next_record()? {
@@ -375,8 +376,8 @@ impl ParsedDocument {
 /// The node store of one database.
 pub struct NodeStore<F: Fs + Clone> {
     db: Database<F>,
-    dir: VTree,
-    chunks: VTree,
+    pub(crate) dir: VTree,
+    pub(crate) chunks: VTree,
     names: Names<F>,
 }
 
@@ -394,7 +395,7 @@ fn doc_key(doc: u64) -> [u8; 8] {
     doc.to_be_bytes()
 }
 
-fn part_key(doc: u64, chunk: u32, part: u16) -> Vec<u8> {
+pub(crate) fn part_key(doc: u64, chunk: u32, part: u16) -> Vec<u8> {
     let mut k = Vec::with_capacity(PART_KEY);
     k.extend_from_slice(&doc.to_be_bytes());
     k.extend_from_slice(&chunk.to_be_bytes());
@@ -616,6 +617,11 @@ impl<F: Fs + Clone> NodeStore<F> {
     /// and so does the document outside its element when `events` have
     /// nothing there: see `docs/storage/nodestore.md`.
     ///
+    /// When `doc` is `old`'s own ID, what is stored under it must be
+    /// `old`, read whole. Only the chunks holding records that changed are
+    /// then written, unless that is most of them (decision
+    /// `partial-writes`), and the changes are returned, for the indexes.
+    ///
     /// A kept label that is not a node of `old`, belongs to a node of
     /// another kind, or is not where its new parent and siblings allow
     /// fails with [`NodeStoreError::BadEvents`](crate::NodeStoreError).
@@ -627,7 +633,7 @@ impl<F: Fs + Clone> NodeStore<F> {
         version: u64,
         events: &[Event],
         kept: &[Option<OrdPath>],
-    ) -> Result<(DocStats, StoredDocument)> {
+    ) -> Result<(DocStats, StoredDocument, Option<Changes>)> {
         if version <= old.version() {
             return Err(bad_events(format!(
                 "new version {version} is not after version {}",
@@ -652,9 +658,19 @@ impl<F: Fs + Clone> NodeStore<F> {
             }
         }
         keep_markup(&mut records, old);
+        let changes = (doc == old.doc_id() && !old.is_partial())
+            .then(|| Changes::between(old.records(), &records));
+        if let Some(c) = &changes
+            && let Some(stats) = self.write_changes(txn, doc, c).await?
+        {
+            let nodes = records.iter().filter(|r| r.label.is_some()).count();
+            let new = StoredDocument::new(doc, records, names)?;
+            let stats = DocStats { nodes, ..stats };
+            return Ok((stats, new.with_version(version), changes));
+        }
         self.delete(txn, doc).await?;
         let (stats, new) = self.write_records(txn, doc, records, names).await?;
-        Ok((stats, new.with_version(version)))
+        Ok((stats, new.with_version(version), changes))
     }
 
     /// Interns every name `built` uses and gives its records their
@@ -672,7 +688,7 @@ impl<F: Fs + Clone> NodeStore<F> {
     }
 
     /// Writes `records` as document `doc`, in chunks in key order.
-    async fn write_records(
+    pub(crate) async fn write_records(
         &self,
         txn: &Txn<F>,
         doc: u64,
@@ -702,15 +718,15 @@ impl<F: Fs + Clone> NodeStore<F> {
     }
 
     /// Writes one chunk, compressed when that makes it smaller; returns
-    /// the bytes stored.
-    async fn write_chunk(
+    /// its directory entry.
+    pub(crate) async fn write_chunk(
         &self,
         txn: &Txn<F>,
         doc: u64,
         chunk: u32,
         last: Option<&OrdPath>,
         bytes: &[u8],
-    ) -> Result<usize> {
+    ) -> Result<DirEntry> {
         let packed = lz4_flex::block::compress(bytes);
         let (stored, raw) = if packed.len() < bytes.len() {
             (&packed[..], Some(bytes.len()))
@@ -738,7 +754,13 @@ impl<F: Fs + Clone> NodeStore<F> {
                 .put(txn, &part_key(doc, chunk, i as u16), part)
                 .await?;
         }
-        Ok(stored.len())
+        Ok(DirEntry {
+            end: dir_key.split_off(8),
+            chunk,
+            parts: parts16,
+            len: stored.len(),
+            raw,
+        })
     }
 
     /// Deletes document `doc`; returns whether `txn` saw it.
@@ -775,7 +797,7 @@ impl<F: Fs + Clone> NodeStore<F> {
 
     /// The chunk directory of `doc`: each chunk's last label (or
     /// `[AFTER_ALL]`), ID, part count and size, in label order.
-    async fn directory(&self, snapshot: &Snapshot, doc: u64) -> Result<Vec<DirEntry>> {
+    pub(crate) async fn directory(&self, snapshot: &Snapshot, doc: u64) -> Result<Vec<DirEntry>> {
         let prefix = doc_key(doc);
         let dir = self.dir.prefix(&self.db, snapshot, &prefix).await?;
         dir.into_iter()
@@ -797,7 +819,7 @@ impl<F: Fs + Clone> NodeStore<F> {
     }
 
     /// Reads one chunk's parts, as stored.
-    async fn fetch_chunk(
+    pub(crate) async fn fetch_chunk(
         &self,
         snapshot: &Snapshot,
         doc: u64,
@@ -1118,7 +1140,7 @@ impl<F: Fs + Clone> NodeStore<F> {
 
 /// The place in the directory `dir`, which is not empty, of the chunk
 /// holding `label`: the first whose last label is at or after it.
-fn chunk_of(dir: &[DirEntry], label: &[u8]) -> usize {
+pub(crate) fn chunk_of(dir: &[DirEntry], label: &[u8]) -> usize {
     dir.partition_point(|e| e.end.as_slice() < label)
         .min(dir.len() - 1)
 }
@@ -1303,7 +1325,8 @@ impl ChunkWriter {
     ) -> Result<()> {
         self.stats.stored += store
             .write_chunk(txn, doc, self.next_id, end, bytes)
-            .await?;
+            .await?
+            .len;
         self.stats.chunks += 1;
         self.stats.bytes += bytes.len();
         self.next_id = self

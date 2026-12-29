@@ -253,6 +253,28 @@ impl VTree {
         Ok(out)
     }
 
+    /// The record with the greatest key before `key` and at or after
+    /// `from`, as `snapshot` sees it, if there is one.
+    pub async fn before<F: Fs + Clone>(
+        &self,
+        db: &Database<F>,
+        snapshot: &Snapshot,
+        from: &[u8],
+        key: &[u8],
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        let mut at = key.to_vec();
+        while let Some((k, v)) = self.tree.before(db.trees(), &at).await? {
+            if k.as_slice() < from {
+                break;
+            }
+            if let Some(v) = resolve(db, snapshot, Version::decode_owned(v)?).await? {
+                return Ok(Some((k, v)));
+            }
+            at = k;
+        }
+        Ok(None)
+    }
+
     /// Every record whose key starts with `prefix`, in key order.
     pub async fn prefix<F: Fs + Clone>(
         &self,

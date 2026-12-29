@@ -14,6 +14,7 @@
 
 mod build;
 mod doc;
+mod edit;
 mod error;
 mod names;
 pub mod ordpath;
@@ -22,6 +23,7 @@ mod store;
 mod version;
 
 pub use doc::{RecordEvents, StoredDocument};
+pub use edit::Changes;
 pub use error::{NodeStoreError, Result};
 pub use names::Name;
 pub use ordpath::{OrdPath, OrdPathError};

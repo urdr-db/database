@@ -281,8 +281,27 @@ at load time.
 A kept label must be a node of `old` of the same kind, a child of its new
 parent's label and after its kept siblings, and a new node cannot hold a
 kept one; otherwise the store fails with `BadEvents` and writes nothing.
-The whole document is written again (decision U-D2), in one transaction, so
-readers see either version, never a mix.
+Everything is written in one transaction, so readers see either version,
+never a mix.
+
+**Only what changed is written** (U-08, decision `partial-writes`) when the
+new version is stored under `old`'s own ID. `Changes::between` compares the
+two versions record by record: a node's records are its own and the markup
+in front of it, and it is new, gone, changed or the same. The chunks that
+hold a changed node, or would hold a new one, are read, changed and written
+again (`edit.rs`):
+
+- chunks written again together are cut into even pieces of about 4 KiB when
+  they hold more than 6 KiB;
+- one left with less than 2 KiB takes in the chunk after it, or before it at
+  the document's end;
+- a piece takes over the ID of a chunk it replaces, and a new chunk gets the
+  highest ID plus one, so chunk IDs no longer follow document order: the
+  directory does.
+
+When more than half of a document's chunks have a change, it is written whole
+as if it were new. `store_version` returns the changes, from which the
+indexes find the entries to change (`docs/storage/indexes.md`).
 
 The events of an edited document usually come from a tree, which knows
 nothing of entity references, CDATA sections, how attributes were written,
@@ -298,8 +317,6 @@ stays in front of the node it preceded, or at the end.
 
 ## Not yet (when P1-12 widens)
 
-- Edits that rewrite, split and merge single chunks instead of the whole
-  document.
 - Attribute types a DTD declares. The parser reports an attribute declared
   `ID`, `IDREF` or `IDREFS`, but its record does not keep the type, so
   after a document is stored only `xml:id` counts as an ID for `fn:id`.

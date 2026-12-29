@@ -1098,6 +1098,49 @@ impl BTree {
         }
     }
 
+    /// The entry with the greatest key before `key`, if there is one.
+    ///
+    /// Leaves link only to the right, so this walks down from the root:
+    /// to the leaf that covers `key` and, while the leaves reached hold
+    /// nothing before it, to the leaf on the left of each, which is the one
+    /// that covers its lower fence. A key another task puts or deletes
+    /// meanwhile may or may not be seen, as in a scan.
+    pub async fn before<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        key: &[u8],
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        if key.is_empty() {
+            return Ok(None);
+        }
+        // The entry looked for is before `at`, or at it once `at` is a
+        // fence.
+        let mut at = key.to_vec();
+        let mut fence = false;
+        loop {
+            let found = self
+                .walk(t, &at, 0, |n| {
+                    let end = match n.search(&at) {
+                        Ok(i) => i + usize::from(fence),
+                        Err(i) => i,
+                    };
+                    match end.checked_sub(1) {
+                        Some(i) => Ok((n.key(i), n.value(i).to_vec())),
+                        None => Err(n.lower().to_vec()),
+                    }
+                })
+                .await?;
+            match found.value {
+                Ok(entry) => return Ok(Some(entry)),
+                Err(lower) if lower.is_empty() => return Ok(None),
+                Err(lower) => {
+                    at = lower;
+                    fence = true;
+                }
+            }
+        }
+    }
+
     /// Every page of the tree, the root first. The tree must not change
     /// meanwhile.
     pub async fn pages<B: StorageBackend, F: Fs>(&self, t: &Trees<B, F>) -> Result<Vec<PageId>> {

@@ -33,8 +33,11 @@ use urdr_io::{DirectIo, File, Fs, IO_ALIGN, IoBuf, OpenOptions};
 use urdr_nodestore::record::{Body, Record};
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::{Database, Rebuild, Snapshot, Txn, VTree, prefix_end};
+use urdr_xdm::{NodeKind, TreeSource};
 
 use crate::check::{Compared, Ordered, Records, Tally};
+use crate::edit::{DocEdit, HeadChanges, Paths};
+use crate::lists;
 use crate::path::{
     IndexError, LIST_BYTES, PathId, PathIndex, Posting, Result, Step, corrupt, fits, put_label,
     put_varint, varint,
@@ -486,6 +489,11 @@ fn entries_with(
     doc: &StoredDocument,
     postings: Vec<(PathId, OrdPath)>,
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    Ok(nodes_with(doc, postings)?.entries())
+}
+
+/// The nodes of [`entries_with`].
+fn nodes_with(doc: &StoredDocument, postings: Vec<(PathId, OrdPath)>) -> Result<NodeArena> {
     let mut nodes = NodeArena::default();
     let id = doc.doc_id();
     // One pass over the records, in document order. The text of the
@@ -540,8 +548,7 @@ fn entries_with(
     while let Some(e) = open.pop() {
         nodes.close(e, id, &text);
     }
-    drop(text);
-    Ok(nodes.entries())
+    Ok(nodes)
 }
 
 /// The nodes of a document's entries, as [`value_entry`] gives them
@@ -616,8 +623,9 @@ impl NodeArena {
         self.nodes.push(node);
     }
 
-    /// The entries of the nodes, sorted by key.
-    fn entries(mut self) -> Vec<(Vec<u8>, Vec<u8>)> {
+    /// Hands each node to `f` as its head, label and rest, sorted by
+    /// them.
+    fn each_sorted(mut self, mut f: impl FnMut(&[u8], &[u8], &[u8])) {
         let buf = &self.buf;
         let part = |n: &[usize; 4], i: usize| &buf[n[i]..n[i + 1]];
         // No head is a prefix of another (values end in `0x00 0x00`,
@@ -630,13 +638,69 @@ impl NodeArena {
                 .then_with(|| part(a, 1).cmp(part(b, 1)))
                 .then_with(|| part(a, 2).cmp(part(b, 2)))
         });
+        for n in &self.nodes {
+            f(part(n, 0), part(n, 1), part(n, 2));
+        }
+    }
+
+    /// The entries of the nodes, sorted by key.
+    fn entries(self) -> Vec<(Vec<u8>, Vec<u8>)> {
         let mut g = Grouper::default();
         let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        for n in &self.nodes {
-            out.extend(g.push(part(n, 0), part(n, 1), part(n, 2)));
-        }
+        self.each_sorted(|head, label, rest| out.extend(g.push(head, label, rest)));
         out.extend(g.finish());
         out
+    }
+
+    /// Where the nodes are filed.
+    fn heads(self) -> Vec<Filed> {
+        let mut heads = Heads::default();
+        let mut out = Vec::new();
+        self.each_sorted(|head, label, _| out.extend(heads.push(head, label)));
+        out.extend(heads.finish());
+        out
+    }
+}
+
+/// The lists of one head to remove: the head, and the key of its only
+/// node's entry. A head with several nodes may have its lists cut
+/// anywhere, so they are looked for.
+enum Filed {
+    One(Vec<u8>),
+    Many(Vec<u8>),
+}
+
+/// Gathers a document's nodes, sorted by head and label, into [`Filed`].
+#[derive(Default)]
+struct Heads {
+    /// The key of the first node of the head, how much of it is the head,
+    /// and whether there are more.
+    open: Option<(Vec<u8>, usize, bool)>,
+}
+
+impl Heads {
+    fn push(&mut self, head: &[u8], label: &[u8]) -> Option<Filed> {
+        if let Some((k, len, more)) = &mut self.open
+            && k[..*len] == *head
+        {
+            *more = true;
+            return None;
+        }
+        let mut k = Vec::with_capacity(head.len() + label.len());
+        k.extend_from_slice(head);
+        k.extend_from_slice(label);
+        let closed = self.finish();
+        self.open = Some((k, head.len(), false));
+        closed
+    }
+
+    fn finish(&mut self) -> Option<Filed> {
+        let (mut k, len, more) = self.open.take()?;
+        if more {
+            k.truncate(len);
+            return Some(Filed::Many(k));
+        }
+        Some(Filed::One(k))
     }
 }
 
@@ -939,34 +1003,49 @@ impl<F: Fs + Clone> ValueEntries<F> {
     /// # Errors
     /// Storage errors.
     pub async fn remove_from(self, values: &ValueIndex<F>, txn: &Txn<F>) -> Result<()> {
-        let mut batch: Vec<Vec<u8>> = Vec::new();
-        let delete = async |batch: &mut Vec<Vec<u8>>| -> Result<()> {
-            let keys: Vec<&[u8]> = batch.iter().map(Vec::as_slice).collect();
-            values.entries.prefetch(txn.database(), &keys).await?;
-            for k in batch.drain(..) {
-                values.entries.delete(txn, &k).await?;
-            }
-            Ok(())
-        };
-        self.each(async |k, _| {
-            batch.push(k);
+        let mut batch: Vec<Filed> = Vec::new();
+        let mut heads = Heads::default();
+        self.each_node(async |head, label, _| {
+            batch.extend(heads.push(head, label));
             if batch.len() >= WRITE_BATCH {
-                delete(&mut batch).await?;
+                values
+                    .remove_filed(txn, &std::mem::take(&mut batch))
+                    .await?;
             }
             Ok(())
         })
         .await?;
-        delete(&mut batch).await
+        batch.extend(heads.finish());
+        values.remove_filed(txn, &batch).await
     }
 
     /// Hands each entry to `f`, in key order, then removes the files.
-    async fn each(mut self, mut f: impl AsyncFnMut(Vec<u8>, Vec<u8>) -> Result<()>) -> Result<()> {
+    async fn each(self, mut f: impl AsyncFnMut(Vec<u8>, Vec<u8>) -> Result<()>) -> Result<()> {
+        let mut g = Grouper::default();
+        self.each_node(async |head, label, rest| {
+            if let Some((k, v)) = g.push(head, label, rest) {
+                f(k, v).await?;
+            }
+            Ok(())
+        })
+        .await?;
+        if let Some((k, v)) = g.finish() {
+            f(k, v).await?;
+        }
+        Ok(())
+    }
+
+    /// Hands each node to `f` as its head, label and rest, sorted by them,
+    /// then removes the files.
+    async fn each_node(
+        mut self,
+        mut f: impl AsyncFnMut(&[u8], &[u8], &[u8]) -> Result<()>,
+    ) -> Result<()> {
         while let Some(e) = self.open.pop() {
             self.close(e).await?;
         }
         self.text.close().await?;
         let mut merged = self.sorter.finish().await?;
-        let mut g = Grouper::default();
         while let Some((key, value)) = merged.next().await? {
             let mut at = 0;
             let head_len = varint(&value, &mut at)?;
@@ -978,12 +1057,7 @@ impl<F: Fs + Clone> ValueEntries<F> {
                 .ok_or_else(|| corrupt("short sorted value entry"))?;
             OrdPath::from_bytes(label)
                 .map_err(|e| corrupt(format!("bad label in sorted value entry: {e}")))?;
-            if let Some((k, v)) = g.push(&key[..head_len], label, entry) {
-                f(k, v).await?;
-            }
-        }
-        if let Some((k, v)) = g.finish() {
-            f(k, v).await?;
+            f(&key[..head_len], label, entry).await?;
         }
         merged.close().await
     }
@@ -1009,6 +1083,53 @@ impl OpenElement {
     fn is_marker(&self) -> bool {
         self.has_element && !self.has_text
     }
+}
+
+/// Where the flags and exact value of a node that start at `at` end.
+fn value_end(v: &[u8], mut at: usize) -> Result<usize> {
+    let short = || corrupt("value index entry is cut short");
+    let flags = *v.get(at).ok_or_else(short)?;
+    at += 1;
+    if flags & HAS_EXACT != 0 {
+        let len = varint(v, &mut at)?;
+        at = at.checked_add(len).ok_or_else(short)?;
+    }
+    Ok(at)
+}
+
+/// The entry of element or attribute `label` of `doc`, on `path`, as
+/// [`entries_with`] makes it: its head and the bytes after its label.
+fn single_entry(doc: &StoredDocument, path: PathId, label: &OrdPath) -> Result<(Vec<u8>, Vec<u8>)> {
+    let node = doc
+        .find(label)
+        .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
+    if doc.kind(node) == NodeKind::Element {
+        // A wrapper holds elements and no text of its own but whitespace.
+        let (mut element, mut text) = (false, false);
+        let mut child = doc.first_child(node);
+        while let Some(c) = child {
+            match doc.kind(c) {
+                NodeKind::Element => element = true,
+                NodeKind::Text => {
+                    text = doc
+                        .string_value(c)
+                        .bytes()
+                        .any(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+                }
+                _ => {}
+            }
+            if text {
+                break;
+            }
+            child = doc.next_sibling(c);
+        }
+        if element && !text {
+            return Ok((marker_head(path, doc.doc_id()), Vec::new()));
+        }
+    }
+    let value = doc.string_value(node);
+    let (head, _, rest) = value_entry(path, doc.doc_id(), label.clone(), &value);
+    Ok((head, rest))
 }
 
 /// The entry of a node with string value `value`: its head, its label and
@@ -1155,11 +1276,72 @@ impl<F: Fs + Clone> ValueIndex<F> {
         paths: &PathIndex<F>,
         doc: &StoredDocument,
     ) -> Result<()> {
-        let entries = entries_of(paths, doc).await?;
-        let keys: Vec<&[u8]> = entries.iter().map(|(k, _)| k.as_slice()).collect();
+        let filed = nodes_with(doc, paths.postings_of(doc).await?)?.heads();
+        for batch in filed.chunks(WRITE_BATCH) {
+            self.remove_filed(txn, batch).await?;
+        }
+        Ok(())
+    }
+
+    /// Removes the lists `filed` says.
+    async fn remove_filed(&self, txn: &Txn<F>, filed: &[Filed]) -> Result<()> {
+        let keys: Vec<&[u8]> = filed
+            .iter()
+            .map(|f| match f {
+                Filed::One(k) | Filed::Many(k) => k.as_slice(),
+            })
+            .collect();
         self.entries.prefetch(txn.database(), &keys).await?;
-        for (k, _) in &entries {
-            self.entries.delete(txn, k).await?;
+        for f in filed {
+            match f {
+                Filed::One(k) => {
+                    self.entries.delete(txn, k).await?;
+                }
+                Filed::Many(head) => lists::remove(&self.entries, txn, head).await?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes the entries of a document in `txn` to those of its new
+    /// version: only the lists of nodes whose value, or whose kind of
+    /// entry, is not the same are written.
+    ///
+    /// # Errors
+    /// Storage errors, or damaged entries.
+    pub async fn edit(&self, txn: &Txn<F>, paths: &PathIndex<F>, edit: &DocEdit) -> Result<()> {
+        let mut old = Paths::new(paths, &edit.old);
+        let mut new = Paths::new(paths, &edit.new);
+        let mut heads = HeadChanges::new();
+        for label in &edit.valued {
+            let was = match old.of(label).await? {
+                Some(p) => Some(single_entry(&edit.old, p, label)?),
+                None => None,
+            };
+            let is = match new.of(label).await? {
+                Some(p) => Some(single_entry(&edit.new, p, label)?),
+                None => None,
+            };
+            if was == is {
+                continue;
+            }
+            if let Some((head, _)) = was {
+                heads.entry(head).or_default().insert(label.clone(), None);
+            }
+            if let Some((head, rest)) = is {
+                heads
+                    .entry(head)
+                    .or_default()
+                    .insert(label.clone(), Some(rest));
+            }
+        }
+        for (head, changes) in &heads {
+            let node_end = if head.get(4) == Some(&WRAPPER_MARKER) {
+                lists::labels_only
+            } else {
+                value_end
+            };
+            lists::edit(&self.entries, txn, head, changes, node_end).await?;
         }
         Ok(())
     }

@@ -11,6 +11,8 @@ use urdr_nodestore::record::{Body, Record};
 use urdr_nodestore::{Name, OrdPath, StoredDocument};
 
 use crate::check::{Compared, Ordered, Records, Tally};
+use crate::edit::{DocEdit, HeadChanges, Paths};
+use crate::lists;
 use crate::sort::Sorter;
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, prefix_end};
 
@@ -168,6 +170,15 @@ pub(crate) fn put_label(prev: &[u8], label: &[u8], out: &mut Vec<u8>) {
     put_varint(shared, out);
     put_varint(label.len() - shared, out);
     out.extend_from_slice(&label[shared..]);
+}
+
+/// What the keys of document `doc`'s lists on `path` start with, before
+/// the first label.
+fn list_head(path: PathId, doc: u64) -> Vec<u8> {
+    let mut k = Vec::with_capacity(12);
+    k.extend_from_slice(&path.to_be_bytes());
+    k.extend_from_slice(&doc.to_be_bytes());
+    k
 }
 
 /// The entries one document's nodes on one path take: each key holds the
@@ -363,7 +374,9 @@ impl<F: Fs + Clone> fmt::Debug for PathIndex<F> {
 pub struct PathEntries<F: Fs + Clone> {
     doc: u64,
     walk: Walk,
-    sorter: Sorter<F>,
+    /// The entries to add; `None` when the document's are removed, for
+    /// which its paths are enough.
+    sorter: Option<Sorter<F>>,
 }
 
 impl<F: Fs + Clone> fmt::Debug for PathEntries<F> {
@@ -403,12 +416,14 @@ impl<F: Fs + Clone> PathEntries<F> {
             }
         }
         let postings = std::mem::take(&mut self.walk.out);
-        let mut key = Vec::new();
-        for (path, label) in &postings {
-            key.clear();
-            key.extend_from_slice(&path.to_be_bytes());
-            key.extend_from_slice(label.as_bytes());
-            self.sorter.push(&key, &[]).await?;
+        if let Some(sorter) = &mut self.sorter {
+            let mut key = Vec::new();
+            for (path, label) in &postings {
+                key.clear();
+                key.extend_from_slice(&path.to_be_bytes());
+                key.extend_from_slice(label.as_bytes());
+                sorter.push(&key, &[]).await?;
+            }
         }
         Ok(postings)
     }
@@ -422,23 +437,24 @@ impl<F: Fs + Clone> PathEntries<F> {
             .await
     }
 
-    /// Deletes the entries in `txn`, in key order: those of a document
-    /// already stored, read again a batch of records at a time, to remove
-    /// it. Paths are never removed, so [`push`](Self::push) adds none.
+    /// Deletes the entries of the document in `txn`: one already stored,
+    /// read again a batch of records at a time, to remove it
+    /// ([`PathIndex::removal`]). Paths are never removed, so
+    /// [`push`](Self::push) adds none.
     ///
     /// # Errors
     /// Storage errors.
     pub async fn remove(self, paths: &PathIndex<F>, txn: &Txn<F>) -> Result<()> {
-        self.each(async |k, _| {
-            paths.postings.delete(txn, k).await?;
-            Ok(())
-        })
-        .await
+        let used = self.walk.seen.into_values().collect();
+        paths.remove_lists(txn, self.doc, used).await
     }
 
     /// Hands each entry to `f`, in key order, then removes the run files.
     async fn each(self, mut f: impl AsyncFnMut(&[u8], &[u8]) -> Result<()>) -> Result<()> {
-        let mut merged = self.sorter.finish().await?;
+        let Some(sorter) = self.sorter else {
+            return Ok(());
+        };
+        let mut merged = sorter.finish().await?;
         let mut w = ListWriter::new(self.doc);
         const ID: usize = std::mem::size_of::<PathId>();
         while let Some((k, _)) = merged.next().await? {
@@ -706,7 +722,7 @@ impl<F: Fs + Clone> PathIndex<F> {
     /// The ID of the path `parent` + `step`, adding it to the summary if
     /// new. Like the name dictionary, the summary is not versioned: a path
     /// added by a transaction that aborts stays, with no entries.
-    async fn intern(&self, parent: PathId, step: &PathStep) -> Result<PathId> {
+    pub(crate) async fn intern(&self, parent: PathId, step: &PathStep) -> Result<PathId> {
         let key = (parent, step.clone());
         loop {
             let found = self.ids.borrow().get(&key).copied();
@@ -772,8 +788,20 @@ impl<F: Fs + Clone> PathIndex<F> {
         Ok(PathEntries {
             doc,
             walk: Walk::default(),
-            sorter: Sorter::named(self.db.fs().clone(), self.db.dir(), "paths", memory).await?,
+            sorter: Some(
+                Sorter::named(self.db.fs().clone(), self.db.dir(), "paths", memory).await?,
+            ),
         })
+    }
+
+    /// Starts removing the entries of document `doc` as its records arrive
+    /// a batch at a time ([`PathEntries::remove`]).
+    pub fn removal(&self, doc: u64) -> PathEntries<F> {
+        PathEntries {
+            doc,
+            walk: Walk::default(),
+            sorter: None,
+        }
     }
 
     /// The summary as it is now, for [`PathTable::postings_of`] on any
@@ -815,11 +843,49 @@ impl<F: Fs + Clone> PathIndex<F> {
         Ok(())
     }
 
-    /// Removes the entries of `doc` in `txn`. The lists are cut the same
-    /// way as when they were added, so their keys are found again.
+    /// Removes the entries of `doc` in `txn`: every list under one of its
+    /// paths, wherever edits have cut them.
     pub async fn remove(&self, txn: &Txn<F>, doc: &StoredDocument) -> Result<()> {
-        for (k, _) in self.entries_of(doc).await? {
-            self.postings.delete(txn, &k).await?;
+        let postings = self.postings_of(doc).await?;
+        let used = postings.into_iter().map(|(p, _)| p).collect();
+        self.remove_lists(txn, doc.doc_id(), used).await
+    }
+
+    /// Removes the lists of document `doc` under `paths`.
+    async fn remove_lists(&self, txn: &Txn<F>, doc: u64, paths: BTreeSet<PathId>) -> Result<()> {
+        for p in paths {
+            lists::remove(&self.postings, txn, &list_head(p, doc)).await?;
+        }
+        Ok(())
+    }
+
+    /// Changes the entries of a document in `txn` to those of its new
+    /// version: only the lists of nodes that are new, gone or have another
+    /// path are written.
+    ///
+    /// # Errors
+    /// Storage errors, or damaged entries.
+    pub async fn edit(&self, txn: &Txn<F>, edit: &DocEdit) -> Result<()> {
+        let mut old = Paths::new(self, &edit.old);
+        let mut new = Paths::new(self, &edit.new);
+        let doc = edit.new.doc_id();
+        let mut heads = HeadChanges::new();
+        for label in &edit.moved {
+            let (was, is) = (old.of(label).await?, new.of(label).await?);
+            if was == is {
+                continue;
+            }
+            for (path, entry) in [(was, None), (is, Some(Vec::new()))] {
+                if let Some(p) = path {
+                    heads
+                        .entry(list_head(p, doc))
+                        .or_default()
+                        .insert(label.clone(), entry);
+                }
+            }
+        }
+        for (head, changes) in &heads {
+            lists::edit(&self.postings, txn, head, changes, lists::labels_only).await?;
         }
         Ok(())
     }

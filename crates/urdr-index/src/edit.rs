@@ -1,0 +1,234 @@
+//! Which nodes an edit touches, for the indexes (work package U-08,
+//! decision `partial-writes`).
+//!
+//! The node store says which nodes of a document differ between two
+//! versions ([`Changes`]). What an index holds of a node can depend on
+//! more than the node: its path on the names of the elements above it, its
+//! value and the keys of a range index on what is inside it. [`DocEdit`]
+//! finds the nodes whose entries may differ, so that each index works out
+//! only those, for both versions, and writes only what is not the same.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use urdr_io::Fs;
+use urdr_nodestore::{Changes, OrdPath, StoredDocument};
+use urdr_xdm::{NodeKey, NodeKind, TreeSource};
+
+use crate::path::{NodeTest, PathId, PathIndex, PathStep, Result, corrupt};
+
+/// The namespace of `xml:lang`.
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+
+/// Two versions of a document and the nodes whose index entries may
+/// differ between them.
+#[derive(Debug)]
+pub struct DocEdit {
+    pub(crate) old: Arc<StoredDocument>,
+    pub(crate) new: Arc<StoredDocument>,
+    /// The elements and attributes that are new, gone, or have another
+    /// path because their own name or one above them changed.
+    pub(crate) moved: BTreeSet<OrdPath>,
+    /// The elements and attributes whose string value may differ, and the
+    /// moved ones.
+    pub(crate) valued: BTreeSet<OrdPath>,
+    /// The elements and attributes with any change in their subtree, and
+    /// the moved ones.
+    pub(crate) around: BTreeSet<OrdPath>,
+    /// Whether namespace declarations changed, which every node below
+    /// may tell.
+    pub(crate) namespaces: bool,
+    /// Whether the text an index of units reads may differ.
+    text: bool,
+}
+
+/// The kind of node `label` of `doc`, if it is there.
+fn node(doc: &StoredDocument, label: &OrdPath) -> Option<(NodeKey, NodeKind)> {
+    let k = doc.find(label)?;
+    Some((k, doc.kind(k)))
+}
+
+fn is_named(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Element | NodeKind::Attribute)
+}
+
+/// Adds the elements and attributes in the subtree of `top`, and `top`.
+fn add_subtree(doc: &StoredDocument, top: NodeKey, to: &mut BTreeSet<OrdPath>) {
+    let mut stack = vec![top];
+    while let Some(k) = stack.pop() {
+        if !is_named(doc.kind(k)) {
+            continue;
+        }
+        to.extend(doc.label(k).cloned());
+        let mut a = doc.first_attribute(k);
+        while let Some(x) = a {
+            to.extend(doc.label(x).cloned());
+            a = doc.next_attribute(x);
+        }
+        let mut c = doc.first_child(k);
+        while let Some(x) = c {
+            stack.push(x);
+            c = doc.next_sibling(x);
+        }
+    }
+}
+
+/// Whether attribute `k` can change how text is cut into words: `xml:lang`
+/// and the `break` of milestones.
+fn shapes_text(doc: &StoredDocument, k: NodeKey) -> bool {
+    doc.name(k).is_none_or(|q| match q.namespace() {
+        Some(XML_NS) => q.local_name() == "lang",
+        None | Some("") => q.local_name() == "break",
+        _ => false,
+    })
+}
+
+impl DocEdit {
+    /// The nodes touched when `old` became `new`, which differ by
+    /// `changes`.
+    pub fn new(old: Arc<StoredDocument>, new: Arc<StoredDocument>, changes: &Changes) -> Self {
+        let mut out = Self {
+            old,
+            new,
+            moved: BTreeSet::new(),
+            valued: BTreeSet::new(),
+            around: BTreeSet::new(),
+            namespaces: false,
+            text: false,
+        };
+        // The elements around a change, each found once.
+        let mut above: BTreeSet<OrdPath> = BTreeSet::new();
+        for label in changes.labels() {
+            let (a, b) = (node(&out.old, label), node(&out.new, label));
+            let kind = |n: Option<(NodeKey, NodeKind)>| n.map(|(_, k)| k);
+            let is = |k: NodeKind| [kind(a), kind(b)].iter().flatten().all(|x| *x == k);
+            let named = [kind(a), kind(b)].into_iter().flatten().any(is_named);
+            if named {
+                out.around.insert(label.clone());
+                out.valued.insert(label.clone());
+                match (a, b) {
+                    (Some((x, ka)), Some((y, kb))) if ka == kb => {
+                        if out.old.name(x) != out.new.name(y) {
+                            add_subtree(&out.old, x, &mut out.moved);
+                            add_subtree(&out.new, y, &mut out.moved);
+                        } else if ka == NodeKind::Element {
+                            out.namespaces = true;
+                        }
+                    }
+                    _ => {
+                        out.moved.insert(label.clone());
+                    }
+                }
+            }
+            // Comments and processing instructions are in no string value,
+            // and an attribute's is its own.
+            let quiet = is(NodeKind::Comment) || is(NodeKind::ProcessingInstruction);
+            let attribute = is(NodeKind::Attribute);
+            if attribute {
+                out.text |= a.is_some_and(|(k, _)| shapes_text(&out.old, k))
+                    || b.is_some_and(|(k, _)| shapes_text(&out.new, k));
+            } else if !quiet {
+                out.text = true;
+            }
+            let mut up = label.parent();
+            while let Some(p) = up.filter(|p| p.parent_len().is_some()) {
+                let known = !out.around.insert(p.clone());
+                let valued = !quiet && !attribute;
+                if known && (!valued || above.contains(&p)) {
+                    break;
+                }
+                if valued {
+                    above.insert(p.clone());
+                }
+                up = p.parent();
+            }
+        }
+        out.valued.extend(above);
+        out.valued.extend(out.moved.iter().cloned());
+        out.around.extend(out.moved.iter().cloned());
+        out
+    }
+
+    /// Whether the words of every unit of a full-text index on elements
+    /// are the same in both versions, for certain.
+    pub fn same_text(&self) -> bool {
+        !self.text
+    }
+
+    /// The version before.
+    pub fn old(&self) -> &Arc<StoredDocument> {
+        &self.old
+    }
+
+    /// The version after.
+    pub fn new_version(&self) -> &Arc<StoredDocument> {
+        &self.new
+    }
+}
+
+/// The paths of single nodes of one version, found from their names and
+/// those of the elements above them.
+pub(crate) struct Paths<'a, F: Fs + Clone> {
+    index: &'a PathIndex<F>,
+    doc: &'a StoredDocument,
+    known: HashMap<OrdPath, PathId>,
+}
+
+impl<'a, F: Fs + Clone> Paths<'a, F> {
+    pub(crate) fn new(index: &'a PathIndex<F>, doc: &'a StoredDocument) -> Self {
+        Self {
+            index,
+            doc,
+            known: HashMap::new(),
+        }
+    }
+
+    /// The path of element or attribute `label`, `None` when it is not in
+    /// this version. New paths go into the summary.
+    pub(crate) async fn of(&mut self, label: &OrdPath) -> Result<Option<PathId>> {
+        if self.doc.find(label).is_none() {
+            return Ok(None);
+        }
+        // The nodes from here up to one whose path is known.
+        let mut below = Vec::new();
+        let mut at = Some(label.clone());
+        let mut path: PathId = 0;
+        while let Some(l) = at {
+            let Some(parent) = l.parent() else { break };
+            if let Some(&p) = self.known.get(&l) {
+                path = p;
+                break;
+            }
+            below.push(l);
+            at = Some(parent);
+        }
+        for l in below.into_iter().rev() {
+            let k = self
+                .doc
+                .find(&l)
+                .ok_or_else(|| corrupt(format!("node {label} has no ancestor {l}")))?;
+            let kind = match self.doc.kind(k) {
+                NodeKind::Element => NodeTest::Element,
+                NodeKind::Attribute => NodeTest::Attribute,
+                _ => return Err(corrupt(format!("node {l} has no path"))),
+            };
+            let name = self
+                .doc
+                .name(k)
+                .ok_or_else(|| corrupt(format!("node {l} has no name")))?;
+            let step = PathStep {
+                kind,
+                uri: name.namespace().unwrap_or("").to_owned(),
+                local: name.local_name().to_owned(),
+            };
+            path = self.index.intern(path, &step).await?;
+            if kind == NodeTest::Element {
+                self.known.insert(l, path);
+            }
+        }
+        Ok(Some(path))
+    }
+}
+
+/// Changes to lists by their head ([`crate::lists`]).
+pub(crate) type HeadChanges = BTreeMap<Vec<u8>, crate::lists::ListChanges>;

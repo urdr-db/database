@@ -69,14 +69,16 @@ impl Rng {
     }
 
     fn document(&mut self) -> String {
-        let entries: String = (0..self.below(40)).map(|_| self.entry()).collect();
+        // Some with lists and text of more than one record.
+        let most = if self.below(4) == 0 { 700 } else { 40 };
+        let entries: String = (0..self.below(most)).map(|_| self.entry()).collect();
         format!("<r>{entries}</r>")
     }
 
     /// An update of some node: not every one is allowed everywhere.
     fn update(&mut self) -> String {
         let at = self.below(150) + 1;
-        let one = match self.below(9) {
+        let one = match self.below(13) {
             0 => "delete node $n".to_owned(),
             1 => format!("insert node {} before $n", self.entry()),
             2 => format!("insert node {} after $n", self.entry()),
@@ -85,7 +87,20 @@ impl Rng {
             5 => format!("replace value of node $n with '{}'", self.words()),
             6 => format!("replace node $n with {}", self.entry()),
             7 => format!("rename node $n as '{}'", self.pick(&["e", "k", "w", "q"])),
-            _ => format!("insert node attribute n {{ '{}' }} into $n", self.below(4)),
+            8 => format!("insert node attribute n {{ '{}' }} into $n", self.below(4)),
+            9 => format!(
+                "insert node attribute xml:lang {{ '{}' }} into $n",
+                self.pick(&["cs", "en", "la"])
+            ),
+            10 => "insert node <!-- a note --> after $n".to_owned(),
+            11 => format!(
+                "insert node <lb break='{}'/> before $n",
+                self.pick(&["no", "yes"])
+            ),
+            _ => format!(
+                "insert node text {{ '{} ' }} as first into $n",
+                self.words()
+            ),
         };
         let nodes = self.pick(&["//node()", "//*", "//@*", "//e", "//k", "//text()"]);
         let many = self.below(5) == 0;

@@ -213,10 +213,29 @@ async fn worker(
             if was != model.remove(&k).is_some() {
                 return Err(format!("delete {k:?} returned {was}"));
             }
-        } else if roll < 92 {
+        } else if roll < 88 {
             let got = tree.get(&t, &k).await.map_err(|e| format!("get: {e}"))?;
             if got.as_ref() != model.get(&k) {
                 return Err(format!("get {k:?}: wrong value"));
+            }
+        } else if roll < 92 {
+            // Backwards to the task's own key before this one, past those
+            // of the other tasks, which change meanwhile.
+            let mut at = k.clone();
+            let got = loop {
+                match tree.before(&t, &at).await {
+                    Err(e) => return Err(format!("before: {e}")),
+                    Ok(None) => break None,
+                    Ok(Some((b, _))) if b >= at => {
+                        return Err(format!("before {at:?}: found {b:?}"));
+                    }
+                    Ok(Some((b, v))) if b.last() == Some(&task) => break Some((b, v)),
+                    Ok(Some((b, _))) => at = b,
+                }
+            };
+            let want = model.range(..k.clone()).next_back();
+            if got.as_ref().map(|(k, v)| (k, v)) != want {
+                return Err(format!("before {k:?}: wrong entry"));
             }
         } else {
             let from = key_of(h.random_below(space), task);
