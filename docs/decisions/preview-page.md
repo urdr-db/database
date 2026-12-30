@@ -27,6 +27,21 @@ a TEI page's stylesheet from the web never loaded.
   stylesheet runs again a moment after its text, its Source tab's text or
   a project file changes.
 
+Changed on 30 Dec 2026 by Martin: the user may let one preview run its
+page's own scripts.
+
+- **Off until asked, for one preview.** A page with scripts says that they
+  are off, with **Allow scripts in this preview**. The answer is forgotten
+  when that preview is closed, and is never saved.
+- **Still cut off.** The frame stays without an origin, so a script
+  reaches neither Studio's storage nor its connection nor the login. It
+  can send what the page shows to a website, which Studio's text says.
+- **Inline scripts only.** Scripts a page loads from the web do not run:
+  the policy the server sends with `preview.html` does not allow them, and
+  it is unchanged.
+- **Not in the desktop app**, whose frames share a web view with the app's
+  own commands.
+
 Options considered:
 
 - **Loosen Studio's own policy** for styles, images and fonts from

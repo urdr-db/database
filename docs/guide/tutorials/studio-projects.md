@@ -121,12 +121,12 @@ deletes them. There are two ways to keep them safe.
 card to download it as a zip. For this project the zip holds:
 
 ```
-.urdr-project.json
+.urdr-studio.json
 letter.xsl
 queries/check.xq
 ```
 
-`.urdr-project.json` keeps the name, icon, colour, the letters collection entry and the
+`.urdr-studio.json` keeps the name, icon, colour, the letters collection entry and the
 link of `letter.xsl` to `edition/xsl/letter.xsl`. A colleague can open
 it with **Import…** on their own Projects page and gets the same
 project, its databases and links included.

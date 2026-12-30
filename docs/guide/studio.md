@@ -386,9 +386,10 @@ sees it; it only sees what you later choose to save into it.
   so keep your edits (Ctrl+S) first.
 - **Zip files.** On the Projects page, the arrow on a project's card (or
   **Export as zip** on its right-click menu) downloads the project as a
-  zip: its files in their folders, and `.urdr-project.json` with its
-  icon, colour, bookmarks, links to stored documents and the places its
-  folders are published to. **Import…** makes
+  zip: its files in their folders, and `.urdr-studio.json` with its
+  icon, colour, bookmarks, links to stored documents, the places its
+  folders are published to, and its stylesheets' schemas and run
+  settings. **Import…** makes
   a new project from such a zip, or from any zip of text files, such as a
   folder you zipped yourself: a single folder around everything is
   dropped, and files that are not text are left out and listed. A zip may
@@ -398,8 +399,10 @@ sees it; it only sees what you later choose to save into it.
   on your computer instead of in the browser, so other programs (an
   editor, git, a backup) see the same files:
   - **Open folder…** on the Projects page opens a folder as a project. A
-    folder that holds `.urdr-project.json` brings back its name, icon,
-    colour, bookmarks, links and publish places; any other folder becomes
+    folder that holds `.urdr-studio.json` brings back its name, icon,
+    colour, bookmarks, links, publish places and stylesheet settings (so
+    does `.urdr-project.json`, the file's name before Studio 0.9, which
+    Studio replaces at the next change); any other folder becomes
     a project named after it. A folder project keeps where it publishes,
     and what it last published, in that file, so a copy of the folder,
     such as a git clone, publishes to the same places.
@@ -407,8 +410,8 @@ sees it; it only sees what you later choose to save into it.
     browser project into an empty folder you pick. Its files are then
     written there and no longer kept in the browser.
   - Studio shows only XQuery, XPath, XSLT and XML files (`.xq`, `.xqy`,
-    `.xquery`, `.xql`, `.xqm`, `.xpath`, `.xp`, `.xsl`, `.xslt`, `.xml`),
-    and skips `.git`, `.svn`, `.hg`, `node_modules` and `__MACOSX`.
+    `.xquery`, `.xql`, `.xqm`, `.xpath`, `.xp`, `.xsl`, `.xslt`, `.xml`)
+    and schemas (`.rng`, `.sch`, `.xsd`, `.odd`), and skips `.git`, `.svn`, `.hg`, `node_modules` and `__MACOSX`.
     Other files stay as they are, and Studio refuses to delete or move a
     folder that holds any of them.
   - Files changed or added by other programs show when you come back to
@@ -517,7 +520,8 @@ still checked by the server.
   and hover cards use it too. The first compile takes a few seconds for a
   small ODD and a few minutes for one as large as `tei_all`, with a note
   in the status line; the result is kept until the ODD changes, also
-  after Studio is closed. Documents stored in Urðr cannot name an ODD
+  after Studio is closed. **Save as RELAX NG…** in the ODD tab's menu
+  saves the compiled schema in the project. Documents stored in Urðr cannot name an ODD
   yet: the server checks those.
 - **When a download fails**, because the site has no https or does not
   allow browsers to download from it, the state above the editor says so;
@@ -745,10 +749,23 @@ your query tabs. If it is open already, Studio switches to its tab.
   schema cannot know where a template's output ends up. In `select`,
   `test`, `match` and the other attributes that hold XPath, and in the
   `{…}` of attribute value templates, Studio suggests the functions
-  (XPath's, XSLT's and the stylesheet's own) and, after `$`, the
-  variables and parameters in scope. `xsl:call-template name="…"`
-  suggests the named templates, and `mode="…"` the modes. All of this
-  works without a server.
+  (XPath's, XSLT's and the stylesheet's own), after `$` the variables
+  and parameters in scope, and the elements and attributes of the
+  documents it reads, first those that can stand in that place.
+  `xsl:call-template name="…"` suggests the named templates, and
+  `mode="…"` the modes. Names declared in included and imported
+  stylesheets are suggested too. While you type a call, a box shows its
+  arguments (Ctrl+Shift+Space opens it). All of this works without a
+  server.
+- **In a query**, the functions and variables of the modules it imports
+  are suggested too.
+- **Your own schemas for stylesheets.** If your edition has its own TEI
+  customisation, choose **Schemas…** in the menu of a project's
+  stylesheet tab and pick a schema file of the project (`.rng`, `.rnc`,
+  `.xsd` or `.odd`) for the TEI namespace, or for any other the
+  stylesheet uses. Suggestions, hover cards and the check of names then
+  follow it instead of the TEI and HTML that come with Studio. The choice
+  counts for every stylesheet of the project.
 - **Format** (Shift+Alt+F, or Ctrl+Shift+P with Oxygen's keys) puts
   each element of element-only content on its own line, indented. Text,
   mixed content such as `<p>Dear <name>Ada</name>,</p>`, `xsl:text`,
@@ -814,12 +831,22 @@ next to the data, in stylesheet tabs of the query workbench.
   XSLT specification asks; ticked, a false one stops the run with
   `XTMM9001`. **Timeout** limits the run and **Cores** says how many
   processor cores it may use, as for queries.
+  For a stylesheet of a project, the source and the parameters are kept
+  in the project's settings, and are there again when you open the
+  stylesheet, also from a zip or on another computer. So don't put a
+  password in a parameter of a project you share.
 - **Run** (Ctrl+Enter) runs it. **Results** lists the principal result
   first, then each `xsl:result-document` by its `href`, with its output
   method and size. Copy or download each one; an HTML result has
   **Preview**, which shows the page as a browser would: its styles,
-  images and fonts load, from the web too, and its scripts do not run
-  (decision `preview-page`). While a result is previewed, the stylesheet
+  images and fonts load, from the web too, and from the project or the
+  database when the page names them by a relative address (read next to
+  the source document). Its scripts do not run (decision `preview-page`)
+  unless you click **Allow scripts in this preview**, which lasts until
+  you close that preview. They can't reach Studio or your login, but
+  they can send what the page shows to a website, so allow them only for
+  stylesheets you trust. Scripts the page loads from the web stay off,
+  and the desktop app does not offer this. While a result is previewed, the stylesheet
   runs again a moment after you edit it, its Source tab or a project
   file, and the page follows, keeping its scroll; a run that fails then
   leaves the page as it was and lists its error under **Messages**.
@@ -1274,7 +1301,9 @@ document, an IDREF its DTD declares). In the right-click menu:
   every pointer to it under **Found**, beside **Problems** below the
   editor. Click one to go to it.
 - **Rename element** (F2), on an id or a pointer, selects the id and
-  every pointer to it, so what you type renames them all.
+  every pointer to it, so what you type renames them all. On a name a
+  stylesheet declares it renames that instead
+  ([Definitions, references and the Outline](#definitions-references-and-the-outline)).
 - **Evaluate XPath…** opens **Found** with a field for an XPath
   expression. Press Enter to evaluate it on the text as it is now, saved
   or not; it needs no server. Names without a prefix are in the
@@ -1310,6 +1339,22 @@ right-click menu:
 - **Show outline** opens the **Outline** tab below the editor: the
   templates, functions, global variables and parameters, modes, keys
   and attribute sets of this module, in order. Click one to go to it.
+- **Rename name…** (F2), in a stylesheet, on a variable, parameter,
+  function, template, mode, key or attribute set, renames it everywhere:
+  in this stylesheet, those it includes and those that include it. Each
+  changed file opens in a tab, where you can look at the change and undo
+  it; stored ones are not saved until you save them. A rename that would
+  change what the stylesheet does is refused, with the reason.
+
+Point at a name in a stylesheet, or at an `xsl:` instruction, to see
+what it is and where it is declared.
+
+Studio marks names in a stylesheet that are not declared, and element
+and attribute names in XPath that the schema doesn't have, with the name
+you likely meant. Nothing is said of a name that a stylesheet including
+this one declares. A variable or parameter that nothing uses is faded.
+**Ctrl+.** offers the fixes: change the name, declare it, or remove what
+is unused.
 
 Included and imported modules are read from the open tabs as they are
 now, saved or not, else from the project (for a project file) or from
@@ -1321,7 +1366,8 @@ a tab that is neither, against the project's top folder.
 
 In XSLT and Schematron, the XPath in attributes such as `select`,
 `test`, `match` and `context` is coloured as XPath, and so is the
-`{…}` of an attribute value template in a stylesheet.
+`{…}` of an attribute value template in a stylesheet, also in text where
+`expand-text="yes"` is on.
 
 In the editor, typing a quote or a bracket adds its closing partner,
 and with text selected it wraps the selection instead; Backspace
