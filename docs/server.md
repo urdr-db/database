@@ -63,7 +63,7 @@ To bind-mount a host folder instead of a volume, create it owned by uid 65532 wi
 To build the image without a Rust toolchain, take the Linux binary from the release. In a checkout of the release's tag, with `curl` and `unzip` installed:
 
 ```sh
-V=0.7.0
+V=0.7.1
 mkdir -p dist
 curl -fsSL https://github.com/urdr-db/database/releases/download/v$V/urdr-$V-x86_64-unknown-linux-musl.tar.gz | tar -xz --strip-components=1 -C dist
 scripts/fetch-studio.sh
