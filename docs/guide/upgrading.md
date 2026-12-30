@@ -70,6 +70,20 @@ a backup made after the upgrade.
   the whole document from inside an entry an index had found
   (`//e[@id = "5"]/count(//k)`) could give a wrong answer, because it saw
   only that entry. It now reads the whole document.
+- **Some updates are refused.** An update query that would leave a stored
+  document without exactly one root element fails with `urdr:DOC0001`. Use
+  `urdr:delete-document` to remove a document
+  ([Changing documents](updates.md#update-queries)).
+- **Modules loaded with `fn:load-xquery-module`.** A relative location now
+  means a file next to the module that makes the call, as in
+  `import module`. It used to be looked up next to the query's context
+  document ([Library modules](modules.md)).
+- **Docker.** If you copied the repository's `docker-compose.yml`, look at
+  the image's address in your copy. Until 0.7.0 the file still named the
+  old one, where nothing after 0.5.2 arrives. It must be
+  `ghcr.io/urdr-db/urdr`.
+- **Going back.** 0.6.0 cannot open an upgraded database. Restore the
+  backup that `urdr upgrade` made, with 0.6.0.
 
 Everything that is new is in the
 [release notes](../releases/0.7.0.md).

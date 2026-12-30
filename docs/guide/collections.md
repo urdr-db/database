@@ -135,6 +135,13 @@ query that steps sideways or up from a found node (`..`,
 its functions, gets whole documents as before, so its answers never
 change.
 
+Since 0.7.0 the same holds for a query's *context document*, the one it
+runs on when it says only `//entry[@id = "e5"]` without naming a document.
+Urdr reads it in part when the query looks at it only through such paths
+and an index answers them. The first such search of a 20 MB document took
+26 ms instead of 380 (measured 29 Dec 2026). A search reads a document
+below 256 KB whole anyway, which takes a few milliseconds (decision `context-reads`).
+
 Sorting the hits and keeping the first few is fast too, as long as it
 is written as one `for` over the lookup, ordered by the found node's own
 value: `(for $t in collection("library/glossary")//term[starts-with(., "co",

@@ -39,7 +39,12 @@ milliseconds. Name the document with `doc()`, as above, or start the path
 with `//` in the query's context document, and look only inside the nodes
 you found. An update that finds them by position
 (`//book[500]`), or steps to their parents or neighbours, reads the whole
-document first, which takes a second or two for 20 MB.
+document first, which takes a second or two for 20 MB. So does one that
+finds more than 24 places in the document, and one with
+`declare revalidation strict` or `lax`, which checks the whole new
+version. Either way only what changed is written, unless that is more than
+half of the document. The answer is the same in every case; there is
+nothing to set (decisions `edit-reads` and `partial-writes`).
 
 Besides changing nodes, an update query can create, replace, delete and
 rename whole stored documents:
