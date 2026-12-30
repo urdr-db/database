@@ -1,2 +1,2 @@
-- `docs`: the Studio guide covers finding and replacing in many files: a
-  project, a folder, a database or a collection.
+- `docs`: the Studio guide covers find and replace in every document of a
+  collection.
