@@ -4,5 +4,5 @@
 # sha256 below (the line for it in that release's SHA256SUMS) and unpacks
 # it into dist/studio, which the Dockerfile copies into the image. To ship
 # a newer Studio, change both lines in a pull request.
-version=0.8.0
-sha256=887ad2fb0709287945d2a5342f5d88c5ebdf9e4aab87d02f809f51a15be9fc25
+version=0.9.0
+sha256=3386d8d621b3442c83ea97af60300127c0dd5494ca0a229028f91bf85be23ec2

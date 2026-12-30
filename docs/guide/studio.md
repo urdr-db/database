@@ -10,8 +10,7 @@ Studio is made and released on its own, in
 version numbers (from 0.6.0), so a new Studio can come out without a new
 server. Each Studio release says which server versions it works with.
 The Docker image with Studio carries one Studio release, chosen when the
-image is built: the image of database 0.7.0 carries Studio 0.8.0, which
-checks the indexes of a database.
+image is built: the image of database 0.7.1 carries Studio 0.9.0.
 
 The examples below use the made-up `library` database of
 [Your first database](first-database.md).

@@ -1,0 +1,1 @@
+- The Docker image carries Urðr Studio 0.9.0.
