@@ -64,7 +64,7 @@ shows is marked **Manage**, and opening it switches to Manage, with
 
 ## Home
 
-Studio opens on Home, and the logo at the top of the left rail always
+Studio opens on Home, and the house at the top of the left rail always
 leads back to it. **Continue where you left off** reopens your last query
 and the project you have open, and your recent queries show how many
 items each returned, how long it took and when you ran it. **Learn**
@@ -87,8 +87,8 @@ latest requests in the server's log with who sent them. The numbers are
 read when Home opens; **Refresh** reads them again, and **Logs** ›
 **Metrics** follows them live.
 
-Without a server (the offline app), Home lists your projects and the
-servers you have logged in to before, each with **Log in**.
+Without a server (the offline and desktop apps), Home lists your projects,
+with **New project** and, where the browser can, **Open folder…**.
 
 ## Searching Studio
 
@@ -552,28 +552,25 @@ server. You install it from your browser (in Chrome and Edge, the install
 button in the address bar) and it then opens in its own window. It keeps
 a copy of itself, so it opens with no network at all.
 
-- **The start screen shows your projects above the login.** Click a
-  project, **New project**, **Open a folder**, **All projects**, or
-  **Start without a server** to work without logging in. Query, Projects and
-  Guides are there; Browse, Settings and Logs come with a login.
-- **The login folds away while no saved server answers.** The app asks
-  each saved server whether it answers. While none does and you have
-  projects, the projects take the whole half and **Connect to a server**
-  opens the login. Once a server answers, the login shows beside the
-  projects. **Hide** folds the projects instead and lists your servers in
-  detail: address, user, when you last used each and whether it answers.
-  Click one to fill the form, or right-click it to forget it. The app
-  remembers which you folded.
-- **Without a login** you edit, format and check your project files,
+- **The start screen shows your projects.** Click a project, **New
+  project**, **Open a folder**, **All projects**, or **Start without a
+  server**.
+- **The login is folded away** behind **Connect to a server**, at the foot
+  of the start screen. **Hide** folds the projects instead and lists your
+  servers in detail: address, user, when you last used each and whether it
+  answers. Click one to fill the form, or right-click it to forget it. The
+  app remembers that you hid the projects.
+- **Nothing about databases shows until you connect.** You edit, format,
+  check and [search](#find-and-replace-in-many-documents) your files,
   including against their schemas ([Project files and their
-  schemas](#project-files-and-their-schemas)), with the suggestions that
-  need no server, have queries and stylesheets checked as you type, and run a project's stylesheets ([Running stylesheets
-  without a server](#running-stylesheets-without-a-server)). Running
-  queries, **Explain**, transactions, database suggestions and **Copy to
-  database** wait until
-  you log in. **Log in** at the top right opens the login; once you are
-  in, Studio stays on the page you were on, and anything that waited for
-  the server works.
+  schemas](#project-files-and-their-schemas)), have queries and stylesheets
+  checked as you type, and run a project's stylesheets ([Running
+  stylesheets without a server](#running-stylesheets-without-a-server)).
+- **Connect to a server**, at the top right, opens the login from inside;
+  **Back to the editor** leaves it again. Once you are in, Studio stays on the page
+  you were on, and **Run** and **Explain** for queries, Browse, Search,
+  Settings, the history and the project's databases appear. **Disconnect**
+  takes you back to the start screen.
 - **One app, many servers.** The app keeps one set of projects, whichever
   server you log in to, and remembers your servers as the login screen
   always does.
@@ -585,7 +582,7 @@ a copy of itself, so it opens with no network at all.
   published.
 
 Studio served by a server is not the offline app: it always asks for a
-login first.
+login first, since it is there for that server's databases.
 
 ### The desktop app
 
@@ -1021,7 +1018,7 @@ next to the data, in stylesheet tabs of the query workbench.
 
 ### Running stylesheets without a server
 
-While you are not logged in, as in the offline app, **Run** in a
+While you are not connected to a server, as in the offline app, **Run** in a
 stylesheet tab runs it in your browser, with the same XSLT processor
 the server uses, so the outputs, messages and error codes are the same.
 The status line says *in this browser*.
