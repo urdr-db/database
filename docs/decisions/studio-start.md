@@ -59,9 +59,9 @@ that keeps the moving ink. This replaces "half and half":
   the panel to the login, and **Your projects** turns it back.
 - In the apps the login always lists the saved servers in detail. Hiding
   the projects to get that list is gone.
-- The name is drawn from the letters of Instrument Serif, with the cross
-  stroke that font leaves out of its ð; all else is set in Inter. The font
-  was chosen before but never bundled, so a substitute showed.
+- The name is set in Libre Caslon Condensed, and all else in Inter. The
+  serif chosen before, Instrument Serif, was never bundled, so a substitute
+  showed; it also draws ð without its cross stroke.
 
 The other choices were the ink in a rounded frame beside a roomier list,
 and the ink as a band across the top with the projects as cards under it.
