@@ -1,1 +1,0 @@
-- `docs`: `docs/server.md` shows how to build the Docker image from a release's Linux binary, without a Rust toolchain.

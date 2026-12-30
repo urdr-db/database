@@ -4,6 +4,44 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.7.1
+
+- `docs`: the Studio guide covers renaming, hovers, argument hints and name
+  checks in stylesheets, a project's own schemas and kept run settings,
+  previews with the project's files and with allowed scripts, and the
+  settings file's new name, `.urdr-studio.json`. The decision
+  `preview-page` says when a preview may run scripts.
+- `urdr-fulltext`: read postings faster. Unit numbers that stay (U-11) had made the slowest phrase
+  and proximity searches about 10% slower at 100 MB; numbers of one byte, nearly all of them, are
+  now read without a call, which makes these searches 10 to 15% faster than before U-11.
+- CI: the nightly test coverage job writes its report again. It creates the
+  folder for the report first, and frees disk space before the build.
+- `urdr-engine`: one check of a database's indexes (`urdr check`) runs at a
+  time on a server, and others wait for it. Many checks asked for together
+  could use up the server's memory (security finding M13, #950).
+- `docs`: refresh the user guide to `main` at `a4361c2`: more on moving to 0.7.0, when an update
+  reads a whole document, the exit codes of `urdr check`, how fast small edits are, and the 29 Dec
+  benchmark (100 MB and 1 GB), comparison and QT3 runs.
+- `docs`: the Studio guide says how the offline and desktop apps work as an
+  editor, with databases only once connected.
+- `docs`: the Studio guide covers the element and attribute names suggested in
+  a query's paths.
+- `docs`: the Studio guide covers explanations, argument hints and renaming
+  in queries.
+- The Docker image carries Urðr Studio 0.9.0.
+- `docs`: the Studio guide covers find and replace in every document of a
+  collection.
+- `docs`: the Studio guide covers the Search panel, which finds and replaces
+  in a project, a folder, a database or a collection.
+- `docs`: the Studio guide describes the new start screen and login, on one
+  panel over the ink.
+- `docs`: the Studio guide covers the Search page, comparing before a save
+  replaces someone else's version, results as a table and as CSV, what a
+  collection holds, and tagging names from a register.
+- `docs`: the Docker image `ghcr.io/urdr-db/urdr` is public, so it can be pulled without a login.
+- `docs`: `docs/server.md` shows how to build the Docker image from a release's Linux binary, without a Rust toolchain.
+
+
 ## 0.7.0
 
 - `urdr-engine`, `urdr-xq-plan`: a query that looks at its context document
