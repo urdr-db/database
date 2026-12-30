@@ -14,7 +14,7 @@
 //! Almost every unit of almost every document has part between 0, which
 //! is therefore written in no bytes at all.
 
-use urdr_index::Result;
+use urdr_index::{IndexError, Result};
 
 use crate::index::{corrupt, put_doc, put_varint, read_doc, varint};
 
@@ -61,8 +61,33 @@ pub(crate) fn put(prev: u64, n: u64, out: &mut Vec<u8>) {
 }
 
 /// Reads a number written by [`put`] after `prev`.
+///
+/// A search calls this for every posting it passes, and nearly all of
+/// them are one byte: the gap to a unit with part between 0. That case is
+/// decided here, inlined into the reading loops; the rest is a call.
+#[inline]
 pub(crate) fn read(b: &[u8], at: &mut usize, prev: u64) -> Result<u64> {
-    let bad = || corrupt("bad unit number");
+    match b.get(*at) {
+        Some(&n @ 2..0x80) => {
+            *at += 1;
+            // The main parts are the upper halves, so a sum that does not
+            // fit is a main part that does not. It is more than `prev`,
+            // as the gap is at least 1.
+            let gap = u64::from(n - 1) << 32;
+            (prev - between(prev)).checked_add(gap).ok_or_else(bad)
+        }
+        _ => read_long(b, at, prev),
+    }
+}
+
+#[cold]
+fn bad() -> IndexError {
+    corrupt("bad unit number")
+}
+
+/// [`read`] for numbers of any length.
+#[inline(never)]
+fn read_long(b: &[u8], at: &mut usize, prev: u64) -> Result<u64> {
     let (gap, sub) = match varint(b, at)? {
         0 => return Ok(prev),
         1 => (varint(b, at)?, varint(b, at)?),
@@ -247,6 +272,13 @@ mod tests {
         for b in [&[1u8, 0, 5][..], &[1, 0], &[0xff, 0xff, 0xff, 0xff, 0x7f]] {
             read(b, &mut 0, fresh(1) + 5).unwrap_err();
         }
+        // Cut short, and past the last main part, in one byte.
+        read(&[], &mut 0, 0).unwrap_err();
+        read(&[0x80], &mut 0, 0).unwrap_err();
+        let last = u64::from(u32::MAX) << 32;
+        read(&[2], &mut 0, last).unwrap_err();
+        read(&[2], &mut 0, last + 7).unwrap_err();
+        assert_eq!(read(&[2], &mut 0, last - (1 << 32) + 7).unwrap(), last);
         let mut k = Vec::new();
         put_doc(&mut k, 1 << 40);
         read_key(&k).unwrap_err();

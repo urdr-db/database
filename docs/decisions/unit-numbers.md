@@ -10,6 +10,8 @@ Taken on 29 Dec 2026, for faster small edits to large documents (issue #633, wor
 
 **It takes no more space.** Nearly every unit of nearly every document has no part between, and that is written in no bytes. Lists with a part between take a few bytes more, for that unit alone.
 
+**Reading a number must stay cheap.** A search for common words reads one number for every posting it passes. Checking for a part between each time made the slowest phrase and proximity searches about 10% slower at 100 MB (found on 30 Dec 2026). A number of one byte, which nearly all are, is therefore read right in the loop, and so are the other numbers in a postings record. That makes these searches 10 to 15% faster than before this decision.
+
 **When there is no room left**, the document's entries are made again as a whole, as before, which gives every unit a new number. Units added one after another in the same place, upwards or downwards, find room more than 30,000 times. The worst order, each new unit between the last two, runs out after 16. The index says so before anything is written, so that an edit read in parts (decision `edit-reads`) reads the whole document first.
 
 **Only what the units need is read.** The words of a unit follow from its content and from the `xml:lang` of the elements above it. So an edit reads the changed units whole, and for a changed `xml:lang` everything inside that element. A unit that is the whole document is read whole.

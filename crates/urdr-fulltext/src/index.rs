@@ -98,7 +98,22 @@ pub(crate) fn put_varint(mut v: usize, out: &mut Vec<u8>) {
     out.push(v as u8);
 }
 
+/// Reads a number written by [`put_varint`]. Most are one byte, which is
+/// decided here, inlined into the loops that read postings.
+#[inline]
 pub(crate) fn varint(b: &[u8], at: &mut usize) -> Result<usize> {
+    match b.get(*at) {
+        Some(&byte @ 0..0x80) => {
+            *at += 1;
+            Ok(usize::from(byte))
+        }
+        _ => varint_long(b, at),
+    }
+}
+
+/// [`varint`] for numbers of any length.
+#[inline(never)]
+fn varint_long(b: &[u8], at: &mut usize) -> Result<usize> {
     let mut v = 0usize;
     for shift in (0..64).step_by(7) {
         let byte = *b
