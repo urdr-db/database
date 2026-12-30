@@ -95,9 +95,34 @@ servers you have logged in to before, each with **Log in**.
 The search box at the top of every page (Ctrl+K, or ⌘K on a Mac) finds
 Studio's commands, such as **New query** or **Theme: dark**, your
 databases, the collections and documents at their top, and the pages of
-this guide. Type a path such as `books/poems/` to list what is in that
+this guide. It does not read the documents themselves; the
+[Search page](#searching-the-texts) does. Type a path such as `books/poems/` to list what is in that
 collection, then pick a document to preview it in **Browse**. The arrow
 keys move through the list, Enter picks, Esc leaves.
+
+## Searching the texts
+
+The **Search** page finds words in what your documents say, without a
+query. Type the words and press Enter: the best hits come first, each
+with the text around it and the words marked, and with its page and line
+where a transcription gives them. A click opens the document at the hit.
+
+- Two words, such as `sea storm`, must both be there. `"open sea"` finds
+  them next to each other, `harb*` words that start so, `harbuor~` words
+  spelled nearly so, and `sea OR ocean` either one. The guide's page on
+  [full-text search](full-text.md) lists every way to ask.
+- **Database** and **Collection** say where to look.
+- **Each hit is in** says what one hit is: an element that a full-text
+  index covers, a whole document, or elements you name, such as
+  `p, head, note`.
+- **All forms of a word** finds *nebe*, *nebi* and *nebesa* for one
+  another, in Czech and Latin text.
+
+The first 50 hits show; **Show more** adds the next. When no full-text
+index covers the search, Studio says so: every document is then read,
+which is slow in a big collection. **Open as a query** puts the same
+search into a query tab, to go on from there. The search box in the title
+bar offers **Search the texts for…** as its last entry.
 
 ## The query workbench
 
@@ -140,6 +165,8 @@ text stay in your browser between visits.
 
 Below the editor, **Results** lists the items, numbered. **Copy** and
 **Download** take all of them; several JSON items become one JSON array.
+**Show as table** sets the results in columns instead (see
+[Results as a table](#results-as-a-table)).
 **Plan** shows the plan as a tree, coloured by what each step does:
 
 | Colour | The step |
@@ -152,6 +179,23 @@ Below the editor, **Results** lists the items, numbered. **Copy** and
 A step with steps under it folds when you click it. **Show as text**
 shows the plan as the server writes it. **Messages** shows errors; an
 error with a position is also marked in the editor.
+
+### Results as a table
+
+**Show as table**, at the right above the results, makes one row of each
+item. An element's attributes become columns such as `@n`, its child
+elements columns by their name (a child that occurs twice has both values
+in one cell, with `;` between them), and a map's keys columns too. A
+result that is one element or array holding the rows, such as
+`<hits><hit/><hit/></hits>`, is opened up.
+
+Click a column's name to sort by it, again to turn the order round, and a
+third time for the results' own order. A column of numbers is sorted by
+size. **Save as CSV** writes every row, also those not shown yet, in the
+order you see; **Copy table** copies the same for pasting into a
+spreadsheet. If a CSV file opens with everything in one column, as in
+Excel set to Czech, use **Copy table** and paste, or import the file and
+choose the comma.
 
 ### Errors while you type
 
@@ -634,6 +678,22 @@ exported: the stored names, kinds and index declarations in its
 `urdr-export.json` are used, and the message says how many full-text and
 range indexes it declared.
 
+### What's in a collection
+
+**What's in this collection** (or **database**), in its menu, lists every
+element its documents use, how often and in how many documents, with its
+attributes. Every document is read for it, so it takes a while in a big
+collection; **Stop** ends it.
+
+Click an element for more: each of its attributes opens to its values,
+the most used first, and **Text** to what the element says where it holds
+no other element. A click on a value opens the query that finds it, and
+**Find all** the query for every such element.
+
+A rare name or value that differs from a common one by a letter, by case
+or by punctuation is marked, such as `perName` with *Perhaps persName?*.
+It is a hint, not an error: both spellings may be meant.
+
 ### Exporting a database or a collection
 
 **Export to folder…** in the menu of a database or a collection writes
@@ -777,7 +837,8 @@ your query tabs. If it is open already, Studio switches to its tab.
 - **Save** (Ctrl+S) stores the text. Studio does not save a document that
   is not well-formed. If someone saved or deleted the document since you
   opened it, the server refuses the save, and Studio asks before it
-  replaces their version.
+  replaces their version. **Compare…** shows both side by side first (see
+  [When someone else changed it](#when-someone-else-changed-it)).
 - A copper dot on the tab marks unsaved changes. They stay in your
   browser between visits, for documents up to 1 MB, and closing the tab
   asks first.
@@ -789,6 +850,21 @@ the last element, and stores character references such as `&#x41;` in
 text as the character itself. Entity references such as `&eacute;`,
 comments, processing instructions, CDATA sections and whitespace in the
 text stay as you wrote them.
+
+### When someone else changed it
+
+**Compare…** shows what is stored now at the left, and your version, which
+will be saved, at the right. What only they changed is already in your
+version. Where you both changed the same lines, yours stand, and Studio
+names the lines. The arrow between the two takes theirs in one place, and
+you can type in your version. **Save your version** stores what the right
+side shows; if the document changed once more meanwhile, Studio asks
+again.
+
+**Compare with the stored document**, in the tab's **⋯** menu, shows your
+unsaved changes the same way. A project's file saved over a document that
+changed can be compared too; there Studio does not know what each of you
+changed, so it shows the two as they are.
 
 ## Running XSLT stylesheets
 
@@ -1156,7 +1232,8 @@ kind is for:
 - a stored XML document: **Query this document** (a new query with the
   document as its context) and **Transform with a new stylesheet** (a new
   stylesheet tab with the document as its source), and **Revert to the
-  stored document** while it has unsaved changes;
+  stored document** and **Compare with the stored document** while it has
+  unsaved changes;
 - a schema (`.rng`, `.sch` or `.xsd`): **Copy link for documents**, the
   `<?xml-model href="…"?>` line that makes a document checked against
   it; a stored schema is named as `/database/path`, so any document on
@@ -1167,8 +1244,8 @@ Then come **Find and replace**, **Go to line** and **Comment line**; then
 query** (or **Copy document**, **Copy stylesheet**), **Download** (the
 text as a file, named after it), and for a file that lives somewhere
 **Copy path**, **Show in Browse** and **Save a copy to project…**. A
-query with results ends with **Copy all results** and **Download
-results**.
+query with results ends with **Copy all results**, **Download results**
+and **Save results as CSV**.
 
 ## Back and Forward
 
@@ -1210,6 +1287,7 @@ list on the left.
 | Ctrl+Enter | Run the query or stylesheet |
 | Ctrl+S | Save the document |
 | Shift+Alt+F | Format the document |
+| Shift+Alt+N | Tag the name at the cursor from the register |
 | Shift+Ctrl+Enter | Explain the query |
 | Esc | Cancel a running query or stylesheet, or close a menu |
 | Shift+right-click | Open the browser's own menu |
@@ -1267,6 +1345,9 @@ actions:
   element's required attributes are added with empty values, and the
   cursor goes into the first. The selected text is wrapped as it is.
 - **Surround with the last tag** wraps with the element used last.
+- **Tag from the register…** (Shift+Alt+N) tags a name and points it to
+  the person or place it means (see
+  [Names from a register](#names-from-a-register)).
 - **Rename element** selects the start and end tag names, so what you
   type renames both.
 - **Delete element tags** removes the tags around the cursor and keeps
@@ -1285,6 +1366,41 @@ actions:
   while the cursor is in an element; click it to copy it too. A
   position is given where the parent has more than one child of that
   name.
+
+### Names from a register
+
+A register is a TEI file that lists people, places or organisations, each
+with an `xml:id`:
+
+```xml
+<person xml:id="zofie">
+  <persName><forename>Žofie</forename> <surname>Nováková</surname></persName>
+  <birth when="1871"/>
+</person>
+```
+
+To tag a name in a document, put the cursor in it, or select it when it is
+several words, and press Shift+Alt+N. Studio looks up what the text says,
+also in an inflected form (*Žofii*) and without its accents, and lists the
+entries that fit, with their years or notes to tell namesakes apart. Enter
+takes the highlighted one:
+
+```xml
+<persName ref="../registers/people.xml#zofie">Žofii</persName>
+```
+
+A person is tagged as `persName`, a place as `placeName` and an
+organisation as `orgName`. On a name that is tagged already, only its
+`ref` changes.
+
+The first time, Studio asks where your registers are; **Registers…** at the
+foot of the list changes it later. A register is a stored document, a whole
+collection, or a file of the project, and there can be several. You also
+choose what `ref` holds: the register's address and the id, as above, the
+id alone (`#zofie`), or a prefix of your own and the id (`psn:zofie`). A
+project keeps this with its settings, so it travels with the project's
+folder or zip file; without a project, your browser keeps it for each
+database.
 
 ### Ids, pointers and XPath
 
