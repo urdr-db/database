@@ -201,7 +201,8 @@ URDR_PASSWORD=... urdr check --ca server.crt library
 database's menu in Studio (from 0.8.0) and `check_indexes` and
 `checkIndexes` in the clients. It reads the whole database, changes
 nothing, and needs `manage` on it. Queries and changes go on meanwhile; the
-check covers the database as it was when it began. Indexes that wait to be
+check covers the database as it was when it began. One check runs at a time
+on a server, and another waits until it has ended. Indexes that wait to be
 built after an import are named instead of checked, because queries do not
 use them yet.
 
