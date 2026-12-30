@@ -43,8 +43,28 @@ editor first, and show nothing about Urðr until connected:
   bar opens the login alone, with a way back to the editor.
 - Studio served by a server keeps its login first.
 
-The other choices were opening the last project with no start screen, and
+The other choices on that day were opening the last project with no start screen, and
 opening on a page of projects.
+
+**Changed again on 30 Dec 2026 by Martin,** who wanted a more modern look
+that keeps the moving ink. This replaces "half and half":
+
+- The ink fills the whole window. The name and the tagline sit on it to
+  the left, and one floating panel to the right holds the work. A window
+  narrower than 900 px stacks them. The panel's pitfall is its width: in a
+  low window a long login scrolls the page.
+- The panel shows one thing at a time. Served by a server, that is the
+  login. In the apps it is the latest five projects, with New project,
+  Open a folder and Start without a project; **Connect to a server** turns
+  the panel to the login, and **Your projects** turns it back.
+- In the apps the login always lists the saved servers in detail. Hiding
+  the projects to get that list is gone.
+- The name is set in Libre Caslon Condensed, and all else in Inter. The
+  serif chosen before, Instrument Serif, was never bundled, so a substitute
+  showed; it also draws ð without its cross stroke.
+
+The other choices were the ink in a rounded frame beside a roomier list,
+and the ink as a band across the top with the projects as cards under it.
 
 Pitfalls weighed: probing saved servers costs one short connection each
 at start, which a server's log shows; a server that refuses the app's

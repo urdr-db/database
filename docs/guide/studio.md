@@ -18,8 +18,8 @@ The examples below use the made-up `library` database of
 
 ## Connecting
 
-The start screen keeps the marbled ink on its left half and the login on
-its right. Give the server's address (`localhost:7878`), a user and its
+The start screen fills the window with marbled ink, and the login sits on
+a panel over it. Give the server's address (`localhost:7878`), a user and its
 password. The server label and the colour are for you: the colour marks
 the title bar, so you can tell your servers apart. Studio remembers the
 servers you used, but never a password; your browser's password manager
@@ -552,14 +552,13 @@ server. You install it from your browser (in Chrome and Edge, the install
 button in the address bar) and it then opens in its own window. It keeps
 a copy of itself, so it opens with no network at all.
 
-- **The start screen shows your projects.** Click a project, **New
-  project**, **Open a folder**, **All projects**, or **Start without a
-  server**.
-- **The login is folded away** behind **Connect to a server**, at the foot
-  of the start screen. **Hide** folds the projects instead and lists your
-  servers in detail: address, user, when you last used each and whether it
-  answers. Click one to fill the form, or right-click it to forget it. The
-  app remembers that you hid the projects.
+- **The start screen shows your projects,** the five you changed last.
+  Click one, **All** for the rest, **New project**, **Open a folder**, or
+  **Start without a project**.
+- **The login waits** behind **Connect to a server**, at the foot of the
+  panel; **Your projects** goes back. It lists the servers you saved:
+  address, user, when you last used each and whether it answers. Click one
+  to fill the form, or right-click it to forget it.
 - **Nothing about databases shows until you connect.** You edit, format,
   check and [search](#find-and-replace-in-many-documents) your files,
   including against their schemas ([Project files and their
