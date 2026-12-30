@@ -1311,7 +1311,7 @@ key each action has now.
 | Delete element tags | menu | Alt+Shift+X (⌘⌥X) | menu |
 | Split element | menu | Alt+Shift+D (⌃⌥D) | menu |
 | Join elements | menu | Alt+Shift+J (⌘⌥J) | menu |
-| Rename element | F2 | F2 | F2 |
+| Rename element, rename name | F2 | F2 | F2 |
 | Select element | menu | menu | menu |
 | Go to matching tag | Ctrl+Shift+\ | Ctrl+Shift+\ | Ctrl+Shift+\ |
 | Go to id, go to definition | F12 | F12 | F12 |
@@ -1418,7 +1418,7 @@ document, an IDREF its DTD declares). In the right-click menu:
   editor. Click one to go to it.
 - **Rename element** (F2), on an id or a pointer, selects the id and
   every pointer to it, so what you type renames them all. On a name a
-  stylesheet declares it renames that instead
+  stylesheet or query declares it renames that instead
   ([Definitions, references and the Outline](#definitions-references-and-the-outline)).
 - **Evaluate XPath…** opens **Found** with a field for an XPath
   expression. Press Enter to evaluate it on the text as it is now, saved
@@ -1455,15 +1455,33 @@ right-click menu:
 - **Show outline** opens the **Outline** tab below the editor: the
   templates, functions, global variables and parameters, modes, keys
   and attribute sets of this module, in order. Click one to go to it.
-- **Rename name…** (F2), in a stylesheet, on a variable, parameter,
-  function, template, mode, key or attribute set, renames it everywhere:
-  in this stylesheet, those it includes and those that include it. Each
-  changed file opens in a tab, where you can look at the change and undo
-  it; stored ones are not saved until you save them. A rename that would
-  change what the stylesheet does is refused, with the reason.
+- **Rename name…** (F2), on a variable, parameter or function, and in a
+  stylesheet also a template, mode, key or attribute set, renames it
+  everywhere: in this file, the modules it includes or imports, and the
+  files of the same project or database that include or import it. A
+  variable changes only where that variable is meant, not where another
+  one has the same name. Each changed file opens in a tab, where you can
+  look at the change and undo it; stored ones are not saved until you
+  save them. A rename that would change what the stylesheet or query
+  does is refused, with the reason.
 
-Point at a name in a stylesheet, or at an `xsl:` instruction, to see
-what it is and where it is declared.
+Point at a function or variable in a query, or at a name or an `xsl:`
+instruction in a stylesheet, to see what it is, its arguments and types,
+and where it is declared. For a function of your own, the card also
+shows the comment before it, in a query one written `(:~ … :)`:
+
+```xquery
+(:~ How often a word occurs.
+ : @param $text where to look
+ : @param $word the word to count :)
+declare function local:often($text as xs:string, $word as xs:string) as xs:integer {
+  count(tokenize($text)[. = $word])
+};
+```
+
+While you type a function call, a box above the cursor shows its
+arguments, with the one you are writing in bold. **Ctrl+Shift+Space**
+opens it again, and **Esc** closes it.
 
 Studio marks names in a stylesheet that are not declared, and element
 and attribute names in XPath that the schema doesn't have, with the name
@@ -1476,7 +1494,9 @@ Included and imported modules are read from the open tabs as they are
 now, saved or not, else from the project (for a project file) or from
 the database (for a stored stylesheet or query, which needs a login).
 An `href` or `at` is resolved against the tab's own file or document; in
-a tab that is neither, against the project's top folder.
+a tab that is neither, against the project's top folder. A query's
+`at "/database/path"` is that stored module from any tab, as when the
+query runs.
 
 ### XPath colours
 
