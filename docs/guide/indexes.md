@@ -203,9 +203,17 @@ database's menu in Studio (from 0.8.0) and `check_indexes` and
 nothing, and needs `manage` on it. Queries and changes go on meanwhile; the
 check covers the database as it was when it began. Indexes that wait to be
 built after an import are named instead of checked, because queries do not
-use them yet.
+use them yet. The full-text and range entries of a document of more than
+16 MB that was stored a moment ago and is not indexed yet are left out
+too.
 
-If something does not match, there is a line for each index and document:
+`urdr check` ends with exit code 0 when everything matches, 1 when
+something does not, and 2 when the check could not run, so a scheduled
+script can tell you. There is nothing to set. The server and the client
+both need 0.7.0 (protocol 1.21).
+
+If something does not match, there is a line for each index and document
+(the first 1,000 at most, then how many more there are):
 
 ```
 full-text index entries, letters/0412.xml: 311 entries stored, 312 expected

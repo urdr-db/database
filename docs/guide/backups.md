@@ -237,7 +237,7 @@ seven needs seven times that, per database.
 ## Exporting as plain files
 
 A backup is in Urdr's own packed format: only Urdr can read it, and only
-a build that knows its data-format version. An **export** is the same
+the build that made it or a newer one. An **export** is the same
 data as plain files: every collection a folder, every XML document an
 `.xml` file exactly as stored, every binary resource a file with its
 bytes. Any tool can read it, it stays readable whatever later builds do
