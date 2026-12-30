@@ -64,7 +64,7 @@ shows is marked **Manage**, and opening it switches to Manage, with
 
 ## Home
 
-Studio opens on Home, and the logo at the top of the left rail always
+Studio opens on Home, and the house at the top of the left rail always
 leads back to it. **Continue where you left off** reopens your last query
 and the project you have open, and your recent queries show how many
 items each returned, how long it took and when you ran it. **Learn**
@@ -88,7 +88,7 @@ read when Home opens; **Refresh** reads them again, and **Logs** ›
 **Metrics** follows them live.
 
 Without a server (the offline and desktop apps), Home lists your projects,
-with **New project** and **Open folder…**.
+with **New project** and, where the browser can, **Open folder…**.
 
 ## Searching Studio
 
@@ -552,20 +552,25 @@ server. You install it from your browser (in Chrome and Edge, the install
 button in the address bar) and it then opens in its own window. It keeps
 a copy of itself, so it opens with no network at all.
 
-- **It opens as an editor.** Your last project is there, ready to edit,
-  with no login. The first time, Home offers **New project** and, where the
-  browser can, **Open folder…**. **Projects** in the rail lists them all.
+- **The start screen shows your projects.** Click a project, **New
+  project**, **Open a folder**, **All projects**, or **Start without a
+  server**.
+- **The login is folded away** behind **Connect to a server**, at the foot
+  of the start screen. **Hide** folds the projects instead and lists your
+  servers in detail: address, user, when you last used each and whether it
+  answers. Click one to fill the form, or right-click it to forget it. The
+  app remembers that you hid the projects.
 - **Nothing about databases shows until you connect.** You edit, format,
   check and [search](#find-and-replace-in-many-documents) your files,
   including against their schemas ([Project files and their
   schemas](#project-files-and-their-schemas)), have queries and stylesheets
   checked as you type, and run a project's stylesheets ([Running
   stylesheets without a server](#running-stylesheets-without-a-server)).
-- **Connect to a server**, at the top right, opens the login; **Back to
-  the editor** leaves it again. Once you are in, Studio stays on the page
+- **Connect to a server**, at the top right, opens the login from inside;
+  **Back to the editor** leaves it again. Once you are in, Studio stays on the page
   you were on, and **Run** and **Explain** for queries, Browse, Search,
   Settings, the history and the project's databases appear. **Disconnect**
-  takes you back to the editor alone.
+  takes you back to the start screen.
 - **One app, many servers.** The app keeps one set of projects, whichever
   server you log in to, and remembers your servers as the login screen
   always does.

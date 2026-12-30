@@ -30,6 +30,22 @@ servers listed).
 - **Asked to log in** (Log in in the title bar, or a server from Home's
   Your servers), the login never folds.
 
+**Changed on 30 Dec 2026 by Martin.** The offline and desktop apps are an
+editor first, and show nothing about Urðr until connected:
+
+- The start screen stays, but the login is always folded behind **Connect
+  to a server** until the user opens it, or the address names a place on a
+  server. Whether a saved server answers no longer matters, so the app asks
+  only while the servers are listed in detail.
+- Inside, what takes a server is left out rather than disabled: how a query
+  runs, its results and plan, the history, the project's databases and
+  every menu entry about a database. **Connect to a server** in the title
+  bar opens the login alone, with a way back to the editor.
+- Studio served by a server keeps its login first.
+
+The other choices were opening the last project with no start screen, and
+opening on a page of projects.
+
 Pitfalls weighed: probing saved servers costs one short connection each
 at start, which a server's log shows; a server that refuses the app's
 address (`--allow-origin`) counts as not answering, which is also when a
