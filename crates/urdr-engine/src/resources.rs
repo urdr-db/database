@@ -247,6 +247,9 @@ pub(crate) struct Resources {
     pub(crate) stylesheets: urdr_xslt::StylesheetCache,
     /// Compiled query plans, known by their text ([`crate::plans`]).
     pub(crate) plans: crate::plans::PlanCache,
+    /// Lets one check of a database's indexes run at a time
+    /// ([`crate::check`]).
+    pub(crate) checking: crate::slots::Slots,
     /// Threads an index build uses; 0 for the default.
     build_threads: usize,
     /// What queries may reach outside the database (architecture
@@ -631,6 +634,7 @@ impl Resources {
             )),
             stylesheets: urdr_xslt::StylesheetCache::default(),
             plans: crate::plans::PlanCache::default(),
+            checking: crate::slots::Slots::new(1),
             build_threads,
             sandbox: RwLock::new(Arc::new(Sandbox::deny_all())),
             openings: crate::openings::Openings::default(),

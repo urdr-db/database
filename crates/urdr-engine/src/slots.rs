@@ -6,6 +6,9 @@
 //! together. A query beyond the cap waits for a free slot; the wait counts
 //! against its time limit. Queries inside an open transaction do not
 //! wait: they may hold locks that queries in line wait for.
+//!
+//! Checks of a database's indexes have slots of their own, for the same
+//! reason ([`crate::check`]).
 
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};

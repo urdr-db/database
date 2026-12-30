@@ -75,7 +75,7 @@ Between jobs the worker also does upkeep:
 | Roll back transactions left open | After their idle timeout (5 minutes by default) |
 | Put a compaction's copy in place, when its thread asks | At a moment without open transactions, streamed transformations, running backups or checkpoints, queries that keep a snapshot and reads between two batches: reads the last changes for the copy, closes the database and opens it again on the copy. After five seconds of waiting, reads that start are fetched in one job each; after ten minutes the compaction gives up (decision `online-compaction`) |
 | Read the next piece of a copy for a backup or a compaction, or what changed since a compaction began | When its thread asks for it: in one job, a quarter of the time other jobs took since the last piece, from 2 ms to 250 ms (decision `copy-in-pieces`) |
-| Read the next piece of an index check | When its thread asks for it, as long as a piece of a copy; its thread compares meanwhile. The check keeps a snapshot, so a compaction waits for it (decision `index-check`) |
+| Read the next piece of an index check | When its thread asks for it, as long as a piece of a copy; its thread compares meanwhile. The check keeps a snapshot, so a compaction waits for it. One check runs at a time in the whole server (decision `index-check`) |
 | Drop document reads left open | After 5 minutes without a request for the next batch |
 
 `resources.rs` keeps the map of open workers. Its lock is held only while

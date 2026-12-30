@@ -10,6 +10,8 @@ Taken on 29 Dec 2026 by Martin, with the plan for faster small edits (issue #633
 
 **Beside other work.** The check reads one snapshot, a piece at a time, in turns like those of a backup (decision `copy-in-pieces`), and compares on other threads. Reads and writes go on, and what they change is not part of the check. On 4 cores, 100 MB of dictionary XML in 5 documents with a full-text and a range index (17.9 million entries) took 4.9 s, and a lookup sent meanwhile was answered in 1 to 3 ms (29 Dec 2026). A compaction waits until the check has ended. `Cancel`, a closed connection and a server that stops end it.
 
+**One at a time.** (Added on 30 Dec 2026, security finding M13.) A check decodes one document on each of its threads, outside the memory limits of queries. One person who manages a small database could ask for 64 checks over one connection: 32 checks of 27 MB of XML took 9.3 GB of memory. So one check runs at a time in the whole server and the others wait in line, holding nothing, as queries beyond the server's cap do. `Cancel` works in line too.
+
 **What it leaves out.** Indexes that wait to be built (decision `bulk-import`) are not used by queries and are not compared; the report names their collections.
 
 **It repairs nothing.** A mismatch is a bug in Urdr or a damaged disk, and an automatic repair would hide which. The [guide](../guide/indexes.md#checking-the-indexes) says how to build each index again.

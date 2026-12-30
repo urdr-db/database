@@ -12,6 +12,10 @@
 //! it, writes too, and the check does not see what they change. Its
 //! snapshot ends with the database's thread, so a compaction waits for a
 //! check as it does for a long query.
+//!
+//! A check holds several documents in memory at once, one on each of its
+//! threads, and no limit on queries counts them. So one check runs at a
+//! time in the whole server, and the others wait for it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -140,6 +144,9 @@ impl Resources {
                 ),
             ));
         }
+        // Taken before the database is looked up, so that a check in line
+        // keeps none open.
+        let _running = self.checking.take(None, cancel)?;
         check(&*self.worker(name)?, cancel)
     }
 }
@@ -149,8 +156,9 @@ impl Session {
     /// the index entries it should have, and compares them with those
     /// stored (decision `index-check`). Changes nothing. In a sound
     /// database the report has no problems. It covers the database as it
-    /// was when the check began; other requests go on meanwhile. Needs
-    /// `manage` on the database.
+    /// was when the check began; other requests go on meanwhile. One check
+    /// runs at a time in the whole engine; another waits for it to end.
+    /// Needs `manage` on the database.
     ///
     /// # Errors
     /// `urdr:PERM0001` without `manage`, `urdr:RES0001` if the database
@@ -223,5 +231,45 @@ mod tests {
         drop(reading);
         assert_eq!(open_checks(&worker), 0);
         a.compact_database("d").unwrap();
+    }
+
+    /// Any number of checks asked for together hold the memory of one: the
+    /// others wait, hold nothing, and can be cancelled in line.
+    #[test]
+    fn one_check_runs_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let access = AccessControl::in_memory(ScramCredential::new("a password", 4096).unwrap());
+        let engine = Engine::open(dir.path().join("db"), Arc::new(access)).unwrap();
+        let a = engine.session("admin");
+        for name in ["d", "other"] {
+            a.create_database(name).unwrap();
+        }
+        let running = engine
+            .resources
+            .checking
+            .take(None, &CancelToken::new())
+            .unwrap();
+        let given_up = CancelToken::new();
+        std::thread::scope(|s| {
+            let cancelled = s.spawn(|| a.check_indexes("d", &given_up));
+            let waiting =
+                ["d", "other"].map(|name| s.spawn(|| a.check_indexes(name, &CancelToken::new())));
+            // Long enough for a check of an empty database to end.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(!cancelled.is_finished());
+            assert!(waiting.iter().all(|w| !w.is_finished()));
+            assert_eq!(open_checks(&engine.resources.worker("d").unwrap()), 0);
+            given_up.cancel();
+            let e = cancelled.join().unwrap().unwrap_err();
+            assert_eq!(e.code, ErrorCode::CANC0001);
+            // One who may not check is told so at once.
+            let nobody = engine.session("nobody");
+            let e = nobody.check_indexes("d", &CancelToken::new()).unwrap_err();
+            assert_eq!(e.code, ErrorCode::PERM0001);
+            drop(running);
+            for w in waiting {
+                assert!(w.join().unwrap().unwrap().problems.is_empty());
+            }
+        });
     }
 }
