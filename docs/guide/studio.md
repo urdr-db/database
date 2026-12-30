@@ -126,40 +126,57 @@ bar offers **Search the texts for…** as its last entry.
 
 ## Find and replace in many documents
 
-**Find and replace…**, in the menu of a collection or database in Browse
-and on the Search page, changes a word in every document there, also in
-sub-collections. It needs the right to write there.
+**Search**, beside the editor next to **Files**, finds a word in many
+files at once. **Ctrl+Shift+F** (⇧⌘F on a Mac) opens it from anywhere,
+with the text you have selected.
 
-1. Say what to find and press **Find**. Each place found shows with its
-   line and what it becomes as you type the replacement.
-2. Untick what should stay as it is: a place, or a whole document.
-3. **Replace** saves. All documents are saved together or, when one cannot
-   be, none, and Studio names the one that stopped it. That happens when
-   someone saved a document since you pressed **Find**: find again, or leave
-   that document out.
+**In** says where to look:
 
-**Undo** puts the documents back as they were, until you close the dialog
-or change what to find, unless someone changed one of them since. A very
-large replace cannot be undone this way: Studio then shows no **Undo**.
+- the open **project**, or one of its folders. The places show as you
+  type, also in files you have not saved yet;
+- a **database** or one of its collections, with its sub-collections, while
+  you are connected. Press Enter to search. **Find and replace…**, in the
+  menu of a collection or database in Browse and on the Search page, opens
+  the panel there.
 
-Where it looks is your choice each time:
+The places are listed by file. A click opens the file at the place.
+**Aa** keeps capital and small letters apart, **ab** finds whole words
+only, and **.\*** takes a regular expression.
 
-- **Text** is what stands between the tags. Tags and attributes cannot
-  change. A space in what you look for also matches a line's end. A word
-  with a tag inside it, such as `har<lb/>bour`, is not found.
+To replace, open the arrow at the left of the word and type what to put in
+its place. Each place shows what it becomes. Point at a place or a file
+for its two buttons: the tick replaces it, and × leaves it out. **Replace
+all** replaces every place still listed. In a database this needs the right
+to write there.
+
+All files are changed together or, when one cannot be, none, and Studio
+names the one that stopped it. In a database that happens when someone
+saved a document since you searched: search again, or leave it out.
+
+**Undo** puts everything back as it was, until you search for something
+else, unless one of the files changed since. A very large replace in a
+database cannot be undone this way: Studio then shows no **Undo**.
+
+**Look at** says which part of an XML file counts:
+
+- **Everything** is the file as it is written, with its tags and comments.
+  Replacing `note` changes every `<note>` too. A project is searched this
+  way unless you choose otherwise. In a database, a change that would leave
+  a document that is no longer well-formed XML is refused.
+- **Text between tags** is the way a database is searched unless you choose
+  otherwise. Tags and attributes cannot change. A space in what you look
+  for also matches a line's end. A word with a tag inside it, such as
+  `har<lb/>bour`, is not found.
 - **Attribute values** are what stands in the quotes, such as `b` in
   `rend="b"`. Namespace declarations are left alone.
-- **Whole XML** is the source as it is written, with its tags and
-  comments. Replacing `note` changes every `<note>` too. A change that
-  would leave a document that is no longer well-formed XML is refused.
 
-With **Regular expression**, `$1` in the replacement stands for what the
+With a regular expression, `$1` in the replacement stands for what the
 first group found and `$&` for the whole match. Such a search, and one in
-the whole XML, reads every document, so it takes a while in a big
-collection. More than 20,000 places are too many for one replace.
+everything, reads every document of a database, so it takes a while in a
+big collection. More than 20,000 places are too many for one search.
 
-A document open in a tab shows the new text. A tab with unsaved changes
-keeps them, and saving it asks you to
+A document open in a tab shows the new text. A tab with unsaved changes to
+a stored document keeps them, and saving it asks you to
 [compare the two versions](#when-someone-else-changed-it).
 
 ## The query workbench
@@ -1335,6 +1352,7 @@ list on the left.
 | Alt+click, Ctrl+Alt+↑ / ↓ | Add a cursor |
 | Shift+Alt+drag | Select a column |
 | Ctrl+F, Ctrl+H | Find, and find and replace (⌥⌘F on a Mac) |
+| Ctrl+Shift+F | Search in many files (⇧⌘F on a Mac) |
 | Ctrl+G | Go to a line (Ctrl+G on a Mac too) |
 | Ctrl+Enter | Run the query or stylesheet |
 | Ctrl+S | Save the document |
