@@ -236,6 +236,20 @@ it offers what fits at that place. In a query tab it offers:
   collections and documents you may read, one level at a time.
 - With nothing typed, the variables in scope first, then the functions
   and keywords.
+- In a path, after `/`, `//`, `@` or a prefix, the elements and
+  attributes of the documents, with what the schema says of each. They
+  come from the TEI and HTML schemas that come with Studio, for the
+  namespaces the query declares. A file of a project uses the project's
+  own schemas instead, those picked with **Schemas…** in the menu of one
+  of its stylesheets. For other documents, the names the query already
+  uses are offered.
+
+What may stand at that place comes first: after `//tei:app/` or in
+`//tei:app[…]` the elements TEI allows in `app`, and the same after `$a/`
+in `for $a in //tei:app`. The others follow, as documents may differ from
+the schema. You can type `tei:` without declaring it: the name you take
+adds `declare namespace tei = "http://www.tei-c.org/ns/1.0";` at the
+start of the query.
 
 In a document or stylesheet tab, opened inside an attribute's value it
 offers every value the attribute may take, and the one you pick
