@@ -124,6 +124,44 @@ which is slow in a big collection. **Open as a query** puts the same
 search into a query tab, to go on from there. The search box in the title
 bar offers **Search the texts for…** as its last entry.
 
+## Find and replace in many documents
+
+**Find and replace…**, in the menu of a collection or database in Browse
+and on the Search page, changes a word in every document there, also in
+sub-collections. It needs the right to write there.
+
+1. Say what to find and press **Find**. Each place found shows with its
+   line and what it becomes as you type the replacement.
+2. Untick what should stay as it is: a place, or a whole document.
+3. **Replace** saves. All documents are saved together or, when one cannot
+   be, none, and Studio names the one that stopped it. That happens when
+   someone saved a document since you pressed **Find**: find again, or leave
+   that document out.
+
+**Undo** puts the documents back as they were, until you close the dialog
+or change what to find, unless someone changed one of them since. A very
+large replace cannot be undone this way: Studio then shows no **Undo**.
+
+Where it looks is your choice each time:
+
+- **Text** is what stands between the tags. Tags and attributes cannot
+  change. A space in what you look for also matches a line's end. A word
+  with a tag inside it, such as `har<lb/>bour`, is not found.
+- **Attribute values** are what stands in the quotes, such as `b` in
+  `rend="b"`. Namespace declarations are left alone.
+- **Whole XML** is the source as it is written, with its tags and
+  comments. Replacing `note` changes every `<note>` too. A change that
+  would leave a document that is no longer well-formed XML is refused.
+
+With **Regular expression**, `$1` in the replacement stands for what the
+first group found and `$&` for the whole match. Such a search, and one in
+the whole XML, reads every document, so it takes a while in a big
+collection. More than 20,000 places are too many for one replace.
+
+A document open in a tab shows the new text. A tab with unsaved changes
+keeps them, and saving it asks you to
+[compare the two versions](#when-someone-else-changed-it).
+
 ## The query workbench
 
 The **Query** page has one tab per query. Studio names a tab from its
