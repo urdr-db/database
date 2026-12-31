@@ -684,7 +684,7 @@ jobs:
           [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
           notes=()
           [ "$DOCKER" = true ] && notes+=("Docker image, with Urðr Studio: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION\`; without Studio: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION-headless\`.")
-          ls dist/urdr-client-*.tgz > /dev/null 2>&1 && notes+=("The npm package is attached; publish it with \`npm publish\` (docs/releasing.md).")
+          ls dist/urdr-client-*.tgz > /dev/null 2>&1 && notes+=("The npm package is attached; publishing this release puts it on npm (docs/releasing.md).")
           studio=$(gh api "repos/$GITHUB_REPOSITORY/contents/studio.lock?ref=$SHA" \
             -H "Accept: application/vnd.github.raw" | sed -n 's/^version=//p')
           notes+=("Urðr Studio, its zips and the desktop app are released from [urdr-db/studio](https://github.com/urdr-db/studio/releases); the image with Studio carries Studio $studio.")

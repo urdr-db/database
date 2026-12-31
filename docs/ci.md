@@ -16,6 +16,7 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 | `conflicts.yml` | Every push to `main`, and every push to a pull request | Linux, no build | Labels pull requests that conflict with their base branch (see below) |
 | `artifacts-cleanup.yml` | On demand | Linux, no build | Deletes workflow artifacts older than the hours given (6 by default), when Actions storage is full |
 | `release.yml` | A pushed `v*` tag, or on demand | Linux, macOS, Windows | `cargo test --workspace` with the QT3 suite; release binaries, the Docker image (tested with the slice 1 scenario and scanned for known weaknesses, decision `image-scan`) and the npm package; for a tag, a draft release and the image on GHCR (see `docs/releasing.md`) |
+| `publish-npm.yml` | A release is published on GitHub | Linux, no build | Publishes the release's npm package to npm (decision `npm-trusted-publishing`, see `docs/releasing.md`) |
 
 ## Rules in `ci.yml`
 

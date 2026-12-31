@@ -69,7 +69,7 @@ Or set the version yourself first:
      | **docker** (ticked by default) | The Docker image, with the Urðr Studio release named in `studio.lock` inside, pushed to GHCR. Enough for `docker compose up` |
      | **studio** | `urdr-studio-VERSION.zip`, for running Studio from `urdr serve --studio DIR` without Docker, and `urdr-studio-app-VERSION.zip`, the offline app |
      | **binaries** | The four `urdr` archives. Also runs the tests on macOS and Windows, which cost more runner minutes. A macOS or Windows failure does not stop the release (see "When macOS or Windows fails") |
-     | **npm** | `urdr-client-VERSION.tgz`, to publish to npm by hand |
+     | **npm** | `urdr-client-VERSION.tgz`, which goes to npm when the release is published |
 
      The workflow tests and builds the latest `main`, and only when everything has passed does it create the tag `v0.1.0` on that commit and publish: the image to GHCR, and the other parts as a draft GitHub release. A failed run leaves no tag, so it can simply be run again. Each version is released once, so tick every part that version needs.
    - **By pushing a tag:** `git tag v0.1.0 && git push origin v0.1.0` on the merge commit.
@@ -77,15 +77,30 @@ Or set the version yourself first:
    Either way the workflow refuses a version that does not match both files, and a tag that already exists.
 3. When the workflow is green, the image is on GHCR and a draft release with the archives is on the Releases page. A version with a hyphen (`0.1.0-alpha.1`) is marked as a pre-release and does not move the image's `latest` or `headless` tags.
 4. Wait for the **Desktop app** run of the tag to attach the desktop installers (about half an hour), then check the draft and publish it.
-5. Publish the npm package by hand from the release's `urdr-client-VERSION.tgz`, so npm gets exactly the tested file:
+5. Publishing the release starts **Publish npm package** (`publish-npm.yml`), which puts the release's `urdr-client-VERSION.tgz` on npm, so npm gets exactly the tested file (decision `npm-trusted-publishing`). A version with a hyphen goes to the `alpha` tag instead of `latest`. A release without that file is skipped. Check that the run is green. It needs the one-time setup under "Publishing to npm" below.
 
-   ```sh
-   npm login
-   npm publish urdr-client-0.1.0.tgz              # a release
-   npm publish urdr-client-0.1.0-alpha.1.tgz --tag alpha   # a pre-release
-   ```
+## Publishing to npm
 
-   The first publish needs the `urdr` organisation on npmjs.com, which owns the `@urdr` scope. `package.json` sets public access, so scoped publishing needs no `--access` flag.
+npm lets the workflow in by name ("trusted publishing"), so no npm password or token is stored on GitHub. To set it up, on the day of a release and before publishing it, since npm drops a setup that has published nothing within 2 days:
+
+1. Sign in to npmjs.com, open `@urdr/client`, then **Settings**.
+2. Under **Trusted Publisher**, choose **GitHub Actions** and fill in: organization `urdr-db`, repository `database`, workflow filename `publish-npm.yml`, environment empty. Under the allowed actions, allow `npm publish`; npm does not allow it by default.
+3. Save, then publish the release on GitHub.
+4. Once that has worked, set **Publishing access** to **Require two-factor authentication and disallow tokens**.
+
+npm checks these values only when something is published. If the run fails because npm refuses it, compare them with the list above (a saved setup cannot be edited: delete it and add a new one), then re-run the failed job from the Actions tab.
+
+Things that would break it: renaming `publish-npm.yml`, moving the repository without changing `repository` in `clients/typescript/package.json` (npm compares the two), or publishing the release with a workflow's own `GITHUB_TOKEN`, which starts no other workflow.
+
+If the workflow cannot publish, do it by hand from the downloaded file:
+
+```sh
+npm login
+npm publish urdr-client-0.1.0.tgz              # a release
+npm publish urdr-client-0.1.0-alpha.1.tgz --tag alpha   # a pre-release
+```
+
+`package.json` sets public access, so scoped publishing needs no `--access` flag.
 
 ## Image-only release
 
