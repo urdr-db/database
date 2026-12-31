@@ -138,6 +138,7 @@ Two settings keep queries from taking more memory than the machine has. Picture 
 - **One query** over `query_memory` stops with `urdr:LIMT0001`. Sending it again will fail the same way: make the query smaller, or raise the limit.
 - **All queries** together over `query_memory_total`: the query that needs more stops at once with `urdr:LIMT0005`. That one means the server is busy, so the same query may run when fewer others do. It does not wait, because a query waiting for memory holds what it has, and two of them could wait for each other forever. The HTTP API answers it with `503`.
 - **Defaults.** 2 GiB for one query, enough for files of about 280 MB. Half the server's memory for all queries: the machine's, or the container's limit when that is lower. On macOS and Windows, where the server cannot read it yet, 8 GiB. The other half stays free for the page caches, connections and the system. The server prints both numbers when it starts.
+- **Index checks** (`urdr check`) are not queries, so neither setting counts what they hold. One runs at a time on a server instead, since 0.7.1 (see [Checking the indexes](indexes.md#checking-the-indexes)).
 - **Sizing.** For files larger than 280 MB, raise `query_memory` to about seven times the largest file. Keep `query_memory_total` well below the machine's memory, and at least as large as `query_memory`: the server warns at startup when it is smaller.
 
 ## `urdr init`

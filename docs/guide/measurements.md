@@ -17,7 +17,7 @@ bigger than its files: they are extra copies of your data, sorted for fast
 lookup. 3× buys automatic indexing of every path and value plus a
 full-text index.
 
-The last run, 100 MB of dictionary XML (29 Dec 2026, commit `46cefad`),
+The last run, 100 MB of dictionary XML (30 Dec 2026, commit `9d30892`),
 measured **3.24×** after compaction (323.7 MB for 100.0 MB of XML), the
 same as every run since 26 Nov (commit `7a1f8f3`), in every part. It was 3.23× on 25 Nov (commit `1aca5c2`) and 3.13× on 24 Nov
 (commit `58b5dd7`). The 0.01× from 25 to 26 Nov is the full-text index,
@@ -27,15 +27,15 @@ of 16 KiB, which makes lookups that read part of a document 10 to 40%
 faster for about 3% more disk (decision `chunk-size`), and the full-text
 index keeps pairs of common words as one entry (decision
 `fulltext-common-pairs`). Before compaction the 100 MB database was
-3.63× on 25 and 29 Dec, 3.81× on 23 Dec and on 26 to 30 Nov, 3.41× on 25 Nov and 6.0× on 24 Nov; compaction
+3.63× on 25, 29 and 30 Dec, 3.81× on 23 Dec and on 26 to 30 Nov, 3.41× on 25 Nov and 6.0× on 24 Nov; compaction
 takes it back to the same size either way. Since 25 Nov the benchmark
 loads the way `urdr import` does, building the indexes once at the end
 ([bulk imports](indexes.md#bulk-imports-building-the-value-index-at-the-end)),
 which leaves far fewer old versions behind.
 
-The last 1 GB run (29 Dec 2026, commit `46cefad`) measured **3.02×**
+The last 1 GB run (30 Dec 2026, commit `9d30892`) measured **3.02×**
 (3,016 MB for 1,000 MB of XML), just over the 3× target and the same as
-on 25 Dec (commit `d6f82ea`) and 29 Nov (commit `381a044`). The changes
+on 29 Dec (commit `46cefad`), 25 Dec (commit `d6f82ea`) and 29 Nov (commit `381a044`). The changes
 that made small edits fast, listed [below](#small-edits-to-a-large-document),
 take no more space. The first 1 GB run, on 22 Nov (commit
 `1fb86af`), measured 2.90× and predates the smaller chunks: almost all of
@@ -44,7 +44,7 @@ the difference is the documents part, 0.57× then and 0.65× now, as at
 
 Where the space goes, per part, as a multiple of the XML size:
 
-| Part | 100 MB, 29 Dec 2026 (`46cefad`) | 100 MB, 25 Dec 2026 (`d6f82ea`) | 1 GB, 29 Dec 2026 (`46cefad`) | 1 GB, 25 Dec 2026 (`d6f82ea`) | Decision |
+| Part | 100 MB, 30 Dec 2026 (`9d30892`) | 100 MB, 29 Dec 2026 (`46cefad`) | 1 GB, 30 Dec 2026 (`9d30892`) | 1 GB, 29 Dec 2026 (`46cefad`) | Decision |
 | --- | --- | --- | --- | --- | --- |
 | Documents | 0.65× | 0.65× | 0.65× | 0.65× | `chunk-size` |
 | Path index | 0.13× | 0.13× | 0.13× | 0.13× | `path-index-lists` |
@@ -86,39 +86,50 @@ hides.
 Also: on the real najdislovo.cz queries, Urdr's median and p95 must be no
 worse than the current MySQL site's.
 
-The last runs are of 29 Dec 2026 (commit `46cefad`), on shared CI runners
+The last runs are of 30 Dec 2026 (commit `9d30892`), on shared CI runners
 with 4 cores and 16 GB of memory, 1,000 samples each. The table compares
 them with earlier runs. The processors differ, and that matters when
-you compare columns. At 100 MB, 29 and 23 Dec ran on the same model, an
-AMD EPYC 7763, and 25 Dec on the newer 9V45. At 1 GB, 29 Dec ran on an
-Intel Xeon 8370C and 25 Dec on an AMD EPYC 9V74.
+you compare columns. The three runs at 100 MB each had another one: an
+Intel Xeon 6975P-C on 30 Dec, an AMD EPYC 7763 on 29 Dec and a newer AMD
+EPYC 9V45 on 25 Dec. Both runs at 1 GB had the same model, an Intel Xeon
+8370C.
 
-| Lookup | p99, 100 MB, 29 Dec (`46cefad`) | p99, 100 MB, 25 Dec (`d6f82ea`) | p99, 100 MB, 23 Dec (`e86bd2c`) | p99, 1 GB, 29 Dec (`46cefad`) | p99, 1 GB, 25 Dec (`d6f82ea`) | Target |
+| Lookup | p99, 100 MB, 30 Dec (`9d30892`) | p99, 100 MB, 29 Dec (`46cefad`) | p99, 100 MB, 25 Dec (`d6f82ea`) | p99, 1 GB, 30 Dec (`9d30892`) | p99, 1 GB, 29 Dec (`46cefad`) | Target |
 | --- | --- | --- | --- | --- | --- | --- |
-| Exact lemma | 0.06 ms | 0.03 ms | 0.06 ms | 0.06 ms | 0.05 ms | 5 ms |
-| Lemma prefix, first 50 | 2.3 ms | 1.3 ms | 2.3 ms | 2.3 ms | 2.0 ms | 20 ms |
-| Undeclared path | 0.06 ms | 0.03 ms | 0.05 ms | 0.06 ms | 0.05 ms | 50 ms |
-| Full-text phrase, top 20 with snippets | 2.8 ms | 1.4 ms | 2.3 ms | 13.4 ms | 10.9 ms | 50 ms |
-| Full-text proximity (`NEAR/5`), top 20 with snippets | 4.5 ms | 2.5 ms | 4.1 ms | 29.6 ms | 25.6 ms | 50 ms |
-| Full-text fuzzy word, top 20 with snippets | 21.8 ms | 10.2 ms | 20.2 ms | 26.9 ms | 28.2 ms | 100 ms |
+| Exact lemma | 0.04 ms | 0.06 ms | 0.03 ms | 0.06 ms | 0.06 ms | 5 ms |
+| Lemma prefix, first 50 | 1.7 ms | 2.3 ms | 1.3 ms | 2.5 ms | 2.3 ms | 20 ms |
+| Undeclared path | 0.05 ms | 0.06 ms | 0.03 ms | 0.06 ms | 0.06 ms | 50 ms |
+| Full-text phrase, top 20 with snippets | 1.6 ms | 2.8 ms | 1.4 ms | 10.8 ms | 13.4 ms | 50 ms |
+| Full-text proximity (`NEAR/5`), top 20 with snippets | 3.0 ms | 4.5 ms | 2.5 ms | 27.0 ms | 29.6 ms | 50 ms |
+| Full-text fuzzy word, top 20 with snippets | 12.9 ms | 21.8 ms | 10.2 ms | 27.9 ms | 26.9 ms | 100 ms |
 
 Every lookup meets its target at both sizes, by a wide margin. At 100 MB
-they took about twice as long as on 25 Dec, because of the older
-processor. Against 23 Dec, on the same processor model, exact, prefix and
-path lookups took about the same time, and the slowest full-text searches
-8 to 20% more. One run on a shared runner does not tell whether Urdr or
-the machine is the reason for that. At 1 GB most lookups were 10 to 25%
-slower than on 25 Dec and the fuzzy search 5% faster, on another make of
-processor.
+the differences are mostly those between the processors. At 1 GB, on the
+same processor model as the day before, the slowest phrase searches took
+19% less time and the slowest proximity searches 9% less, and the other
+lookups 4 to 10% more. One run on a shared runner cannot tell small
+differences from noise.
 
-The 29 Dec run loaded the 100 MB in 10 s, the same as on 23 Dec (8 s on
-25 Dec), and compacted the database in 1.5 s. Its memory peaked at
-524 MB. **Storing one more 171 KB file** afterwards, with every index
-updated at once as when a user saves a document, took 54 ms at the median
-and 76 ms at most (8 files), against 50 ms and 87 ms on 23 Dec. On 25 Dec
-it took 84 ms and 162 ms: storing also waits for the disk, which differs
-from runner to runner. The load builds its indexes on as many threads as
-the machine runs at once, so more cores help there.
+The faster phrase and proximity searches fit a change in Urdr 0.7.1. The
+full-text index holds a list of places for every word, and a search reads
+through these lists. 0.7.0 had made reading them slower; 0.7.1 reads them
+faster than before 0.7.0 (decision `unit-numbers`). Measured by hand when
+the change was made (30 Dec 2026, commit `1674b13`), at 100 MB, as the
+median of 6 runs of each version in turns on one machine with 4 cores:
+
+| p99 | 23 Dec (`e86bd2c`) | 29 Dec (`46cefad`) | With the change |
+| --- | --- | --- | --- |
+| Full-text phrase | 2.46 ms | 2.64 ms | 2.13 ms |
+| Full-text proximity (`NEAR/5`) | 4.63 ms | 4.67 ms | 4.10 ms |
+
+The 30 Dec run loaded the 100 MB in 7 s (10 s on 29 Dec, 8 s on 25 Dec)
+and compacted the database in 1.0 s. Its memory peaked at 531 MB.
+**Storing one more 171 KB file** afterwards, with every index updated at
+once as when a user saves a document, took 41 ms at the median and 72 ms
+at most (8 files), against 54 ms and 76 ms on 29 Dec. On 25 Dec it took
+84 ms and 162 ms: storing also waits for the disk, which differs from
+runner to runner. The load builds its indexes on as many threads as the
+machine runs at once, so more cores help there.
 
 On 28 and 29 Nov compaction took 3.9 and 4.7 s and storing a file 202
 and 172 ms at the median. Those runs were on an AMD EPYC 9V74, the other November
@@ -130,17 +141,19 @@ indexes (decision `bulk-import`); that took the load from 85 s plus
 
 At 1 GB:
 
-| | 1 GB, 29 Dec 2026 (`46cefad`) | 1 GB, 25 Dec 2026 (`d6f82ea`) | 1 GB, 29 Nov 2026 (`381a044`) | 1 GB, 22 Nov 2026 (`1fb86af`) | Target |
-| --- | --- | --- | --- | --- | --- |
-| Load, indexes included | 123 s (2.1 min) | 175 s (2.9 min) | 188 s (3.1 min) | 4,088 s (68 min) | under 3 min |
-| Compaction | 82 s (1.4 min) | 86 s (1.4 min) | 132 s (2.2 min) | 7.4 min | |
-| Peak memory | 1.26 GB | 1.26 GB | 1.23 GB | 2.5 GB | under 2 GB |
-| Storing one more 171 KB file, median and most | 268 ms and 374 ms | 368 ms and 463 ms | 424 ms and 650 ms | not measured | |
+| | 1 GB, 30 Dec 2026 (`9d30892`) | 1 GB, 29 Dec 2026 (`46cefad`) | 1 GB, 25 Dec 2026 (`d6f82ea`) | 1 GB, 29 Nov 2026 (`381a044`) | 1 GB, 22 Nov 2026 (`1fb86af`) | Target |
+| --- | --- | --- | --- | --- | --- | --- |
+| Load, indexes included | 136 s (2.3 min) | 123 s (2.1 min) | 175 s (2.9 min) | 188 s (3.1 min) | 4,088 s (68 min) | under 3 min |
+| Compaction | 68 s (1.1 min) | 82 s (1.4 min) | 86 s (1.4 min) | 132 s (2.2 min) | 7.4 min | |
+| Peak memory | 1.26 GB | 1.26 GB | 1.26 GB | 1.23 GB | 2.5 GB | under 2 GB |
+| Storing one more 171 KB file, median and most | 257 ms and 351 ms | 268 ms and 374 ms | 368 ms and 463 ms | 424 ms and 650 ms | not measured | |
 
-The load is about 33 times faster than on 22 Nov and under its target for
-the second run in a row, now by almost a minute. How much of the step
-from 25 Dec is the other processor, this one run does not tell. The run
-of 29 Nov had only 2 cores and 7.9 GB of memory. The peak memory is under
+The load is about 30 times faster than on 22 Nov and under its target for
+the third run in a row. It took 11% longer than on 29 Dec, and compaction
+17% less, on the same processor model; nothing that merged in between
+changes how either works, so that shows how much two runs can differ. The
+run of 25 Dec was on another processor, an AMD EPYC 9V74, and that of
+29 Nov had only 2 cores and 7.9 GB of memory. The peak memory is under
 its target as well.
 The bulk import mode, the single
 reading of each document for all its indexes and compaction's smaller
@@ -283,8 +296,9 @@ CI run 2181, 1 Dec 2026, commit `8bcec9e`, CI run 2208, late on
 22 Dec 2026, commit `4e768cb`, CI run 2246, late on 23 Dec 2026,
 commit `3fcc8e4`, CI run 2275, 25 Dec 2026, commit `1f36d84`,
 CI run 2286, 28 Dec 2026, commit `875ec1c`, CI run 2290, late on
-28 Dec 2026, commit `4d16558`, and CI run 2327, late on 29 Dec 2026,
-commit `a4361c2`) give
+28 Dec 2026, commit `4d16558`, CI run 2327, late on 29 Dec 2026,
+commit `a4361c2`, and CI run 2355, late on 30 Dec 2026, commit
+`197545f`) give
 exactly the same numbers, holdout included. Since
 28 Nov the runner gives each test's query as many threads as a server
 would by default (the machine's cores, up to four; see
@@ -331,26 +345,26 @@ Details: [`docs/testing/qt3.md`](../testing/qt3.md).
   ranked with the XML databases (decision `mysql-baseline`).
   Details: [`docs/testing/comparison.md`](../testing/comparison.md).
 
-The last comparison, 100 MB (29 Dec 2026, commit `46cefad`, shared CI
-runner with 4 cores of an AMD EPYC 7763 and 16 GB of memory, 200 samples
+The last comparison, 100 MB (30 Dec 2026, commit `9d30892`, shared CI
+runner with 4 cores of an AMD EPYC 9V74 and 16 GB of memory, 200 samples
 per lookup). All servers gave the same number of results for every lookup
 they answer. Lookup times are p99, as the client saw them:
 
 | | Urdr | BaseX | eXist-db | MySQL (relational reference) |
 | --- | --- | --- | --- | --- |
-| Bulk load | 10.1 s | 9.6 s | 47.9 s | 7.0 s |
+| Bulk load | 10.9 s | 8.7 s | 42.6 s | 7.8 s |
 | Size on disk ÷ XML size | 2.80× | 2.13× | 3.21× | 2.81× |
-| Exact lemma | 0.34 ms | 7.6 ms | 41 ms | 0.22 ms |
-| Lemma prefix, first 50 in Czech order | 3.4 ms | 247 ms | 1,204 ms | 25 ms |
-| Path with an attribute value | 0.90 ms | 2.8 ms | 5.9 ms | not compared |
-| Phrase, best 20 marked | 6.9 ms | 28 ms | 1,619 ms | not compared |
-| One entry from a named document | 1.3 ms | 7.4 ms | 13 ms | 0.26 ms |
+| Exact lemma | 0.31 ms | 11.5 ms | 36 ms | 0.14 ms |
+| Lemma prefix, first 50 in Czech order | 2.7 ms | 232 ms | 960 ms | 23 ms |
+| Path with an attribute value | 0.70 ms | 2.1 ms | 4.6 ms | not compared |
+| Phrase, best 20 marked | 5.2 ms | 23 ms | 1,420 ms | not compared |
+| One entry from a named document | 1.1 ms | 1.9 ms | 5.5 ms | 0.18 ms |
 
-Compare the servers within this table, not with an older one: on 25 Dec
-(commit `d6f82ea`) Urdr, BaseX and eXist-db were faster at nearly
-everything, because that runner had a newer processor (an AMD EPYC 9V45).
-Loading is close between Urdr and BaseX: BaseX was a little faster on 25
-and 29 Dec (9.6 against 10.1 s this time) and a little slower on 23 Dec
+Compare the servers within this table, not with an older one: the run of
+29 Dec (commit `46cefad`) had an older processor (an AMD EPYC 7763) and
+that of 25 Dec (commit `d6f82ea`) a newer one (an AMD EPYC 9V45).
+Loading is close between Urdr and BaseX: BaseX was faster on 25, 29 and
+30 Dec (8.7 against 10.9 s this time) and a little slower on 23 Dec
 (10.4 against 9.7 s).
 
 Urdr is smaller here than under [Disk size](#disk-size) because this
