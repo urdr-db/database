@@ -1,0 +1,79 @@
+name: Publish npm package
+
+# Publishes the TypeScript client to npm when a release is published on
+# GitHub (decision `npm-trusted-publishing`). It builds nothing: npm gets the
+# urdr-client-VERSION.tgz that release.yml tested and attached to the release.
+#
+# No npm password or token is stored. npmjs.com lists this repository and
+# this file's name as the trusted publisher of @urdr/client, and GitHub proves
+# to npm that this workflow is asking (`id-token: write`). Renaming this file
+# breaks that until npm's setting is changed too.
+#
+# A draft starts nothing. A release without the npm package (only binaries,
+# for example) is skipped. If a run fails, re-run it from the Actions tab, or
+# publish by hand (docs/releasing.md).
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish @urdr/client
+    if: startsWith(github.event.release.tag_name, 'v')
+    # npm accepts trusted publishing only from GitHub's own runners.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Get the package from the release
+        id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="urdr-client-${TAG#v}.tgz"
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          if ! grep -qxF "$file" <<< "$assets"; then
+            echo "::notice::$TAG has no $file, so there is nothing to publish to npm."
+            exit 0
+          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "$file" -p SHA256SUMS
+          awk -v f="$file" '$2 == f' SHA256SUMS > expected
+          if [ ! -s expected ]; then
+            echo "::error::SHA256SUMS does not list $file"
+            exit 1
+          fi
+          sha256sum --check --strict expected
+          got=$(tar -xOzf "$file" package/package.json | jq -r '.name + "@" + .version')
+          if [ "$got" != "@urdr/client@${TAG#v}" ]; then
+            echo "::error::$file holds $got, not @urdr/client@${TAG#v}"
+            exit 1
+          fi
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+      # Trusted publishing needs npm 11.5.1 or later; Node 24 brings it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.package.outputs.file != ''
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Publish to npm
+        if: steps.package.outputs.file != ''
+        env:
+          FILE: ${{ steps.package.outputs.file }}
+        run: |
+          # A pre-release must not become what `npm install` picks by default.
+          tag=latest
+          [[ "$TAG" == *-* ]] && tag=alpha
+          npm --version
+          npm publish "./$FILE" --tag "$tag" --ignore-scripts

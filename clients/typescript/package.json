@@ -5,12 +5,12 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/silencesys/dh--urdr.git",
+    "url": "git+https://github.com/urdr-db/database.git",
     "directory": "clients/typescript"
   },
-  "homepage": "https://github.com/silencesys/dh--urdr/tree/main/clients/typescript#readme",
+  "homepage": "https://github.com/urdr-db/database/tree/main/clients/typescript#readme",
   "bugs": {
-    "url": "https://github.com/silencesys/dh--urdr/issues"
+    "url": "https://github.com/urdr-db/database/issues"
   },
   "keywords": [
     "urdr",
