@@ -57,6 +57,21 @@ restored copy the same way and leaves the backup as it is. That takes free
 disk space for a second copy while it runs. An older build cannot restore
 a backup made after the upgrade.
 
+## What to know when you move to 0.7.1
+
+- **From 0.7.0** there is nothing to convert: the data format stays the
+  same, and clients of 0.7.0 work unchanged. Install the new build and
+  restart the server.
+- **It closes a security gap of 0.7.0.** Someone with `manage` on one
+  database could ask for so many index checks at once that the server ran
+  out of memory. Now
+  [one check runs at a time](indexes.md#checking-the-indexes) and the
+  others wait.
+- **From 0.6.0 or older**, everything in the next section applies too.
+
+Everything that is new is in the
+[release notes](../releases/0.7.1.md).
+
 ## What to know when you move to 0.7.0
 
 - **The data format is new.** Run `urdr upgrade` once, as above. Until
