@@ -4,6 +4,17 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.7.2-alpha.1
+
+- `ci`: publishing a GitHub release publishes its `urdr-client-VERSION.tgz` to npm, with npm's trusted
+  publishing and no stored token (decision `npm-trusted-publishing`).
+- `clients/typescript`: the npm package names `urdr-db/database` as its repository, as npm requires for
+  trusted publishing.
+- `docs`: refresh the user guide to `main` at `800c65b`: moving to 0.7.1, why one index check runs at
+  a time and that query memory limits leave it out, and the 30 Dec benchmark (100 MB and 1 GB),
+  comparison and QT3 runs.
+
+
 ## 0.7.1
 
 - `docs`: the Studio guide covers renaming, hovers, argument hints and name
