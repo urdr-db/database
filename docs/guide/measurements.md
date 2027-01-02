@@ -297,8 +297,8 @@ CI run 2181, 1 Dec 2026, commit `8bcec9e`, CI run 2208, late on
 commit `3fcc8e4`, CI run 2275, 25 Dec 2026, commit `1f36d84`,
 CI run 2286, 28 Dec 2026, commit `875ec1c`, CI run 2290, late on
 28 Dec 2026, commit `4d16558`, CI run 2327, late on 29 Dec 2026,
-commit `a4361c2`, and CI run 2355, late on 30 Dec 2026, commit
-`197545f`) give
+commit `a4361c2`, CI run 2355, late on 30 Dec 2026, commit
+`197545f`, and CI run 2359, 31 Dec 2026, commit `f0998d2`) give
 exactly the same numbers, holdout included. Since
 28 Nov the runner gives each test's query as many threads as a server
 would by default (the machine's cores, up to four; see

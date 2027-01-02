@@ -49,5 +49,5 @@ the code, it says so in the pull request instead of guessing.
 
 Last synced with `main` at commit:
 
-<!-- guide-sync: 800c65b -->
-`800c65b` (30 Dec 2026)
+<!-- guide-sync: c2be730 -->
+`c2be730` (31 Dec 2026)

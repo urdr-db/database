@@ -42,10 +42,31 @@ Node.js), and is written in TypeScript, so its types come with it.
 npm install @urdr/client
 ```
 
-Each Urdr release also carries the package as a file,
-`urdr-client-VERSION.tgz`, which installs the same way:
-`npm install ./urdr-client-0.3.1.tgz`. The package is an ES module, so
-your project needs `"type": "module"` in `package.json` or `.mts` files.
+That installs the newest finished release. To choose another version, name
+it after an `@`:
+
+| You want | Command |
+| --- | --- |
+| The newest release | `npm install @urdr/client` |
+| One exact version, for example to match your server | `npm install @urdr/client@0.7.1` |
+| The newest pre-release, to try what comes next | `npm install @urdr/client@alpha` |
+
+A **pre-release** has a hyphen in its version, such as `0.7.2-alpha.1`. It
+is an early build for trying things out. npm never picks one unless you ask
+for it, so a plain install stays on finished releases.
+
+Since 0.7.2-alpha.1, a release that carries the client reaches npm within
+minutes of its publication on GitHub. Of the versions before that, npm has
+only 0.4.0 and 0.7.1.
+
+A release that carries the client also has the package as a file,
+`urdr-client-VERSION.tgz`, among its downloads on
+[GitHub](https://github.com/urdr-db/database/releases). It is the same file
+npm gets. Use it on a machine that cannot reach npm:
+`npm install ./urdr-client-0.7.1.tgz`.
+
+The package is an ES module, so your project needs `"type": "module"` in
+`package.json` or `.mts` files.
 
 The client's version should be the server's or older. A newer server
 understands every older client; an older server may lack features a new
