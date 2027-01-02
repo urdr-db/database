@@ -11,6 +11,9 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::meter::word_bytes;
+use super::{Meter, R};
+
 /// One word of the searched text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchToken {
@@ -33,17 +36,21 @@ pub struct SearchText {
 
 impl SearchText {
     /// The tokens of `text`, as one paragraph.
-    #[must_use]
-    pub fn of_str(text: &str) -> SearchText {
-        let mut b = TextBuilder::default();
-        b.push_text(text);
+    ///
+    /// # Errors
+    /// [`XqftError::Stopped`](super::XqftError::Stopped) if the host
+    /// stops the evaluation.
+    pub fn of_str(text: &str, meter: &Meter<'_>) -> R<SearchText> {
+        let mut b = TextBuilder::new(meter);
+        b.push_text(text)?;
         b.finish()
     }
 }
 
 /// Builds a [`SearchText`] from pieces of text and paragraph breaks.
-#[derive(Debug, Clone, Default)]
-pub struct TextBuilder {
+#[derive(Debug)]
+pub struct TextBuilder<'m> {
+    meter: &'m Meter<'m>,
     tokens: Vec<SearchToken>,
     sent: i64,
     para: i64,
@@ -77,39 +84,57 @@ fn is_word(s: &str) -> bool {
     s.chars().any(char::is_alphanumeric)
 }
 
-impl TextBuilder {
-    /// Adds text. Text pushed in two pieces without a paragraph break
-    /// between them reads as one text: a word may continue across them.
-    pub fn push_text(&mut self, text: &str) {
-        let mut text = text.to_owned();
-        if let Some(carry) = self.carry.take() {
-            // The carried word was not added yet.
-            text.insert_str(0, &carry);
-        }
-        let segments: Vec<&str> = text.split_word_bounds().collect();
-        let last_word = segments
-            .len()
-            .checked_sub(1)
-            .filter(|&i| is_word(segments[i]));
-        for (i, seg) in segments.iter().enumerate() {
-            if Some(i) == last_word {
-                // The last word may go on in the next piece.
-                self.carry = Some((*seg).to_owned());
-                continue;
-            }
-            self.segment(seg);
+impl<'m> TextBuilder<'m> {
+    /// An empty text, its words counted in `meter`.
+    #[must_use]
+    pub fn new(meter: &'m Meter<'m>) -> Self {
+        TextBuilder {
+            meter,
+            tokens: Vec::new(),
+            sent: 0,
+            para: 0,
+            new_sentence: false,
+            new_paragraph: false,
+            carry: None,
         }
     }
 
-    fn segment(&mut self, seg: &str) {
+    /// Adds text. Text pushed in two pieces without a paragraph break
+    /// between them reads as one text: a word may continue across them.
+    ///
+    /// # Errors
+    /// [`XqftError::Stopped`](super::XqftError::Stopped) if the host
+    /// stops the evaluation.
+    pub fn push_text(&mut self, text: &str) -> R<()> {
+        // The carried word was not added yet.
+        let carried = self.carry.take().map(|mut carry| {
+            carry.push_str(text);
+            carry
+        });
+        let text = carried.as_deref().unwrap_or(text);
+        let mut segments = text.split_word_bounds().peekable();
+        while let Some(seg) = segments.next() {
+            self.meter.work(1 + seg.len() / 8)?;
+            if segments.peek().is_none() && is_word(seg) {
+                // The last word may go on in the next piece.
+                self.carry = Some(seg.to_owned());
+            } else {
+                self.segment(seg)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn segment(&mut self, seg: &str) -> R<()> {
         if is_word(seg) {
-            self.word(seg);
+            self.word(seg)?;
         } else if seg.chars().any(ends_sentence) {
             self.new_sentence = true;
         }
+        Ok(())
     }
 
-    fn word(&mut self, w: &str) {
+    fn word(&mut self, w: &str) -> R<()> {
         if self.para == 0 || self.new_paragraph {
             self.para += 1;
             self.sent += 1;
@@ -119,47 +144,73 @@ impl TextBuilder {
         self.new_paragraph = false;
         self.new_sentence = false;
         let pos = i64::try_from(self.tokens.len()).unwrap_or(i64::MAX);
+        self.meter
+            .keep(size_of::<SearchToken>() - size_of::<String>() + word_bytes(w.len()))?;
         self.tokens.push(SearchToken {
             text: w.to_owned(),
             pos,
             sent: self.sent,
             para: self.para,
         });
+        Ok(())
     }
 
-    fn flush(&mut self) {
-        if let Some(carry) = self.carry.take() {
-            self.word(&carry);
+    fn flush(&mut self) -> R<()> {
+        match self.carry.take() {
+            Some(carry) => self.word(&carry),
+            None => Ok(()),
         }
     }
 
     /// Ends the current paragraph, and the word in it.
-    pub fn paragraph_break(&mut self) {
-        self.flush();
+    ///
+    /// # Errors
+    /// [`XqftError::Stopped`](super::XqftError::Stopped) if the host
+    /// stops the evaluation.
+    pub fn paragraph_break(&mut self) -> R<()> {
+        self.flush()?;
         self.new_paragraph = true;
+        Ok(())
     }
 
     /// The text built.
-    #[must_use]
-    pub fn finish(mut self) -> SearchText {
-        self.flush();
-        SearchText {
+    ///
+    /// # Errors
+    /// [`XqftError::Stopped`](super::XqftError::Stopped) if the host
+    /// stops the evaluation.
+    pub fn finish(mut self) -> R<SearchText> {
+        self.flush()?;
+        Ok(SearchText {
             tokens: self.tokens,
-        }
+        })
     }
 }
 
 /// The words of a query string. With wildcards, the wildcard syntax
 /// (`.`, `.?`, `.*`, `.+`, `.{n,m}` and `\` escapes) stays inside words.
-#[must_use]
-pub fn query_tokens(text: &str, wildcards: bool) -> Vec<String> {
+///
+/// # Errors
+/// [`XqftError::Stopped`](super::XqftError::Stopped) if the host stops
+/// the evaluation.
+pub fn query_tokens(text: &str, wildcards: bool, meter: &Meter<'_>) -> R<Vec<String>> {
     if !wildcards {
-        return text
-            .split_word_bounds()
-            .filter(|s| is_word(s))
-            .map(str::to_owned)
-            .collect();
+        let mut out = Vec::new();
+        for seg in text.split_word_bounds() {
+            meter.work(1 + seg.len() / 8)?;
+            if is_word(seg) {
+                meter.grow(word_bytes(seg.len()))?;
+                out.push(seg.to_owned());
+            }
+        }
+        return Ok(out);
     }
+    // The letters, and the words at their largest: one of each letter
+    // that has a blank after it.
+    meter.work(text.len())?;
+    meter.grow(
+        text.len()
+            .saturating_mul(size_of::<char>() + word_bytes(1) / 2),
+    )?;
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -216,7 +267,7 @@ pub fn query_tokens(text: &str, wildcards: bool) -> Vec<String> {
     }
     // A token of only an apostrophe or the like is no word.
     out.retain(|t| t.chars().any(|c| c.is_alphanumeric() || c == '.'));
-    out
+    Ok(out)
 }
 
 /// Characters that join a word, as UAX #29 lets them (`don't`, `1.5`),
@@ -238,14 +289,15 @@ mod tests {
 
     #[test]
     fn sentences_and_paragraphs() {
-        let mut b = TextBuilder::default();
-        b.push_text("One two. Three!");
-        b.paragraph_break();
-        b.push_text("Four");
-        b.push_text("teen five");
-        b.paragraph_break();
-        b.push_text("six");
-        let t = b.finish();
+        let meter = Meter::unlimited();
+        let mut b = TextBuilder::new(&meter);
+        b.push_text("One two. Three!").expect("no limits");
+        b.paragraph_break().expect("no limits");
+        b.push_text("Four").expect("no limits");
+        b.push_text("teen five").expect("no limits");
+        b.paragraph_break().expect("no limits");
+        b.push_text("six").expect("no limits");
+        let t = b.finish().expect("no limits");
         assert_eq!(
             texts(&t),
             [
@@ -261,6 +313,9 @@ mod tests {
 
     #[test]
     fn query_words() {
+        let query_tokens = |t: &str, wildcards| {
+            query_tokens(t, wildcards, &Meter::unlimited()).expect("no limits")
+        };
         assert_eq!(
             query_tokens("web site, usability", false),
             ["web", "site", "usability"]
