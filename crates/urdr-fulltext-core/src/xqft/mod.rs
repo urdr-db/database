@@ -17,9 +17,13 @@
 //!
 //! Combining matches can multiply their number (`ftand` takes every pair,
 //! `ftnot` and `occurs` every combination), so an evaluation stops with
-//! [`XqftError::TooManyMatches`] past [`MAX_MATCHES`].
+//! [`XqftError::TooManyMatches`] past [`MAX_MATCHES`]. Each of those
+//! matches can be large too, so an evaluation counts its work and its
+//! memory in a [`Meter`], through which the host stops it at the query's
+//! time and memory limits.
 
 mod key;
+mod meter;
 mod text;
 mod thesaurus;
 
@@ -29,8 +33,11 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use key::{Wildcard, query_key, stem, surface_key, text_key};
+pub use meter::{Limits, Meter, Stopped};
 pub use text::{SearchText, SearchToken, TextBuilder, query_tokens};
 pub use thesaurus::{Synonym, Thesaurus};
+
+use meter::{match_bytes, settled, word_bytes};
 
 /// The most matches one evaluation step may produce.
 pub const MAX_MATCHES: usize = 100_000;
@@ -42,6 +49,8 @@ pub enum XqftError {
     Code(&'static str, String),
     /// Combining matches would make more than [`MAX_MATCHES`].
     TooManyMatches,
+    /// The host stopped the evaluation ([`Limits`]).
+    Stopped,
 }
 
 impl fmt::Display for XqftError {
@@ -52,6 +61,7 @@ impl fmt::Display for XqftError {
                 f,
                 "the full-text selection has more than {MAX_MATCHES} ways to match"
             ),
+            Self::Stopped => f.write_str("the full-text evaluation was stopped"),
         }
     }
 }
@@ -327,6 +337,7 @@ type KeysId = (u8, bool, bool, Option<String>);
 #[derive(Debug)]
 pub struct Evaluator<'t> {
     text: &'t SearchText,
+    meter: &'t Meter<'t>,
     keys: RefCell<HashMap<KeysId, Keys>>,
     /// Surface forms (no stemming) for wildcard matching.
     surfaces: RefCell<HashMap<(u8, bool), Keys>>,
@@ -340,11 +351,12 @@ fn case_code(c: Case) -> u8 {
 }
 
 impl<'t> Evaluator<'t> {
-    /// An evaluator over `text`.
+    /// An evaluator over `text` that counts what it uses in `meter`.
     #[must_use]
-    pub fn new(text: &'t SearchText) -> Self {
+    pub fn new(text: &'t SearchText, meter: &'t Meter<'t>) -> Self {
         Evaluator {
             text,
+            meter,
             keys: RefCell::new(HashMap::new()),
             surfaces: RefCell::new(HashMap::new()),
         }
@@ -359,48 +371,46 @@ impl<'t> Evaluator<'t> {
         Ok(self.evaluate(selection, options, 0)?.is_true())
     }
 
-    fn text_keys(&self, o: &Options) -> Arc<Vec<String>> {
-        let k = (
+    /// `key` of each word of the text, counted as kept.
+    fn keys_by(&self, key: impl Fn(&str) -> String) -> R<Keys> {
+        let mut keys = Vec::new();
+        for t in &self.text.tokens {
+            self.meter.work(4 + t.text.len() / 4)?;
+            let key = key(&t.text);
+            self.meter.keep(word_bytes(key.len()))?;
+            keys.push(key);
+        }
+        Ok(Arc::new(keys))
+    }
+
+    fn text_keys(&self, o: &Options) -> R<Keys> {
+        let id = (
             case_code(o.case),
             o.diacritics_sensitive,
             o.stemming,
             o.stemming.then(|| o.language.clone()).flatten(),
         );
-        self.keys
-            .borrow_mut()
-            .entry(k)
-            .or_insert_with(|| {
-                Arc::new(
-                    self.text
-                        .tokens
-                        .iter()
-                        .map(|t| text_key(&t.text, o))
-                        .collect(),
-                )
-            })
-            .clone()
+        if let Some(keys) = self.keys.borrow().get(&id) {
+            return Ok(Arc::clone(keys));
+        }
+        let keys = self.keys_by(|word| text_key(word, o))?;
+        self.keys.borrow_mut().insert(id, Arc::clone(&keys));
+        Ok(keys)
     }
 
-    fn surface_keys(&self, o: &Options) -> Arc<Vec<String>> {
+    fn surface_keys(&self, o: &Options) -> R<Keys> {
         let case = if o.case == Case::Insensitive {
             Case::Insensitive
         } else {
             Case::Sensitive
         };
-        let k = (case_code(o.case), o.diacritics_sensitive);
-        self.surfaces
-            .borrow_mut()
-            .entry(k)
-            .or_insert_with(|| {
-                Arc::new(
-                    self.text
-                        .tokens
-                        .iter()
-                        .map(|t| surface_key(&t.text, case, o.diacritics_sensitive))
-                        .collect(),
-                )
-            })
-            .clone()
+        let id = (case_code(o.case), o.diacritics_sensitive);
+        if let Some(keys) = self.surfaces.borrow().get(&id) {
+            return Ok(Arc::clone(keys));
+        }
+        let keys = self.keys_by(|word| surface_key(word, case, o.diacritics_sensitive))?;
+        self.surfaces.borrow_mut().insert(id, Arc::clone(&keys));
+        Ok(keys)
     }
 
     /// Evaluates `selection` (`fts:evaluate`) with query positions
@@ -408,9 +418,17 @@ impl<'t> Evaluator<'t> {
     ///
     /// # Errors
     /// `FTDY0017` for `not in` with `ftnot` inside, `XPST0003` for
-    /// `occurs` around `ftnot`, `FTDY0020` for a wrong wildcard, or too
-    /// many matches.
+    /// `occurs` around `ftnot`, `FTDY0020` for a wrong wildcard, too
+    /// many matches, or [`XqftError::Stopped`].
     pub fn evaluate(&self, s: &Selection, o: &Options, query_num: i64) -> R<AllMatches> {
+        let base = self.meter.held();
+        let m = self.selection(s, o, query_num)?;
+        settled(self.meter, base, m)
+    }
+
+    /// [`Self::evaluate`], leaving what it used on the way counted.
+    fn selection(&self, s: &Selection, o: &Options, query_num: i64) -> R<AllMatches> {
+        let base = self.meter.held();
         match s {
             Selection::WithOptions(inner, patch) => {
                 self.evaluate(inner, &o.patched(patch), query_num)
@@ -422,7 +440,7 @@ impl<'t> Evaluator<'t> {
             } => {
                 let m = self.words(items, *anyall, o, query_num + 1)?;
                 match times {
-                    Some(r) => times_filter(m, *r),
+                    Some(r) => times_filter(m, *r, self.meter),
                     None => Ok(m),
                 }
             }
@@ -436,18 +454,18 @@ impl<'t> Evaluator<'t> {
                 for op in iter {
                     let right = self.evaluate(op, o, acc.stoken_num)?;
                     acc = if and {
-                        ft_and(acc, right)?
+                        settled(self.meter, base, ft_and(acc, right, self.meter)?)?
                     } else {
                         ft_or(acc, right)
                     };
                 }
                 Ok(acc)
             }
-            Selection::Not(inner) => ft_unary_not(self.evaluate(inner, o, query_num)?),
+            Selection::Not(inner) => ft_unary_not(&self.evaluate(inner, o, query_num)?, self.meter),
             Selection::MildNot(a, b) => {
                 let left = self.evaluate(a, o, query_num)?;
                 let right = self.evaluate(b, o, left.stoken_num)?;
-                ft_mild_not(left, right)
+                ft_mild_not(left, &right, self.meter)
             }
             Selection::Filtered(inner, filters) => {
                 let mut m = self.evaluate(inner, o, query_num)?;
@@ -458,7 +476,7 @@ impl<'t> Evaluator<'t> {
                 let (ordered, rest): (Vec<Filter>, Vec<Filter>) =
                     filters.iter().partition(|f| matches!(f, Filter::Ordered));
                 for f in ordered.into_iter().chain(rest) {
-                    m = self.filter(m, f)?;
+                    m = settled(self.meter, base, self.filter(m, f)?)?;
                 }
                 Ok(m)
             }
@@ -467,18 +485,21 @@ impl<'t> Evaluator<'t> {
 
     fn filter(&self, m: AllMatches, f: Filter) -> R<AllMatches> {
         Ok(match f {
-            Filter::Ordered => ft_order(m),
-            Filter::Window(n, unit) => ft_window(m, n, unit)?,
-            Filter::Distance(r, unit) => ft_distance(m, r, unit),
-            Filter::Scope { same, paragraph } => ft_scope(m, same, paragraph),
-            Filter::Content(c) => self.content(m, c),
+            Filter::Ordered => ft_order(&m, self.meter)?,
+            Filter::Window(n, unit) => ft_window(&m, n, unit, self.meter)?,
+            Filter::Distance(r, unit) => ft_distance(&m, r, unit, self.meter)?,
+            Filter::Scope { same, paragraph } => ft_scope(&m, same, paragraph, self.meter)?,
+            Filter::Content(c) => self.content(m, c)?,
         })
     }
 
     /// `fts:ApplyFTWords`.
     fn words(&self, items: &[String], anyall: AnyAll, o: &Options, qpos: i64) -> R<AllMatches> {
-        let tokenized: Vec<Vec<String>> =
-            items.iter().map(|i| query_tokens(i, o.wildcards)).collect();
+        let mut tokenized: Vec<Vec<String>> = Vec::with_capacity(items.len());
+        for item in items {
+            tokenized.push(query_tokens(item, o.wildcards, self.meter)?);
+        }
+        let base = self.meter.held();
         match anyall {
             AnyAll::Any => self.words_any(&tokenized, o, qpos),
             AnyAll::All => self.words_all(&tokenized, o, qpos),
@@ -501,7 +522,7 @@ impl<'t> Evaluator<'t> {
                     acc = Some(match acc {
                         None => m,
                         Some(a) if anyall == AnyAll::AnyWord => ft_or(a, m),
-                        Some(a) => ft_and(a, m)?,
+                        Some(a) => settled(self.meter, base, ft_and(a, m, self.meter)?)?,
                     });
                 }
                 Ok(acc.unwrap_or_default())
@@ -531,6 +552,7 @@ impl<'t> Evaluator<'t> {
 
     /// `fts:ApplyFTWordsAll`.
     fn words_all(&self, items: &[Vec<String>], o: &Options, mut qpos: i64) -> R<AllMatches> {
+        let base = self.meter.held();
         let mut acc: Option<AllMatches> = None;
         for item in items {
             let m = if item.is_empty() {
@@ -543,7 +565,7 @@ impl<'t> Evaluator<'t> {
             }
             acc = Some(match acc {
                 None => m,
-                Some(a) => ft_and(a, m)?,
+                Some(a) => settled(self.meter, base, ft_and(a, m, self.meter)?)?,
             });
         }
         Ok(acc.unwrap_or_default())
@@ -555,15 +577,20 @@ impl<'t> Evaluator<'t> {
         if let Some(thesauri) = &o.thesauri {
             let phrase = tokens.join(" ");
             let mut alternatives = vec![tokens.to_vec()];
+            let mut seen: HashSet<Vec<String>> = HashSet::from([tokens.to_vec()]);
             for t in thesauri.iter() {
                 for term in t.thesaurus.lookup(
                     &phrase,
                     t.relationship.as_deref(),
                     t.min_levels,
                     t.max_levels,
-                ) {
-                    let words = query_tokens(&term, false);
-                    if !words.is_empty() && !alternatives.contains(&words) {
+                    self.meter,
+                )? {
+                    // Counted twice: `seen` holds them too.
+                    let words = query_tokens(&term, false, self.meter)?;
+                    self.meter
+                        .grow(words.iter().map(|w| word_bytes(w.len())).sum())?;
+                    if !words.is_empty() && seen.insert(words.clone()) {
                         alternatives.push(words);
                     }
                 }
@@ -575,6 +602,9 @@ impl<'t> Evaluator<'t> {
             return self.words_any(&alternatives, &plain, qpos);
         }
         let infos = self.match_token_infos(tokens, o)?;
+        self.meter.work(infos.len())?;
+        self.meter
+            .grow(infos.len().saturating_mul(match_bytes(1)))?;
         Ok(AllMatches {
             stoken_num: qpos,
             matches: infos
@@ -601,6 +631,8 @@ impl<'t> Evaluator<'t> {
         }
         let mut qs = Vec::with_capacity(tokens.len());
         for t in tokens {
+            self.meter.work(4 + t.len() / 4)?;
+            self.meter.grow(size_of::<Q>() + word_bytes(t.len()))?;
             let stop = o
                 .stop_words
                 .as_ref()
@@ -617,6 +649,8 @@ impl<'t> Evaluator<'t> {
                     },
                     o.diacritics_sensitive,
                 );
+                self.meter
+                    .grow(surface.len().saturating_mul(key::WILDCARD_BYTES))?;
                 match Wildcard::parse(&surface) {
                     Some(w) => Q::Wild(w),
                     None => {
@@ -635,19 +669,32 @@ impl<'t> Evaluator<'t> {
         if k == 0 || k > n {
             return Ok(Vec::new());
         }
-        let keys = self.text_keys(o);
+        let keys = self.text_keys(o)?;
         let surfaces = if qs.iter().any(|q| matches!(q, Q::Wild(_))) {
-            Some(self.surface_keys(o))
+            Some(self.surface_keys(o)?)
         } else {
             None
         };
         let mut out = Vec::new();
         for start in 0..=n - k {
-            let ok = qs.iter().enumerate().all(|(i, q)| match q {
-                Q::Any => true,
-                Q::Key(key) => keys[start + i] == *key,
-                Q::Wild(w) => surfaces.as_ref().is_some_and(|s| w.matches(&s[start + i])),
-            });
+            let mut ok = true;
+            for (i, q) in qs.iter().enumerate() {
+                ok = match q {
+                    Q::Any => true,
+                    Q::Key(key) => {
+                        self.meter.work(key.len() / 64)?;
+                        keys[start + i] == *key
+                    }
+                    Q::Wild(w) => match &surfaces {
+                        Some(s) => w.matches_within(&s[start + i], self.meter)?,
+                        None => false,
+                    },
+                };
+                self.meter.work(1)?;
+                if !ok {
+                    break;
+                }
+            }
             if ok {
                 let first = &self.text.tokens[start];
                 let last = &self.text.tokens[start + k - 1];
@@ -659,53 +706,38 @@ impl<'t> Evaluator<'t> {
                     start_para: first.para,
                     end_para: last.para,
                 });
+                check(out.len())?;
             }
         }
-        check(out.len())?;
         Ok(out)
     }
 
     /// `fts:ApplyFTContent`.
-    fn content(&self, m: AllMatches, c: Content) -> AllMatches {
+    fn content(&self, m: AllMatches, c: Content) -> R<AllMatches> {
         let last = self.text.tokens.last().map_or(-1, |t| t.pos);
         let first = self.text.tokens.first().map_or(0, |t| t.pos);
-        match c {
-            Content::AtStart | Content::AtEnd => AllMatches {
-                stoken_num: m.stoken_num,
-                matches: m
-                    .matches
-                    .into_iter()
-                    .filter(|mm| {
-                        mm.iter().any(|s| {
-                            s.include
-                                && if c == Content::AtStart {
-                                    s.info.start_pos == first
-                                } else {
-                                    s.info.end_pos == last
-                                }
-                        })
-                    })
-                    .collect(),
-            },
-            Content::EntireContent => {
+        let mut matches = Vec::new();
+        for mm in m.matches {
+            self.meter.work(1 + mm.len())?;
+            let mut includes = mm.iter().filter(|s| s.include);
+            let keep = match c {
+                Content::AtStart => includes.any(|s| s.info.start_pos == first),
+                Content::AtEnd => includes.any(|s| s.info.end_pos == last),
                 // Every token of the text is covered by the includes,
                 // each of them contiguous (one joined by `window` from
                 // words apart is not).
-                let all: HashSet<i64> = self.text.tokens.iter().map(|t| t.pos).collect();
-                AllMatches {
-                    stoken_num: m.stoken_num,
-                    matches: m
-                        .matches
-                        .into_iter()
-                        .filter(|mm| {
-                            !all.is_empty()
-                                && mm.iter().filter(|s| s.include).all(|s| s.contiguous)
-                                && covered(mm) == all
-                        })
-                        .collect(),
+                Content::EntireContent => {
+                    includes.all(|s| s.contiguous) && covered(&mm) == [(first, last)]
                 }
+            };
+            if keep {
+                matches.push(mm);
             }
         }
+        Ok(AllMatches {
+            stoken_num: m.stoken_num,
+            matches,
+        })
     }
 }
 
@@ -721,12 +753,16 @@ fn ft_or(mut a: AllMatches, b: AllMatches) -> AllMatches {
 }
 
 /// `fts:ApplyFTAnd`: every pair of matches.
-fn ft_and(a: AllMatches, b: AllMatches) -> R<AllMatches> {
+fn ft_and(a: AllMatches, b: AllMatches, meter: &Meter<'_>) -> R<AllMatches> {
     check(a.matches.len().saturating_mul(b.matches.len()))?;
     let mut out = Vec::with_capacity(a.matches.len() * b.matches.len());
     for m1 in &a.matches {
         for m2 in &b.matches {
-            let mut m = m1.clone();
+            let len = m1.len() + m2.len();
+            meter.work(1 + len)?;
+            meter.grow(match_bytes(len))?;
+            let mut m = Vec::with_capacity(len);
+            m.extend_from_slice(m1);
             m.extend_from_slice(m2);
             out.push(m);
         }
@@ -739,24 +775,41 @@ fn ft_and(a: AllMatches, b: AllMatches) -> R<AllMatches> {
 
 /// `fts:ApplyFTUnaryNot`: one inverted string match from each match, in
 /// every combination.
-fn ft_unary_not(a: AllMatches) -> R<AllMatches> {
+fn ft_unary_not(a: &AllMatches, meter: &Meter<'_>) -> R<AllMatches> {
+    let inverted = |s: &StringMatch| StringMatch {
+        include: !s.include,
+        ..*s
+    };
+    let base = meter.held();
+    // The combinations are made from their ends, each back to front, so
+    // that one grows without being copied.
     let mut acc: Vec<Match> = vec![Vec::new()];
     for m in a.matches.iter().rev() {
         check(acc.len().saturating_mul(m.len()))?;
+        if let [s] = m.as_slice() {
+            meter.work(1 + acc.len())?;
+            meter.grow(acc.len().saturating_mul(size_of::<StringMatch>()))?;
+            for n in &mut acc {
+                n.push(inverted(s));
+            }
+            continue;
+        }
         let mut next = Vec::with_capacity(acc.len() * m.len());
         for s in m {
-            let inverted = StringMatch {
-                include: !s.include,
-                ..*s
-            };
             for rest in &acc {
+                meter.work(1 + rest.len())?;
+                meter.grow(match_bytes(rest.len() + 1))?;
                 let mut n = Vec::with_capacity(rest.len() + 1);
-                n.push(inverted);
                 n.extend_from_slice(rest);
+                n.push(inverted(s));
                 next.push(n);
             }
         }
         acc = next;
+        meter.settle(base, &acc)?;
+    }
+    for m in &mut acc {
+        m.reverse();
     }
     Ok(AllMatches {
         stoken_num: a.stoken_num,
@@ -764,17 +817,37 @@ fn ft_unary_not(a: AllMatches) -> R<AllMatches> {
     })
 }
 
-fn covered(m: &Match) -> HashSet<i64> {
-    m.iter()
+/// The stretches of tokens the includes of a match cover, in order, with
+/// a gap between any two.
+fn covered(m: &[StringMatch]) -> Vec<(i64, i64)> {
+    let mut spans: Vec<(i64, i64)> = m
+        .iter()
         .filter(|s| s.include)
-        .flat_map(|s| s.info.start_pos..=s.info.end_pos)
-        .collect()
+        .map(|s| (s.info.start_pos, s.info.end_pos))
+        .collect();
+    spans.sort_unstable();
+    spans.dedup_by(|next, last| {
+        let joined = next.0 <= last.1.saturating_add(1);
+        if joined {
+            last.1 = last.1.max(next.1);
+        }
+        joined
+    });
+    spans
+}
+
+/// Whether the stretches `outer` cover all of `inner`.
+fn covers(outer: &[(i64, i64)], inner: &[(i64, i64)]) -> bool {
+    inner.iter().all(|&(start, end)| {
+        let after = outer.partition_point(|o| o.0 <= start);
+        after.checked_sub(1).is_some_and(|i| outer[i].1 >= end)
+    })
 }
 
 /// `fts:ApplyFTMildNot`.
-fn ft_mild_not(a: AllMatches, b: AllMatches) -> R<AllMatches> {
+fn ft_mild_not(a: AllMatches, b: &AllMatches, meter: &Meter<'_>) -> R<AllMatches> {
     let has_exclude = |x: &AllMatches| x.matches.iter().flatten().any(|s| !s.include);
-    if has_exclude(&a) || has_exclude(&b) {
+    if has_exclude(&a) || has_exclude(b) {
         return Err(XqftError::Code(
             "FTDY0017",
             "an operand of 'not in' contains 'ftnot'".into(),
@@ -783,49 +856,90 @@ fn ft_mild_not(a: AllMatches, b: AllMatches) -> R<AllMatches> {
     if !b.matches.iter().flatten().any(|s| s.include) {
         return Ok(a);
     }
-    let sets2: Vec<HashSet<i64>> = b.matches.iter().map(covered).collect();
-    let matches = a
-        .matches
-        .into_iter()
-        .filter(|m1| {
-            let p1 = covered(m1);
-            sets2.iter().all(|p2| p1.iter().any(|p| !p2.contains(p)))
-        })
-        .collect();
+    let mut excluded = Vec::with_capacity(b.matches.len());
+    for m in &b.matches {
+        meter.work(1 + m.len())?;
+        let spans = covered(m);
+        meter.grow(size_of_val(&spans) + size_of_val(spans.as_slice()))?;
+        excluded.push(spans);
+    }
+    let mut matches = Vec::new();
+    'matches: for m in a.matches {
+        meter.work(1 + m.len())?;
+        let spans = covered(&m);
+        for out in &excluded {
+            meter.work(1 + spans.len())?;
+            if covers(out, &spans) {
+                continue 'matches;
+            }
+        }
+        matches.push(m);
+    }
     Ok(AllMatches {
         stoken_num: a.stoken_num,
         matches,
     })
 }
 
+/// The matches a positional filter keeps, as it changes them.
+struct Kept<'m> {
+    matches: Vec<Match>,
+    meter: &'m Meter<'m>,
+}
+
+impl<'m> Kept<'m> {
+    fn new(meter: &'m Meter<'m>) -> Self {
+        Kept {
+            matches: Vec::new(),
+            meter,
+        }
+    }
+
+    fn push(&mut self, m: Match) -> R<()> {
+        self.meter.grow(match_bytes(m.len()))?;
+        self.matches.push(m);
+        Ok(())
+    }
+
+    fn done(self, stoken_num: i64) -> AllMatches {
+        AllMatches {
+            stoken_num,
+            matches: self.matches,
+        }
+    }
+}
+
+/// The includes of a match.
+fn includes(m: &[StringMatch]) -> Vec<StringMatch> {
+    m.iter().filter(|s| s.include).copied().collect()
+}
+
 /// `fts:ApplyFTOrder`.
-fn ft_order(a: AllMatches) -> AllMatches {
+fn ft_order(a: &AllMatches, meter: &Meter<'_>) -> R<AllMatches> {
     let consistent = |x: &StringMatch, y: &StringMatch| {
         (x.info.start_pos <= y.info.start_pos && x.query_pos <= y.query_pos)
             || (x.info.start_pos >= y.info.start_pos && x.query_pos >= y.query_pos)
     };
-    let matches = a
-        .matches
-        .into_iter()
-        .filter(|m| {
-            let incl: Vec<&StringMatch> = m.iter().filter(|s| s.include).collect();
-            incl.iter().all(|x| incl.iter().all(|y| consistent(x, y)))
-        })
-        .map(|m| {
-            let incl: Vec<StringMatch> = m.iter().filter(|s| s.include).copied().collect();
-            let mut out = incl.clone();
-            out.extend(
-                m.iter()
-                    .filter(|s| !s.include && incl.iter().all(|i| consistent(s, i)))
-                    .copied(),
-            );
-            out
-        })
-        .collect();
-    AllMatches {
-        stoken_num: a.stoken_num,
-        matches,
+    let mut kept = Kept::new(meter);
+    'matches: for m in &a.matches {
+        let incl = includes(m);
+        meter.work(1 + m.len())?;
+        for x in &incl {
+            meter.work(incl.len())?;
+            if !incl.iter().all(|y| consistent(x, y)) {
+                continue 'matches;
+            }
+        }
+        let mut out = incl.clone();
+        for s in m.iter().filter(|s| !s.include) {
+            meter.work(incl.len())?;
+            if incl.iter().all(|i| consistent(s, i)) {
+                out.push(*s);
+            }
+        }
+        kept.push(out)?;
     }
+    Ok(kept.done(a.stoken_num))
 }
 
 /// The start and end of a token info in `unit`.
@@ -844,48 +958,48 @@ fn same_unit(a: (i64, i64), b: (i64, i64)) -> bool {
 }
 
 /// `fts:ApplyFTScope`.
-fn ft_scope(a: AllMatches, same: bool, paragraph: bool) -> AllMatches {
-    let matches = a
-        .matches
-        .into_iter()
-        .filter_map(|m| {
-            let incl: Vec<StringMatch> = m.iter().filter(|s| s.include).copied().collect();
-            let spans: Vec<(i64, i64)> = incl.iter().map(|s| span(&s.info, paragraph)).collect();
-            let keep = if same {
+fn ft_scope(a: &AllMatches, same: bool, paragraph: bool, meter: &Meter<'_>) -> R<AllMatches> {
+    let mut kept = Kept::new(meter);
+    'matches: for m in &a.matches {
+        let incl = includes(m);
+        let spans: Vec<(i64, i64)> = incl.iter().map(|s| span(&s.info, paragraph)).collect();
+        meter.work(1 + m.len())?;
+        // Full Text 3.0, `different`: at least two includes, no two of
+        // them inside one and the same sentence. An include that spans
+        // several sentences is in none of them alone.
+        if !same && spans.len() < 2 {
+            continue;
+        }
+        for (i, &(start, end)) in spans.iter().enumerate() {
+            meter.work(spans.len())?;
+            let fits = if same {
+                start == end && start > 0 && spans.iter().all(|&(s, _)| s == start)
+            } else {
                 spans
                     .iter()
-                    .all(|&(s, e)| s == e && s > 0 && spans.iter().all(|&(s2, _)| s2 == s))
-            } else {
-                // Full Text 3.0: at least two includes, no two of them
-                // inside one and the same sentence. An include that spans
-                // several sentences is in none of them alone.
-                spans.len() >= 2
-                    && spans.iter().enumerate().all(|(i, &a)| {
-                        spans
-                            .iter()
-                            .enumerate()
-                            .all(|(j, &b)| i == j || !same_unit(a, b))
-                    })
+                    .enumerate()
+                    .all(|(j, &other)| i == j || !same_unit((start, end), other))
             };
-            if !keep {
-                return None;
+            if !fits {
+                continue 'matches;
             }
-            let mut out = incl.clone();
-            out.extend(m.iter().filter(|s| !s.include).copied().filter(|x| {
-                let (xs, xe) = span(&x.info, paragraph);
-                if same {
-                    xs == 0 || (xs == xe && spans.iter().all(|&(s, _)| s == xs))
-                } else {
-                    spans.iter().all(|&a| !same_unit(a, (xs, xe)))
-                }
-            }));
-            Some(out)
-        })
-        .collect();
-    AllMatches {
-        stoken_num: a.stoken_num,
-        matches,
+        }
+        let mut out = incl;
+        for x in m.iter().filter(|s| !s.include) {
+            meter.work(spans.len())?;
+            let (xs, xe) = span(&x.info, paragraph);
+            let applies = if same {
+                xs == 0 || (xs == xe && spans.iter().all(|&(s, _)| s == xs))
+            } else {
+                spans.iter().all(|&a| !same_unit(a, (xs, xe)))
+            };
+            if applies {
+                out.push(*x);
+            }
+        }
+        kept.push(out)?;
     }
+    Ok(kept.done(a.stoken_num))
 }
 
 /// `fts:joinIncludes`: the includes of a match as one, from the first
@@ -895,11 +1009,7 @@ fn join_includes(incl: &[StringMatch]) -> Option<StringMatch> {
     let first = incl.first()?;
     let min = incl.iter().map(|s| s.info.start_pos).min()?;
     let max = incl.iter().map(|s| s.info.end_pos).max()?;
-    let covered: HashSet<i64> = incl
-        .iter()
-        .flat_map(|s| s.info.start_pos..=s.info.end_pos)
-        .collect();
-    let contiguous = (min..=max).all(|p| covered.contains(&p)) && incl.iter().all(|s| s.contiguous);
+    let contiguous = covered(incl).len() == 1 && incl.iter().all(|s| s.contiguous);
     // As the formal semantics, the end sentence and paragraph are those
     // of the last include's start.
     Some(StringMatch {
@@ -927,11 +1037,13 @@ fn unit_span(i: &TokenInfo, unit: Unit) -> (i64, i64) {
 }
 
 /// `fts:ApplyFTWindow`.
-fn ft_window(a: AllMatches, n: i64, unit: Unit) -> R<AllMatches> {
-    let mut out = Vec::new();
-    for m in a.matches {
-        let incl: Vec<StringMatch> = m.iter().filter(|s| s.include).copied().collect();
-        let (Some(min), Some(max)) = (
+fn ft_window(a: &AllMatches, n: i64, unit: Unit, meter: &Meter<'_>) -> R<AllMatches> {
+    let mut kept = Kept::new(meter);
+    for m in &a.matches {
+        meter.work(1 + m.len())?;
+        let incl = includes(m);
+        let (Some(joined), Some(min), Some(max)) = (
+            join_includes(&incl),
             incl.iter().map(|s| unit_span(&s.info, unit).0).min(),
             incl.iter().map(|s| unit_span(&s.info, unit).1).max(),
         ) else {
@@ -939,21 +1051,19 @@ fn ft_window(a: AllMatches, n: i64, unit: Unit) -> R<AllMatches> {
         };
         let mut start = max.saturating_sub(n).saturating_add(1);
         while start <= min {
+            meter.work(1 + m.len())?;
             let end = start.saturating_add(n).saturating_sub(1);
-            let mut nm: Match = join_includes(&incl).into_iter().collect();
+            let mut nm: Match = vec![joined];
             nm.extend(m.iter().filter(|s| !s.include).copied().filter(|x| {
                 let (xs, xe) = unit_span(&x.info, unit);
                 xs >= start && xe <= end
             }));
-            out.push(nm);
-            check(out.len())?;
+            kept.push(nm)?;
+            check(kept.matches.len())?;
             start += 1;
         }
     }
-    Ok(AllMatches {
-        stoken_num: a.stoken_num,
-        matches: out,
-    })
+    Ok(kept.done(a.stoken_num))
 }
 
 /// The distance between two token infos in `unit` (`fts:wordDistance`
@@ -968,57 +1078,60 @@ fn distance(a: &TokenInfo, b: &TokenInfo, unit: Unit) -> i64 {
 }
 
 /// `fts:ApplyFTDistance`.
-fn ft_distance(a: AllMatches, r: Range, unit: Unit) -> AllMatches {
-    let matches = a
-        .matches
-        .into_iter()
-        .filter_map(|m| {
-            let mut incl: Vec<StringMatch> = m.iter().filter(|s| s.include).copied().collect();
-            incl.sort_by_key(|s| unit_span(&s.info, unit));
-            let keep = incl
-                .windows(2)
-                .all(|w| r.contains(distance(&w[0].info, &w[1].info, unit)));
-            if !keep {
-                return None;
+fn ft_distance(a: &AllMatches, r: Range, unit: Unit, meter: &Meter<'_>) -> R<AllMatches> {
+    let mut kept = Kept::new(meter);
+    for m in &a.matches {
+        meter.work(1 + m.len())?;
+        let mut incl = includes(m);
+        incl.sort_by_key(|s| unit_span(&s.info, unit));
+        let keep = incl
+            .windows(2)
+            .all(|w| r.contains(distance(&w[0].info, &w[1].info, unit)));
+        if !keep {
+            continue;
+        }
+        let mut out: Match = join_includes(&incl).into_iter().collect();
+        for x in m.iter().filter(|s| !s.include) {
+            meter.work(incl.len())?;
+            if incl
+                .iter()
+                .any(|i| r.contains(distance(&i.info, &x.info, unit)))
+            {
+                out.push(*x);
             }
-            let mut out: Match = join_includes(&incl).into_iter().collect();
-            out.extend(m.iter().filter(|s| !s.include).copied().filter(|x| {
-                incl.iter()
-                    .any(|i| r.contains(distance(&i.info, &x.info, unit)))
-            }));
-            Some(out)
-        })
-        .collect();
-    AllMatches {
-        stoken_num: a.stoken_num,
-        matches,
+        }
+        kept.push(out)?;
     }
+    Ok(kept.done(a.stoken_num))
 }
 
-/// Every set of exactly `k` of the matches, by index.
-fn combinations(n: usize, k: usize, out: &mut Vec<Vec<usize>>) -> R<()> {
-    fn go(
-        n: usize,
-        k: usize,
-        cur: &mut Vec<usize>,
-        start: usize,
-        out: &mut Vec<Vec<usize>>,
-    ) -> R<()> {
-        if cur.len() == k {
-            out.push(cur.clone());
-            return check(out.len());
-        }
-        for i in start..n {
-            if n - i < k - cur.len() {
-                break;
-            }
-            cur.push(i);
-            go(n, k, cur, i + 1, out)?;
-            cur.pop();
-        }
-        Ok(())
+/// How many sets of exactly `k` of `n` things there are.
+///
+/// # Errors
+/// [`XqftError::TooManyMatches`] if they are more than [`MAX_MATCHES`].
+fn count_sets(n: usize, k: usize) -> R<()> {
+    // Each step gives the number of sets of one thing more, which grows
+    // up to half of `n`.
+    let mut sets = 1usize;
+    for i in 0..k.min(n.saturating_sub(k)) {
+        sets = sets.saturating_mul(n - i) / (i + 1);
+        check(sets)?;
     }
-    go(n, k, &mut Vec::new(), 0, out)
+    Ok(())
+}
+
+/// Makes `set`, some of the numbers below `n` in order, the next set of
+/// as many, and says whether there is one.
+fn next_set(set: &mut [usize], n: usize) -> bool {
+    let k = set.len();
+    let Some(i) = (0..k).rev().find(|&i| set[i] < n - k + i) else {
+        return false;
+    };
+    let first = set[i] + 1;
+    for (place, value) in set[i..].iter_mut().zip(first..) {
+        *place = value;
+    }
+    true
 }
 
 /// `fts:ApplyFTTimes`: the matches taken a number of times in `r`.
@@ -1036,7 +1149,7 @@ fn combinations(n: usize, k: usize, out: &mut Vec<Vec<usize>>) -> R<()> {
 ///   match as excludes (it must not occur too, within whatever scope a
 ///   later filter keeps). A combination with `k` matches then stands
 ///   for "exactly these `k`", as the negated larger combinations do.
-fn times_filter(a: AllMatches, r: Range) -> R<AllMatches> {
+fn times_filter(a: AllMatches, r: Range, meter: &Meter<'_>) -> R<AllMatches> {
     if a.matches.iter().flatten().any(|s| !s.include) {
         return Err(XqftError::Code(
             "XPST0003",
@@ -1044,23 +1157,36 @@ fn times_filter(a: AllMatches, r: Range) -> R<AllMatches> {
         ));
     }
     let count = a.matches.len();
+    let strings: usize = a.matches.iter().map(Vec::len).sum();
     let to_usize = |n: i64| usize::try_from(n.max(0)).unwrap_or(usize::MAX);
-    let merge = |idx: &[usize]| -> Match {
-        idx.iter()
-            .flat_map(|&i| a.matches[i].iter().copied())
-            .collect()
+    // The matches of a set as one.
+    let merge = |set: &[usize]| -> R<Match> {
+        let len = set.iter().map(|&i| a.matches[i].len()).sum();
+        meter.work(1 + set.len() + len)?;
+        meter.grow(match_bytes(len))?;
+        let mut m = Vec::with_capacity(len);
+        for &i in set {
+            m.extend_from_slice(&a.matches[i]);
+        }
+        Ok(m)
     };
     let mut out = Vec::new();
     let (lo, hi) = match r {
         Range::AtLeast(n) => {
             let n = to_usize(n);
             if n <= count {
-                let mut sets = Vec::new();
-                combinations(count, n, &mut sets)?;
-                if n < count {
-                    sets.push((0..count).collect());
+                count_sets(count, n)?;
+                let mut set: Vec<usize> = (0..n).collect();
+                loop {
+                    out.push(merge(&set)?);
+                    if !next_set(&mut set, count) {
+                        break;
+                    }
                 }
-                out = sets.iter().map(|s| merge(s)).collect();
+                if n < count {
+                    let all: Vec<usize> = (0..count).collect();
+                    out.push(merge(&all)?);
+                }
             }
             return Ok(AllMatches {
                 stoken_num: a.stoken_num,
@@ -1079,14 +1205,16 @@ fn times_filter(a: AllMatches, r: Range) -> R<AllMatches> {
         });
     }
     for k in to_usize(lo)..=to_usize(hi).min(count) {
-        let mut sets = Vec::new();
-        combinations(count, k, &mut sets)?;
-        for set in sets {
-            let mut m = merge(&set);
+        count_sets(count, k)?;
+        let mut set: Vec<usize> = (0..k).collect();
+        loop {
+            let mut m = merge(&set)?;
+            meter.work(count + strings)?;
             let chosen: HashSet<StringMatch> = m.iter().copied().collect();
             let mut excludes: Vec<StringMatch> = Vec::new();
+            let mut in_set = set.iter().copied().peekable();
             for (i, other) in a.matches.iter().enumerate() {
-                if set.contains(&i) {
+                if in_set.next_if_eq(&i).is_some() {
                     continue;
                 }
                 // The other match must not occur: one of its string
@@ -1108,9 +1236,14 @@ fn times_filter(a: AllMatches, r: Range) -> R<AllMatches> {
             }
             excludes.sort_by_key(|s| (s.info.start_pos, s.info.end_pos, s.query_pos));
             excludes.dedup();
+            meter.grow(match_bytes(excludes.len()))?;
+            m.reserve_exact(excludes.len());
             m.extend(excludes);
             out.push(m);
             check(out.len())?;
+            if !next_set(&mut set, count) {
+                break;
+            }
         }
     }
     Ok(AllMatches {

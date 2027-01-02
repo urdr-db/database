@@ -148,6 +148,97 @@ fn a_memory_limit_stops_a_query_that_holds_too_much() {
 }
 
 #[test]
+fn contains_text_keeps_the_time_limit() {
+    let (_dir, s) = setup();
+    for (name, query) in [
+        (
+            "a long phrase",
+            r#"string-join((1 to 200000) ! "a", " ")
+               contains text { string-join(((1 to 100000) ! "a", "b"), " ") } phrase"#,
+        ),
+        (
+            "a long word",
+            r#"string-join((1 to 100000) ! "a")
+               contains text { string-join((1 to 100000) ! ".*a") || "b" } using wildcards"#,
+        ),
+        (
+            "many matches",
+            r#"string-join((1 to 90000) ! "a", " ") contains text "a" not in "a""#,
+        ),
+        (
+            "many short texts",
+            r#"some $i in 1 to 1000000000 satisfies "a b c" contains text "d""#,
+        ),
+    ] {
+        let started = Instant::now();
+        let err = s
+            .execute(&request(query, 1_000), &CancelToken::new())
+            .and_then(|r| r.collect::<Result<Vec<_>, _>>())
+            .err()
+            .unwrap();
+        assert_eq!(err.code.to_string(), "urdr:TIME0001", "{name}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{name}: {:?}",
+            started.elapsed()
+        );
+    }
+}
+
+#[test]
+fn contains_text_keeps_the_memory_limit() {
+    let (_dir, s) = limited(QueryLimits {
+        memory: Some(64 << 20),
+        ..QueryLimits::default()
+    });
+    let run = |query: &str| {
+        s.execute(&request(query, 60_000), &CancelToken::new())
+            .and_then(|r| r.collect::<Result<Vec<_>, _>>())
+    };
+    for (name, query) in [
+        (
+            "every way to match once",
+            r#"string-join((1 to 20000) ! "a", " ") contains text "a" occurs exactly 1 times"#,
+        ),
+        (
+            "the words of the text",
+            r#"string-join((1 to 2000000) ! "a", " ") contains text "b""#,
+        ),
+        (
+            "the words searched for",
+            r#""a" contains text { string-join((1 to 2000000) ! "a", " ") }"#,
+        ),
+    ] {
+        let err = run(query).err().unwrap();
+        assert_eq!(err.code.to_string(), "urdr:LIMT0001", "{name}: {err}");
+    }
+    // What was held for one text is given back before the next: these
+    // hold 200 MB in all.
+    let items = run(r#"let $text := string-join((1 to 20000) ! "a", " ")
+           return count((1 to 100)[$text contains text "a"])"#)
+    .unwrap();
+    assert_eq!(items.len(), 1);
+}
+
+#[test]
+fn a_text_of_many_elements_is_searched_quickly() {
+    // Each element looked at all the others to see whether it stands in
+    // running text, which took minutes here.
+    let (_dir, s) = setup();
+    let items = s
+        .execute(
+            &request(
+                r#"<r>{ (1 to 100000) ! <e>{ . }</e> }</r> contains text "100000""#,
+                30_000,
+            ),
+            &CancelToken::new(),
+        )
+        .and_then(|r| r.collect::<Result<Vec<_>, _>>())
+        .unwrap();
+    assert_eq!(items.len(), 1);
+}
+
+#[test]
 fn a_result_size_limit_ends_the_results() {
     let (_dir, s) = limited(QueryLimits {
         result_size: Some(10_000),
