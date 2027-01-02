@@ -7,6 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::meter::word_bytes;
+use super::{Meter, R};
+
 /// A related term of an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Synonym {
@@ -62,14 +65,18 @@ impl Thesaurus {
     /// `None`) at a depth from `min_levels` to `max_levels`: depth 1 are
     /// the entry's own related terms, depth 2 theirs, and so on. Depth 0
     /// is the term itself. Terms come once each, nearest first.
-    #[must_use]
+    ///
+    /// # Errors
+    /// [`XqftError::Stopped`](super::XqftError::Stopped) if the host
+    /// stops the evaluation.
     pub fn lookup(
         &self,
         term: &str,
         relationship: Option<&str>,
         min_levels: u64,
         max_levels: u64,
-    ) -> Vec<String> {
+        meter: &Meter<'_>,
+    ) -> R<Vec<String>> {
         let wanted = relationship.map(short_name);
         let start = term.trim().to_lowercase();
         let mut seen: HashSet<String> = HashSet::from([start.clone()]);
@@ -83,6 +90,7 @@ impl Thesaurus {
             let mut next = Vec::new();
             for t in &frontier {
                 for s in self.entries.get(t).into_iter().flatten() {
+                    meter.work(1 + s.relationships.len())?;
                     let related = match &wanted {
                         None => true,
                         Some(w) => s.relationships.iter().any(|r| short_name(r) == *w),
@@ -92,6 +100,7 @@ impl Thesaurus {
                     }
                     let key = s.term.trim().to_lowercase();
                     if seen.insert(key.clone()) {
+                        meter.grow(3 * word_bytes(key.len()))?;
                         if depth >= min_levels {
                             out.push(s.term.trim().to_owned());
                         }
@@ -101,7 +110,7 @@ impl Thesaurus {
             }
             frontier = next;
         }
-        out
+        Ok(out)
     }
 }
 
@@ -121,12 +130,16 @@ mod tests {
         let mut t = Thesaurus::new();
         t.add("people", vec![syn("users", "NT"), syn("humans", "UF")]);
         t.add("users", vec![syn("testers", "NT"), syn("people", "BT")]);
+        let lookup = |term: &str, relationship: Option<&str>, min, max| {
+            t.lookup(term, relationship, min, max, &Meter::unlimited())
+                .expect("no limits")
+        };
         assert_eq!(
-            t.lookup("People", None, 1, u64::MAX),
+            lookup("People", None, 1, u64::MAX),
             ["users", "humans", "testers"]
         );
-        assert_eq!(t.lookup("people", Some("narrower term"), 1, 1), ["users"]);
-        assert_eq!(t.lookup("people", Some("NT"), 2, 2), ["testers"]);
-        assert!(t.lookup("nobody", None, 1, u64::MAX).is_empty());
+        assert_eq!(lookup("people", Some("narrower term"), 1, 1), ["users"]);
+        assert_eq!(lookup("people", Some("NT"), 2, 2), ["testers"]);
+        assert!(lookup("nobody", None, 1, u64::MAX).is_empty());
     }
 }

@@ -23,12 +23,13 @@
 //! text resource at its URI, words separated by white space. Urdr has
 //! no default thesaurus and no default stop words.
 
+use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use urdr_fulltext_core::xqft::{
-    AnyAll, Case, Content, Evaluator, Filter, Options, OptionsPatch, Range, SearchText, Selection,
-    Synonym, TextBuilder, Thesaurus, ThesaurusRef, Unit, XqftError,
+    AnyAll, Case, Content, Evaluator, Filter, Limits, Meter, Options, OptionsPatch, Range,
+    SearchText, Selection, Stopped, Synonym, TextBuilder, Thesaurus, ThesaurusRef, Unit, XqftError,
 };
 use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, NodeKind, Payload};
 use urdr_xq_plan::{Op, OpKind, Span};
@@ -38,8 +39,8 @@ use urdr_xq_syntax::ast::{
     FtWordsValue,
 };
 
-use crate::DynamicError;
 use crate::eval::{Cx, Focus, R, atomize_all, ebv, eval, values};
+use crate::{DynamicError, Interrupt, Reservation, StopReason};
 
 /// Thesauri and stop-word lists read so far in a run, by URI.
 #[derive(Default)]
@@ -58,10 +59,61 @@ fn type_error(message: impl Into<String>, span: Span) -> DynamicError {
     DynamicError::w3c("XPTY0004", message, span)
 }
 
-fn core_error(e: XqftError, span: Span) -> DynamicError {
-    match e {
-        XqftError::Code(code, message) => DynamicError::w3c(code, message, span),
-        XqftError::TooManyMatches => DynamicError::urdr("LIMT0001", e.to_string(), span),
+/// The limits of the running query, which hold while a selection is
+/// matched too.
+struct QueryLimits<'i> {
+    interrupt: &'i Interrupt,
+    span: Span,
+    /// What the matching holds, once that is worth counting.
+    held: RefCell<Option<Reservation>>,
+    /// Why the query was stopped.
+    stopped: Cell<Option<DynamicError>>,
+}
+
+impl<'i> QueryLimits<'i> {
+    fn new(interrupt: &'i Interrupt, span: Span) -> Self {
+        QueryLimits {
+            interrupt,
+            span,
+            held: RefCell::new(None),
+            stopped: Cell::new(None),
+        }
+    }
+
+    fn noted(&self, r: R<()>) -> Result<(), Stopped> {
+        r.map_err(|e| {
+            self.stopped.set(Some(e));
+            Stopped
+        })
+    }
+
+    /// The error of the query for one of the matching.
+    fn error(&self, e: XqftError) -> DynamicError {
+        match e {
+            XqftError::Code(code, message) => DynamicError::w3c(code, message, self.span),
+            XqftError::TooManyMatches => DynamicError::urdr("LIMT0001", e.to_string(), self.span),
+            XqftError::Stopped => self
+                .stopped
+                .take()
+                .unwrap_or_else(|| DynamicError::stopped(StopReason::Cancelled, self.span)),
+        }
+    }
+}
+
+impl Limits for QueryLimits<'_> {
+    fn check(&self) -> Result<(), Stopped> {
+        self.noted(self.interrupt.look(self.span))
+    }
+
+    fn hold(&self, bytes: usize) -> Result<(), Stopped> {
+        let mut held = self.held.borrow_mut();
+        self.noted(match held.as_mut() {
+            Some(held) => held.resize(bytes, self.span),
+            None => self
+                .interrupt
+                .reserve(bytes, self.span)
+                .map(|r| *held = Some(r)),
+        })
     }
 }
 
@@ -101,18 +153,24 @@ fn contains_score(
     };
     let selection = prepare(selection, cx)?;
     let options = Options::default();
+    let interrupt = &cx.q.ctx.interrupt;
+    let limits = QueryLimits::new(interrupt, span);
+    let meter = Meter::new(&limits);
     let mut best = 0usize;
     for item in items {
-        let text = search_text(&item, &ignored, span)?;
-        let m = Evaluator::new(&text)
+        interrupt.check(span)?;
+        let text = search_text(&item, &ignored, &limits, &meter)?;
+        let m = Evaluator::new(&text, &meter)
             .evaluate(&selection, &options, 0)
-            .map_err(|e| core_error(e, span))?;
+            .map_err(|e| limits.error(e))?;
         let n = m
             .matches
             .iter()
             .filter(|m| m.iter().all(|s| s.include))
             .count();
         best = best.max(n);
+        drop((m, text));
+        meter.clear().map_err(|e| limits.error(e))?;
     }
     Ok(match best {
         0 => 0.0,
@@ -124,27 +182,31 @@ fn contains_score(
 }
 
 /// The text of one searched item.
-fn search_text(item: &Item, ignored: &HashSet<NodeHandle>, span: Span) -> R<SearchText> {
-    match item {
+fn search_text(
+    item: &Item,
+    ignored: &HashSet<NodeHandle>,
+    limits: &QueryLimits<'_>,
+    meter: &Meter<'_>,
+) -> R<SearchText> {
+    let mut b = TextBuilder::new(meter);
+    let built = match item {
+        Item::Node(n) if ignored.contains(n) => Ok(()),
         Item::Node(n) => {
-            let mut b = TextBuilder::default();
-            if !ignored.contains(n) {
-                node_text(n, ignored, &mut b);
-            }
-            Ok(b.finish())
+            let in_text =
+                n.kind() == NodeKind::Element && n.parent().is_some_and(|p| has_own_text(&p));
+            node_text(n, in_text, ignored, meter, &mut b)
         }
         other => {
-            let atoms = atomize_all(Box::new(std::iter::once(Ok(other.clone()))), span)?;
-            let mut b = TextBuilder::default();
-            for (i, a) in atoms.iter().enumerate() {
+            let atoms = atomize_all(Box::new(std::iter::once(Ok(other.clone()))), limits.span)?;
+            atoms.iter().enumerate().try_for_each(|(i, a)| {
                 if i > 0 {
-                    b.push_text(" ");
+                    b.push_text(" ")?;
                 }
-                b.push_text(&string_of(a));
-            }
-            Ok(b.finish())
+                b.push_text(&string_of(a))
+            })
         }
-    }
+    };
+    built.and_then(|()| b.finish()).map_err(|e| limits.error(e))
 }
 
 fn string_of(a: &AtomicValue) -> String {
@@ -157,36 +219,44 @@ fn string_of(a: &AtomicValue) -> String {
     }
 }
 
-fn node_text(n: &NodeHandle, ignored: &HashSet<NodeHandle>, b: &mut TextBuilder) {
+/// Adds the text of `n` to `b`. `in_text`: `n` is an element whose parent
+/// has text of its own.
+fn node_text(
+    n: &NodeHandle,
+    in_text: bool,
+    ignored: &HashSet<NodeHandle>,
+    meter: &Meter<'_>,
+    b: &mut TextBuilder<'_>,
+) -> Result<(), XqftError> {
+    meter.work(1)?;
     match n.kind() {
-        NodeKind::Document => {
-            for c in n.children() {
-                if !ignored.contains(&c) {
-                    node_text(&c, ignored, b);
-                }
-            }
-        }
-        NodeKind::Element => {
-            let block = !n.parent().is_some_and(|p| has_own_text(&p));
+        NodeKind::Document | NodeKind::Element => {
+            let block = n.kind() == NodeKind::Element && !in_text;
             if block {
-                b.paragraph_break();
+                b.paragraph_break()?;
             }
+            // Looked up once for all children: it reads them all when
+            // none is text.
+            let own_text = LazyCell::new(|| has_own_text(n));
             for c in n.children() {
                 if !ignored.contains(&c) {
-                    node_text(&c, ignored, b);
+                    let in_text = c.kind() == NodeKind::Element && *own_text;
+                    node_text(&c, in_text, ignored, meter, b)?;
                 }
             }
             if block {
-                b.paragraph_break();
+                b.paragraph_break()?;
             }
+            Ok(())
         }
         NodeKind::Text | NodeKind::Attribute => b.push_text(&n.string_value()),
         NodeKind::Comment | NodeKind::ProcessingInstruction | NodeKind::Namespace => {
             // As the searched node itself its string value is searched;
             // inside an element it is not part of the text.
             if n.parent().is_none_or(|p| p.kind() != NodeKind::Element) {
-                b.push_text(&n.string_value());
+                b.push_text(&n.string_value())?;
             }
+            Ok(())
         }
     }
 }
