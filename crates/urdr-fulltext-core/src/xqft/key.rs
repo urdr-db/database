@@ -3,7 +3,7 @@
 
 use rust_stemmers::{Algorithm, Stemmer};
 
-use super::{Case, Options};
+use super::{Case, Meter, Options, R};
 
 /// Whether `c` is a combining mark (a diacritic split off by
 /// decomposition).
@@ -81,10 +81,19 @@ fn algorithm(language: Option<&str>) -> Option<Algorithm> {
     })
 }
 
+/// The longest word, in bytes, that is stemmed. No word of a language is
+/// near it, and some stemmers take time that grows with the square of the
+/// length: a "word" of a million letters took them minutes.
+const LONGEST_STEMMED: usize = 1_000;
+
 /// The stem of a word that is already in its compared form. Languages
-/// without a stemmer keep the word.
+/// without a stemmer keep the word, and so does a word of more than
+/// 1,000 bytes.
 #[must_use]
 pub fn stem(key: &str, language: Option<&str>) -> String {
+    if key.len() > LONGEST_STEMMED {
+        return key.to_owned();
+    }
     match algorithm(language) {
         Some(a) => Stemmer::create(a).stem(&key.to_lowercase()).into_owned(),
         None => key.to_owned(),
@@ -123,6 +132,10 @@ enum Item {
     Char(char),
     Any { min: usize, max: usize },
 }
+
+/// The most memory a letter of a pattern takes while it is parsed: itself
+/// and the item it makes.
+pub(super) const WILDCARD_BYTES: usize = size_of::<char>() + size_of::<Item>();
 
 impl Wildcard {
     /// Parses a query word with wildcards, already in its compared form
@@ -181,33 +194,51 @@ impl Wildcard {
     /// Whether the pattern matches all of `text`.
     #[must_use]
     pub fn matches(&self, text: &str) -> bool {
+        // Without limits nothing stops it.
+        self.matches_within(text, &Meter::unlimited())
+            .unwrap_or(false)
+    }
+
+    /// [`Self::matches`], its work counted in `meter`: as many steps as
+    /// the pattern has items times the letters of `text`.
+    pub(super) fn matches_within(&self, text: &str, meter: &Meter<'_>) -> R<bool> {
         let chars: Vec<char> = text.chars().collect();
         // reach[j]: the first j characters can be matched so far.
         let mut reach = vec![false; chars.len() + 1];
         reach[0] = true;
+        let mut next = reach.clone();
         for item in &self.items {
-            let mut next = vec![false; chars.len() + 1];
-            for j in 0..=chars.len() {
-                if !reach[j] {
-                    continue;
-                }
-                match item {
-                    Item::Char(c) => {
-                        if chars.get(j) == Some(c) {
-                            next[j + 1] = true;
-                        }
+            meter.work(1 + chars.len() / 8)?;
+            let mut any = false;
+            match item {
+                Item::Char(c) => {
+                    next[0] = false;
+                    for (j, here) in chars.iter().enumerate() {
+                        next[j + 1] = reach[j] && here == c;
+                        any |= next[j + 1];
                     }
-                    Item::Any { min, max } => {
-                        let hi = (*max).min(chars.len() - j);
-                        for k in *min..=hi {
-                            next[j + k] = true;
+                }
+                Item::Any { min, max } => {
+                    // The last place reached at least `min` characters
+                    // back; an earlier one is only farther away.
+                    let mut from: Option<usize> = None;
+                    for (j, next) in next.iter_mut().enumerate() {
+                        if let Some(back) = j.checked_sub(*min) {
+                            if reach[back] {
+                                from = Some(back);
+                            }
                         }
+                        *next = from.is_some_and(|from| j - from <= *max);
+                        any |= *next;
                     }
                 }
             }
-            reach = next;
+            if !any {
+                return Ok(false);
+            }
+            std::mem::swap(&mut reach, &mut next);
         }
-        reach[chars.len()]
+        Ok(reach[chars.len()])
     }
 }
 
@@ -226,6 +257,19 @@ mod tests {
     }
 
     #[test]
+    fn a_word_too_long_for_a_language_is_not_stemmed() {
+        let long = format!("{}dogs", "a".repeat(996));
+        assert_eq!(stem(&long, None), long[..999]);
+        let longer = format!("a{long}");
+        assert_eq!(stem(&longer, None), longer);
+        // These two took hours before.
+        let word = "ä".repeat(5_000_000);
+        assert_eq!(stem(&word, Some("de")), word);
+        let word = "\u{b95}".repeat(5_000_000);
+        assert_eq!(stem(&word, Some("ta")), word);
+    }
+
+    #[test]
     fn wildcards() {
         let w = |p: &str| Wildcard::parse(p).expect("a valid wildcard");
         assert!(w("improv.*").matches("improving"));
@@ -235,6 +279,15 @@ mod tests {
         assert!(!w(".{2,3}t").matches("at"));
         assert!(w("x\\.y").matches("x.y"));
         assert!(!w("x\\.y").matches("xzy"));
+        assert!(w(".?.?b").matches("b"));
+        assert!(w(".?.?b").matches("aab"));
+        assert!(!w(".?.?b").matches("aaab"));
+        assert!(w("a.*b.*c").matches("abbbxc"));
+        assert!(!w("a.*b.*c").matches("acb"));
+        assert!(w(".{1,2}.{2,2}").matches("abc"));
+        assert!(!w(".{1,2}.{2,2}").matches("abcde"));
+        assert!(w(".*").matches(""));
+        assert!(!w(".").matches(""));
         assert!(Wildcard::parse("a.{3,1}").is_none());
         assert!(Wildcard::parse("a\\").is_none());
     }
