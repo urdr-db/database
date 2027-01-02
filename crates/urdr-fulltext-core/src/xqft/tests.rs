@@ -428,17 +428,17 @@ fn memory_is_given_back() {
     // 20,000 matches of 11 string matches are 14 MB. Those of every step
     // on the way would be 83 MB, but each is gone when the next is made.
     assert_eq!(evaluated(&text, &chain(10), &meter), Ok(true));
-    meter.clear().unwrap();
+    meter.clear().expect("it holds less");
     // With 101 string matches they are 129 MB.
     assert_eq!(
         evaluated(&text, &chain(100), &meter),
         Err(XqftError::Stopped)
     );
-    meter.clear().unwrap();
+    meter.clear().expect("it holds less");
     assert!(budget.now.get() < MIB);
     for _ in 0..50 {
         assert_eq!(evaluated(&text, &w("a"), &meter), Ok(true));
-        meter.clear().unwrap();
+        meter.clear().expect("it holds less");
     }
     assert!(budget.now.get() < MIB);
 }

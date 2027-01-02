@@ -132,7 +132,7 @@ mod tests {
         t.add("users", vec![syn("testers", "NT"), syn("people", "BT")]);
         let lookup = |term: &str, relationship: Option<&str>, min, max| {
             t.lookup(term, relationship, min, max, &Meter::unlimited())
-                .unwrap()
+                .expect("no limits")
         };
         assert_eq!(
             lookup("People", None, 1, u64::MAX),

@@ -291,13 +291,13 @@ mod tests {
     fn sentences_and_paragraphs() {
         let meter = Meter::unlimited();
         let mut b = TextBuilder::new(&meter);
-        b.push_text("One two. Three!").unwrap();
-        b.paragraph_break().unwrap();
-        b.push_text("Four").unwrap();
-        b.push_text("teen five").unwrap();
-        b.paragraph_break().unwrap();
-        b.push_text("six").unwrap();
-        let t = b.finish().unwrap();
+        b.push_text("One two. Three!").expect("no limits");
+        b.paragraph_break().expect("no limits");
+        b.push_text("Four").expect("no limits");
+        b.push_text("teen five").expect("no limits");
+        b.paragraph_break().expect("no limits");
+        b.push_text("six").expect("no limits");
+        let t = b.finish().expect("no limits");
         assert_eq!(
             texts(&t),
             [
@@ -313,8 +313,9 @@ mod tests {
 
     #[test]
     fn query_words() {
-        let query_tokens =
-            |t: &str, wildcards| query_tokens(t, wildcards, &Meter::unlimited()).unwrap();
+        let query_tokens = |t: &str, wildcards| {
+            query_tokens(t, wildcards, &Meter::unlimited()).expect("no limits")
+        };
         assert_eq!(
             query_tokens("web site, usability", false),
             ["web", "site", "usability"]
